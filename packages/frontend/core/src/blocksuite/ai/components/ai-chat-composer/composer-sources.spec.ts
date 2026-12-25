@@ -1315,7 +1315,6 @@ test('a reviewed pending request with an unavailable document is refused with it
   const user = device();
   const page = await user.open();
   await page.input.send('pending', undefined, {
-    isNew: true,
     payload: {
       input: 'pending',
       quote: '',
@@ -1768,7 +1767,6 @@ test('changing the composer does not change a reviewed request that failed', asy
   await add(page, doc('doc-one'));
   loseConnection(user);
   await page.input.send('pending', undefined, {
-    isNew: true,
     payload: {
       input: 'pending',
       quote: '',
@@ -1838,7 +1836,6 @@ test('a reviewed request the server cannot take back can also be sent as a new m
   const onBeforeStream = vi.fn();
   const onDelivered = vi.fn();
   await page.input.send('pending', undefined, {
-    isNew: true,
     payload: {
       input: 'pending',
       quote: '',

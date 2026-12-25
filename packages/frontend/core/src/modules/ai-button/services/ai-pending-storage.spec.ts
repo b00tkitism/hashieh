@@ -663,6 +663,55 @@ test('disposal during notification stops later callbacks without undoing committ
   );
 });
 
+test('a selection that becomes ready later completes the stored question', async () => {
+  const { storage, databaseName } = connection();
+  const request = identity();
+  // It was still being saved when the selection was ready.
+  const saving = storage.retain(
+    owner,
+    request,
+    payload('asked'),
+    signal(),
+    true
+  );
+  const complete = {
+    ...payload('asked'),
+    quote: 'selected',
+    images: [image()],
+  };
+  await Promise.all([
+    saving,
+    storage.amend(owner, request, complete, signal()),
+  ]);
+  expect(await rawRecords(databaseName)).toHaveLength(1);
+  const stored = await storage.read(owner, request.id, signal());
+  expect(stored).toMatchObject({
+    status: 'pending',
+    payload: { input: 'asked', quote: 'selected' },
+  });
+  expect(stored!.payload.images).toHaveLength(1);
+  expect(await storage.list(owner, signal())).toMatchObject([
+    { ...request, isPartial: false },
+  ]);
+
+  const second = identity();
+  await storage.retain(owner, second, payload('second'), signal(), true);
+  expect(await storage.list(owner, signal())).toMatchObject([
+    {},
+    { ...second, isPartial: true },
+  ]);
+  await storage.amend(owner, second, complete, signal());
+  // Once a chat sends it, nothing changes it any more.
+  const { revision } = (await storage.read(owner, second.id, signal()))!;
+  await storage.claim(owner, second.id, revision, signal());
+  await expect(
+    storage.amend(owner, second, payload('other'), signal())
+  ).rejects.toThrow(AIPendingConflictError);
+  expect((await storage.read(owner, second.id, signal()))!.payload.quote).toBe(
+    'selected'
+  );
+});
+
 test('a failed save keeps a detached copy until one retry saves it exactly once', async () => {
   const { storage, databaseName } = connection();
   const repair = failWrites();

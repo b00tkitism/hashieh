@@ -20,10 +20,15 @@ export type AIPendingEntry<Text, Payload> = {
   readonly workspace: string;
   readonly id: string;
   readonly createdAt: number;
-  readonly bytes: number;
-  readonly text: Text;
+  bytes: number;
+  text: Text;
   images: File[];
   payload?: Payload;
+  /** Grows with each change of the content, which can be while it is saved. */
+  edition: number;
+  /** It replaces a saved copy without the selection. */
+  isAmended?: boolean;
+  isPartial?: boolean;
   revision: number;
   attempt?: string;
   delivery?: AIPendingDelivery;
@@ -68,6 +73,19 @@ export class AIPendingMemory<Text, Payload> {
     this.entries.set(this.key(entry.owner, entry.id), entry);
     this.bytes += entry.bytes;
     this.updateGuard();
+  }
+
+  /** Changes the content of an entry, or nothing if that is too much. */
+  replace(
+    entry: AIPendingEntry<Text, Payload>,
+    content: Pick<AIPendingEntry<Text, Payload>, 'text' | 'images' | 'bytes'>
+  ) {
+    const added = content.bytes - entry.bytes;
+    if (this.bytes + added > AI_PENDING_MEMORY_LIMITS.bytes)
+      throw new AIPendingCapacityError();
+    this.bytes += added;
+    Object.assign(entry, content, { payload: undefined });
+    entry.edition++;
   }
 
   delete(entry: AIPendingEntry<Text, Payload>) {

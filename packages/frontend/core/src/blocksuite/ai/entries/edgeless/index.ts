@@ -51,13 +51,8 @@ export function edgelessToolbarAIEntryConfig(): ToolbarModuleConfig {
           const handler = () => {
             const aiPanel = getAIPanelWidget(host);
             if (aiPanel.config) {
-              aiPanel.config.generateAnswer = ({ input, ...generation }) => {
-                continuePanelInChat(
-                  aiPanel,
-                  'auto',
-                  { host, input },
-                  generation
-                ).catch(console.error);
+              aiPanel.config.generateAnswer = ({ finish, input }) => {
+                continuePanelInChat(aiPanel, 'auto', { host, input }, finish);
               };
               aiPanel.config.inputCallback = text => {
                 const copilotWidget = getEdgelessCopilotWidget(host);

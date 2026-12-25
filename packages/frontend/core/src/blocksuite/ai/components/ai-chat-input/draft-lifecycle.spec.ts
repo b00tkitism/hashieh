@@ -11,8 +11,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import type { AIDraftState } from '../../../../modules/ai-button/services/ai-draft';
 import { AIAppEvents } from '../../provider/ai-app-events';
-import { retainPendingChatRequest } from '../../provider/pending-chat-requests';
-import { requestSelectedChat } from '../../provider/selected-chat-request';
+import { openSelectedChat } from '../../provider/selected-chat-request';
 import { AIChatRuntime, DocAIChatSessionStrategy } from '../../runtime/chat';
 import type { AIRequestService } from '../../runtime/request';
 import { extractSelectedContent } from '../../utils/extract';
@@ -23,14 +22,7 @@ import {
   reviewDraftRecovery,
 } from './draft-recovery-review';
 
-const retainedRequest = vi.hoisted(() => () => ({
-  captured: Promise.resolve(),
-  saved: Promise.resolve({ id: 'retained', createdAt: 0 }),
-}));
 vi.mock('../../utils/extract', () => ({ extractSelectedContent: vi.fn() }));
-vi.mock('../../provider/pending-chat-requests', () => ({
-  retainPendingChatRequest: vi.fn(retainedRequest),
-}));
 vi.mock('./draft-recovery-review', () => ({
   pickDraftRecovery: vi.fn(),
   reviewDraftRecovery: vi.fn(),
@@ -153,9 +145,6 @@ afterEach(() => {
   vi.mocked(downloadBlob).mockReset();
   vi.mocked(pickDraftRecovery).mockReset();
   vi.mocked(reviewDraftRecovery).mockReset();
-  vi.mocked(retainPendingChatRequest)
-    .mockReset()
-    .mockImplementation(retainedRequest);
 });
 
 const selectedDraftContext = () => ({
@@ -320,12 +309,10 @@ test('an unrelated mounted input cannot consume a target send request', async ()
   });
   pending.resolve(saved);
   await vi.waitFor(() =>
-    expect(retainPendingChatRequest).toHaveBeenCalledWith(
-      expect.objectContaining({ input: 'target send', host: element.host })
-    )
+    expect(AIAppEvents.requestSendWithChat.value).toBeNull()
   );
+  // It only opens the chat. What it sends comes from the inbox.
   expect((element as DraftInput).send).not.toHaveBeenCalled();
-  expect(AIAppEvents.requestSendWithChat.value).toBeNull();
 });
 
 test('provided open context does not require the from-answer flag', async () => {
@@ -353,7 +340,7 @@ test('a newer open request does not automatically send a retained request', asyn
     host: input.host!,
     input: 'obsolete send',
   });
-  await vi.waitFor(() => expect(retainPendingChatRequest).toHaveBeenCalled());
+  await input.updateComplete;
   AIAppEvents.requestOpenWithChat.next({
     host: input.host!,
     input: 'new prompt',
@@ -469,9 +456,9 @@ test.each([
     const send = vi.spyOn(input, 'send').mockResolvedValue(undefined);
     const extraction = Promise.withResolvers<{ quote: string }>();
     vi.mocked(extractSelectedContent).mockReturnValueOnce(extraction.promise);
-    const requesting = requestSelectedChat({
-      kind: 'send',
-      params: { host: input.host!, input: 'original destination' },
+    const requesting = openSelectedChat({
+      host: input.host!,
+      input: 'original destination',
     });
     const signal = vi.mocked(extractSelectedContent).mock.calls[0][1]!;
     if (reason === 'session' || reason === 'session-aba') {
@@ -525,10 +512,7 @@ test('selection preparation captures the destination before old request cleanup 
   prepare.signal.addEventListener('abort', () => {
     input.runtime!.dispatch({ type: 'stop' }).catch(() => {});
   });
-  await requestSelectedChat({
-    kind: 'send',
-    params: { host: input.host!, input: 'old destination' },
-  });
+  await openSelectedChat({ host: input.host!, input: 'old destination' });
   expect(extractSelectedContent).not.toHaveBeenCalled();
   expect(AIAppEvents.requestSendWithChat.value).toBeNull();
 });
@@ -545,9 +529,9 @@ test('an unrelated chat destination cannot cancel selection preparation', async 
   const extraction = Promise.withResolvers<{ quote: string }>();
   vi.mocked(extractSelectedContent).mockReturnValueOnce(extraction.promise);
   input.updateContext = vi.fn();
-  const requesting = requestSelectedChat({
-    kind: 'send',
-    params: { host: input.host!, input: 'correct destination' },
+  const requesting = openSelectedChat({
+    host: input.host!,
+    input: 'correct destination',
   });
   await unrelated.element.runtime!.dispatch({ type: 'stop' });
   unrelated.element.remove();
@@ -556,15 +540,9 @@ test('an unrelated chat destination cannot cancel selection preparation', async 
   extraction.resolve({ quote: 'original selection' });
   await requesting;
   await vi.waitFor(() =>
-    expect(retainPendingChatRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        input: 'correct destination',
-        context: { quote: 'original selection' },
-      })
-    )
+    expect(input.textarea.value).toContain('correct destination')
   );
   expect(send).not.toHaveBeenCalled();
-  expect(input.updateContext).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(input['deferredChatRequests'].size).toBe(0));
 });
 
@@ -575,9 +553,9 @@ test.each(['mount', 'rebind'] as const)(
     const existing = reason === 'rebind' ? await setup('input') : undefined;
     const extraction = Promise.withResolvers<{ quote: string }>();
     vi.mocked(extractSelectedContent).mockReturnValueOnce(extraction.promise);
-    const requesting = requestSelectedChat({
-      kind: 'open',
-      params: { host, input: 'belongs to the earlier destination' },
+    const requesting = openSelectedChat({
+      host,
+      input: 'belongs to the earlier destination',
     });
     const signal = vi.mocked(extractSelectedContent).mock.calls[0][1]!;
     const target =
@@ -613,9 +591,9 @@ test.each(['before-render', 'metadata'] as const)(
     vi.mocked(extractSelectedContent).mockReturnValueOnce(extraction.promise);
     if (phase === 'before-render')
       (element as AIChatContent)['updateContext']({ quote: 'prior selection' });
-    const requesting = requestSelectedChat({
-      kind: 'open',
-      params: { host: input.host!, input: 'current selection request' },
+    const requesting = openSelectedChat({
+      host: input.host!,
+      input: 'current selection request',
     });
     if (phase === 'metadata')
       (element as AIChatContent)['updateContext']({ status: 'loading' });
@@ -961,27 +939,6 @@ test('an invalid owner cannot consume an unpersisted send event or send it later
   expect(AIAppEvents.requestSendWithChat.value?.input).toBe('rejected input');
   service.isCurrent = () => true;
   await new Promise(resolve => setTimeout(resolve, 20));
-  expect(send).not.toHaveBeenCalled();
-});
-
-test('external requests are retained independently of draft readiness without automatic sending', async () => {
-  const { element, pending, service } = await setup('input');
-  const input = element as DraftInput;
-  service.ready.value = false;
-  const send = vi.spyOn(input, 'send').mockResolvedValue(undefined);
-  AIAppEvents.requestSendWithChat.next({
-    host: input.host!,
-    input: 'requested input',
-  });
-  await new Promise(resolve => setTimeout(resolve, 20));
-  expect(send).not.toHaveBeenCalled();
-  service.ready.value = true;
-  pending.resolve(saved);
-  await vi.waitFor(() =>
-    expect(retainPendingChatRequest).toHaveBeenCalledWith(
-      expect.objectContaining({ input: 'requested input' })
-    )
-  );
   expect(send).not.toHaveBeenCalled();
 });
 

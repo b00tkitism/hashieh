@@ -5,16 +5,18 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import { afterEach, expect, test, vi } from 'vitest';
 import { Doc } from 'yjs';
 
-import { extractSelectedContent } from './extract';
+import { extractSelectedContent, getSelectedWords } from './extract';
 import {
   getSelectedAttachments,
   getSelectedImagesAsBlobs,
+  getSelectedModels,
   getSelectedTextContent,
 } from './selection-utils';
 
 vi.mock('./selection-utils', () => ({
   getSelectedAttachments: vi.fn(),
   getSelectedImagesAsBlobs: vi.fn(),
+  getSelectedModels: vi.fn(),
   getSelectedTextContent: vi.fn(),
   elementsToCanvas: vi.fn(),
   selectedToCanvas: vi.fn(),
@@ -80,16 +82,14 @@ test('all page selection representations are captured before an asynchronous exp
 
 test.each([
   'abort',
-  'document-edit',
   'document-destroy',
   'host',
   'store',
-  'mode',
   'disconnect',
 ] as const)(
   'selection export cannot complete after %s invalidation',
   async reason => {
-    const { host, source, document, mode } = setup();
+    const { host, source, document } = setup();
     const pending = Promise.withResolvers<string>();
     vi.mocked(getSelectedTextContent).mockReturnValueOnce(pending.promise);
     const controller = new AbortController();
@@ -98,17 +98,39 @@ test.each([
       error => ({ error })
     );
     if (reason === 'abort') controller.abort();
-    else if (reason === 'document-edit')
-      document.getMap('content').set('value', 'changed');
     else if (reason === 'document-destroy') document.destroy();
     else if (reason === 'host') source.store.id = 'doc-b';
     else if (reason === 'store') source.store = { ...source.store };
-    else if (reason === 'mode') mode.getEditorMode = () => 'edgeless';
     else source.isConnected = false;
     pending.resolve('Original');
     expect(await result).toMatchObject({ error: { name: 'AbortError' } });
   }
 );
+
+test('typing during the export does not refuse the question', async () => {
+  const { host, document } = setup();
+  const pending = Promise.withResolvers<string>();
+  vi.mocked(getSelectedTextContent).mockReturnValueOnce(pending.promise);
+  const extracting = extractSelectedContent(host);
+  for (const letter of 'abc') document.getMap('content').set('value', letter);
+  pending.resolve('Original');
+  expect(await extracting).toMatchObject({ quote: 'Original' });
+});
+
+test('the words of a selection are there at once', () => {
+  const { host, mode } = setup();
+  vi.mocked(getSelectedModels).mockReturnValue([
+    { text: 'First' },
+    {},
+    { text: 'Second' },
+  ] as never);
+  expect(getSelectedWords(host)).toBe('First\nSecond');
+  mode.getEditorMode = () => 'edgeless';
+  Object.assign(mode, {
+    selection: { selectedElements: [{ text: 'Shape' }, { id: 'connector' }] },
+  });
+  expect(getSelectedWords(host)).toBe('Shape');
+});
 
 test('pre-aborted extraction starts no exporters', async () => {
   const { host } = setup();
@@ -122,7 +144,7 @@ test('pre-aborted extraction starts no exporters', async () => {
   expect(getSelectedAttachments).not.toHaveBeenCalled();
 });
 
-test('a successful export releases source revision listeners', async () => {
+test('a successful export releases its listener', async () => {
   const { host, document } = setup();
   const subscribe = vi.spyOn(document, 'on');
   const unsubscribe = vi.spyOn(document, 'off');
@@ -130,7 +152,7 @@ test('a successful export releases source revision listeners', async () => {
     quote: 'Original',
     markdown: '**Original**',
   });
-  expect(subscribe).toHaveBeenCalledWith('update', expect.any(Function));
-  expect(unsubscribe).toHaveBeenCalledWith('update', expect.any(Function));
+  // Other people go on typing during that.
+  expect(subscribe).not.toHaveBeenCalledWith('update', expect.any(Function));
   expect(unsubscribe).toHaveBeenCalledWith('destroy', expect.any(Function));
 });

@@ -35,7 +35,7 @@ import {
 } from './actions/page-response';
 import type { AIItemConfig } from './components/ai-item/types';
 import { createAIScrollableTextRenderer } from './components/ai-scrollable-text-renderer';
-import { AIAppEvents } from './provider';
+import { AIAppEvents, RequestNotKeptError } from './provider';
 import { reportResponse } from './utils/action-reporter';
 import { getAIPanelWidget } from './utils/ai-widgets';
 import { AIContext } from './utils/context';
@@ -245,7 +245,9 @@ export function buildErrorResponseConfig(panel: AffineAIPanelWidget) {
           name: 'Discard',
           icon: DeleteIcon(),
           testId: 'error-discard',
-          showWhen: () => !!panel.answer,
+          showWhen: () =>
+            !!panel.answer ||
+            panel.config?.errorStateConfig.error instanceof RequestNotKeptError,
           handler: () => {
             panel.discard();
           },

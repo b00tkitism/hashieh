@@ -40,7 +40,6 @@ import {
   bindChatRequestScope,
   refreshChatRequestTargets,
 } from '../../provider/chat-request-target';
-import { retainPendingChatRequest } from '../../provider/pending-chat-requests';
 import type {
   AIChatRetrySource,
   AIChatRuntime,
@@ -711,16 +710,9 @@ export class AIChatInput extends SignalWatcher(
     const { host, input } = params;
     if (this.host !== host) return;
     if (send) {
-      const binding = this.getPendingBinding();
-      if (!binding) return;
-      // The controller sends what was kept. A refused capture kept nothing.
-      retainPendingChatRequest(params).captured.then(
-        () => {
-          if (binding.isCurrent())
-            AIAppEvents.requestSendWithChat.consume(params);
-        },
-        () => {}
-      );
+      // It only opens the chat. The controller finds and sends the question.
+      if (this.getPendingBinding())
+        AIAppEvents.requestSendWithChat.consume(params);
       return;
     }
     const channel = AIAppEvents.requestOpenWithChat;
@@ -798,6 +790,11 @@ export class AIChatInput extends SignalWatcher(
       this.connectionVersion === connectionVersion &&
       (!this.isContextCurrent || this.isContextCurrent());
     if (!runtime || !isCurrent()) return;
+    const open = (sessionId: string) => {
+      runtime.dispatch({ type: 'openSession', sessionId }).catch(() => {
+        console.warn('AI chat session could not be opened.');
+      });
+    };
     return {
       inbox: draft.pending,
       scope: runtime,
@@ -813,11 +810,7 @@ export class AIChatInput extends SignalWatcher(
         );
       },
       isAnswering: () => !runtime.getSnapshot().uiPolicy.canSend,
-      open: sessionId => {
-        runtime.dispatch({ type: 'openSession', sessionId }).catch(() => {
-          console.warn('AI chat session could not be opened.');
-        });
-      },
+      open,
       confirmDelete: () =>
         this.notificationService.confirm({
           title: I18n['com.affine.ai.chat-panel.pending-discard-title'](),
@@ -827,6 +820,15 @@ export class AIChatInput extends SignalWatcher(
         }),
       focus: () => this.textarea.focus(),
       withdraw: (message, signal) => runtime.withdrawMessage(message, signal),
+      getAnswer: (message, signal) => runtime.getAnswer(message, signal),
+      onArrived: (sessionId, input) => {
+        const { activeSessionId, messages, uiPolicy } = runtime.getSnapshot();
+        const isMissing =
+          activeSessionId === sessionId &&
+          uiPolicy.canSend &&
+          !messages.some(({ content }) => content === input);
+        if (isMissing) open(sessionId);
+      },
       send: request => this.send(request.payload.input, undefined, request),
     };
   }
@@ -1879,7 +1881,7 @@ export class AIChatInput extends SignalWatcher(
       submit = runtime.prepareSend({
         type: 'send',
         contextMode: pending ? 'isolated' : 'composer',
-        withEditor: pending?.isNew,
+        withEditor: true,
         onAccepted: pending
           ? () => {
               activePendingRequest = runtime.captureRequest();

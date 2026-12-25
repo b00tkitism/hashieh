@@ -4,9 +4,14 @@ import type { AIPendingInbox } from '@affine/core/modules/ai-button/services/ai-
 import {
   type AIPendingClaim,
   AIPendingConflictError,
-  type AIPendingFailure,
   type AIPendingSummary,
 } from '@affine/core/modules/ai-button/services/ai-pending-storage';
+import {
+  type AIQuestionFacts,
+  type AIQuestionNotice,
+  isQuestionSendable,
+  questionNotice,
+} from '@affine/core/modules/ai-button/services/ai-question-state';
 import { I18n, i18nTime } from '@affine/i18n';
 import { unsafeCSSVarV2 } from '@blocksuite/affine/shared/theme';
 import { downloadBlob } from '@blocksuite/affine/shared/utils';
@@ -19,16 +24,23 @@ import {
 } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 
+import { QuestionMovedError } from '../../provider/error';
 import { pendingActivity } from '../../provider/pending-activity';
 import type {
+  AIAnswerState,
   AICreatedMessage,
   AIWithdrawOutcome,
 } from '../../runtime/request/copilot-client';
 
+/** Another tab was faster. This one must not ask again. */
+function asMoved(error: unknown): never {
+  throw error instanceof AIPendingConflictError
+    ? new QuestionMovedError()
+    : error;
+}
+
 export type PendingSend = {
   payload: AIDraftState;
-  /** Just asked, so the editor is as it was then. */
-  isNew: boolean;
   signal: AbortSignal;
   /** The chat took the question. It shows it for as long as `isShown`. */
   onAccepted: (isShown: () => boolean) => void;
@@ -49,6 +61,13 @@ export type PendingBinding = {
     message: AICreatedMessage,
     signal: AbortSignal
   ) => Promise<AIWithdrawOutcome>;
+  /** Undefined if the server cannot tell. */
+  getAnswer: (
+    message: AICreatedMessage,
+    signal: AbortSignal
+  ) => Promise<AIAnswerState | undefined>;
+  /** The server has the question, which the chat may not show yet. */
+  onArrived: (sessionId: string, input: string) => void;
   /** Shows the chat that has the question. */
   open: (sessionId: string) => void;
   confirmDelete: () => Promise<boolean>;
@@ -56,15 +75,18 @@ export type PendingBinding = {
 };
 
 const DELIVERY_CHECK_MILLISECONDS = 15_000;
+const ARRIVAL_POLL = 5_000;
 
-/** These copies cannot be sent without risking a duplicate or a lost image. */
-const UNSENDABLE = new Set<AIPendingFailure | undefined>([
-  'expired',
-  'conflict',
-  'source',
-]);
+const isSendable = (item: AIPendingSummary) => isQuestionSendable(item.failure);
 
-const isSendable = (item: AIPendingSummary) => !UNSENDABLE.has(item.failure);
+const NOTICE_TEXTS = {
+  waiting: 'com.affine.ai.chat-panel.pending-waiting',
+  picture: 'com.affine.ai.chat-panel.pending-picture',
+  unsendable: 'com.affine.ai.chat-panel.pending-unsendable',
+  uncertain: 'com.affine.ai.chat-panel.pending-uncertain',
+  partial: 'com.affine.ai.chat-panel.pending-partial',
+  unanswered: 'com.affine.ai.chat-panel.pending-unanswered',
+} as const satisfies Record<AIQuestionNotice, string>;
 
 export const pendingRequestStyles = css`
   .chat-pending {
@@ -155,11 +177,10 @@ export class PendingRequestsController implements ReactiveController {
   private isSending = false;
   /** Its buttons wait for the server or for a decision. */
   private acting?: string;
-  /** What the person sent again, perhaps long after asking it. */
-  private readonly repeated = new Set<string>();
+  /** What the server says about the questions it was given. */
+  private readonly arrivals = new Map<string, AIQuestionFacts['server']>();
   private failed = false;
   private outcome?: Exclude<AIWithdrawOutcome, 'withdrawn'>;
-  private foreignTimer?: ReturnType<typeof setTimeout>;
   private readonly details = new Map<string, AIDraftState>();
 
   constructor(
@@ -183,7 +204,7 @@ export class PendingRequestsController implements ReactiveController {
       const refresh = () => {
         // Copies held in memory stay visible even if storage never answers.
         this.host.requestUpdate();
-        this.refresh(false).catch(() => this.reportFailure());
+        this.refresh(false).catch(console.warn);
       };
       const unwatch = [
         next.inbox.watch(refresh),
@@ -205,7 +226,17 @@ export class PendingRequestsController implements ReactiveController {
       if (!isSendable(item)) pendingActivity.end(item.id);
     const next = held.find(isSendable);
     if (next && binding.canSend())
-      this.send(binding, next.id).catch(() => this.reportFailure());
+      this.send(binding, next.id).catch(console.warn);
+    for (const item of this.list()) {
+      const { delivery, id } = item;
+      if (
+        delivery &&
+        !this.arrivals.has(id) &&
+        !pendingActivity.state(id) &&
+        !pendingActivity.isElsewhere(id)
+      )
+        this.followArrival(binding, item, delivery).catch(console.warn);
+    }
   }
 
   hostDisconnected() {
@@ -225,11 +256,12 @@ export class PendingRequestsController implements ReactiveController {
     this.acting = undefined;
     this.failed = false;
     this.outcome = undefined;
-    clearTimeout(this.foreignTimer);
+    this.arrivals.clear();
     pendingActivity.release(this);
   }
 
-  reportFailure() {
+  /** Only for what a person pressed. The rest goes on without storage. */
+  private reportFailure() {
     this.failed = true;
     this.host.requestUpdate();
   }
@@ -259,15 +291,13 @@ export class PendingRequestsController implements ReactiveController {
       )
         return;
       this.items = items;
+      pendingActivity.recheck(items.map(item => item.id));
       if (clearFailure) this.failed = false;
       this.host.requestUpdate();
-    } catch {
-      if (
-        sequence === this.sequence &&
-        this.binding === binding &&
-        binding.isCurrent()
-      )
-        this.reportFailure();
+    } catch (error) {
+      if (sequence !== this.sequence || this.binding !== binding) return;
+      if (clearFailure && binding.isCurrent()) this.reportFailure();
+      else console.warn('Stored AI questions could not be read.', error);
     }
   }
 
@@ -330,7 +360,6 @@ export class PendingRequestsController implements ReactiveController {
       if (!isCurrent()) return;
       await binding.send({
         payload,
-        isNew: !this.repeated.has(id),
         signal,
         onAccepted: isShown => pendingActivity.show(id, isShown),
         onBeforeStream: async message => {
@@ -343,10 +372,10 @@ export class PendingRequestsController implements ReactiveController {
             )
           ) {
             const item = await inbox.read(id);
-            if (!item) throw new AIPendingConflictError();
-            claim = await inbox.claim(id, item.revision);
+            if (!item) throw new QuestionMovedError();
+            claim = await inbox.claim(id, item.revision).catch(asMoved);
           }
-          claim = await inbox.handOver(claim, message);
+          claim = await inbox.handOver(claim, message).catch(asMoved);
           delivery = message;
         },
         onDelivered: async () => {
@@ -363,6 +392,53 @@ export class PendingRequestsController implements ReactiveController {
           : inbox.releaseUnsent(claim);
         await returned.catch(() => {});
       }
+    }
+  }
+
+  /**
+   * Asks the server until it is known that the question arrived. It is part of
+   * the chat then, which shows how its answer goes.
+   */
+  private async followArrival(
+    binding: PendingBinding,
+    { id, input }: AIPendingSummary,
+    delivery: AICreatedMessage
+  ) {
+    const { signal } = this.controller;
+    const set = (state: AIQuestionFacts['server']) => {
+      if (this.arrivals.get(id) === state) return;
+      this.arrivals.set(id, state);
+      this.host.requestUpdate();
+    };
+    this.arrivals.set(id, 'asked');
+    for (;;) {
+      const answer = await binding
+        .getAnswer(delivery, signal)
+        .catch(() => 'silent' as const);
+      if (signal.aborted) return;
+      const isStillStored = this.list().some(
+        item =>
+          item.id === id && item.delivery?.messageId === delivery.messageId
+      );
+      if (!isStillStored || pendingActivity.state(id)) {
+        this.arrivals.delete(id);
+        this.host.requestUpdate();
+        return;
+      }
+      if (!answer) return set('silent');
+      if (answer === 'silent') set('silent');
+      else if (answer.accepted) {
+        await binding.inbox.settle(id, delivery, 'accepted', signal);
+        this.arrivals.delete(id);
+        binding.onArrived(delivery.sessionId, input);
+        return;
+      } else {
+        const isRunning =
+          answer.state === 'running' && answer.messageId === delivery.messageId;
+        set(isRunning ? 'running' : 'absent');
+      }
+      await new Promise(resolve => setTimeout(resolve, ARRIVAL_POLL));
+      if (signal.aborted) return;
     }
   }
 
@@ -424,7 +500,6 @@ export class PendingRequestsController implements ReactiveController {
           return;
         }
       }
-      this.repeated.add(id);
       pendingActivity.announce(id, binding.host);
     });
 
@@ -459,31 +534,20 @@ export class PendingRequestsController implements ReactiveController {
     this.host.requestUpdate();
   };
 
-  /** What the person needs to know, or undefined if it is on its way. */
   private describe(item: AIPendingSummary) {
-    switch (pendingActivity.state(item.id)) {
-      case 'sending':
-        return;
-      case 'waiting':
-        return pendingActivity.isHeld(item.id, this) &&
-          this.binding?.isAnswering()
-          ? I18n['com.affine.ai.chat-panel.pending-waiting']()
-          : undefined;
-    }
-    if (pendingActivity.isShown(item.id)) return;
-    const foreign = pendingActivity.foreignFor(item);
-    if (foreign) {
-      clearTimeout(this.foreignTimer);
-      this.foreignTimer = setTimeout(() => this.host.requestUpdate(), foreign);
-      return;
-    }
-    if (item.failure === 'source')
-      return I18n['com.affine.ai.chat-panel.pending-picture']();
-    if (!isSendable(item))
-      return I18n['com.affine.ai.chat-panel.pending-unsendable']();
-    return item.delivery
-      ? I18n['com.affine.ai.chat-panel.pending-uncertain']()
-      : I18n['com.affine.ai.chat-panel.pending-unanswered']();
+    const { id, failure, isPartial, delivery } = item;
+    return questionNotice({
+      activity:
+        pendingActivity.state(id) ??
+        (pendingActivity.isShown(id) ? 'shown' : undefined),
+      isBusy:
+        pendingActivity.isHeld(id, this) &&
+        this.binding?.isAnswering() === true,
+      isElsewhere: pendingActivity.isElsewhere(id),
+      failure,
+      server: delivery && (this.arrivals.get(id) ?? 'asked'),
+      isPartial,
+    });
   }
 
   private renderDetails(item: AIPendingSummary) {
@@ -524,8 +588,9 @@ export class PendingRequestsController implements ReactiveController {
     </details>`;
   }
 
-  private renderItem(item: AIPendingSummary, sentence: string) {
-    const isWaiting = pendingActivity.state(item.id) === 'waiting';
+  private renderItem(item: AIPendingSummary, notice: AIQuestionNotice) {
+    const isWaiting = notice === 'waiting';
+    const sentence = I18n[NOTICE_TEXTS[notice]]();
     const unsaved =
       !item.saved && !item.saving && isSendable(item) && !isWaiting;
     return html`<div
@@ -534,11 +599,13 @@ export class PendingRequestsController implements ReactiveController {
       aria-label=${sentence}
       data-pending-id=${item.id}
     >
-      <p>${sentence}</p>
+      <p dir="auto">${sentence}</p>
       <p class="chat-pending-words" dir="auto">${item.input}</p>
       ${
         unsaved
-          ? html`<p>${I18n['com.affine.ai.chat-panel.pending-unsaved']()}</p>`
+          ? html`<p dir="auto">
+              ${I18n['com.affine.ai.chat-panel.pending-unsaved']()}
+            </p>`
           : nothing
       }
       <div class="chat-pending-actions">
@@ -571,8 +638,8 @@ export class PendingRequestsController implements ReactiveController {
     const inbox = this.binding?.inbox;
     if (!inbox) return nothing;
     const items = this.list().flatMap(item => {
-      const sentence = this.describe(item);
-      return sentence ? [{ item, sentence }] : [];
+      const notice = this.describe(item);
+      return notice ? [{ item, notice }] : [];
     });
     const elsewhere = inbox.retainedElsewhere();
     const notices = [
@@ -591,10 +658,10 @@ export class PendingRequestsController implements ReactiveController {
       aria-live="polite"
       data-testid="pending-ai-requests"
     >
-      ${notices.map(text => html`<p class="chat-pending-notice">${text}</p>`)}${
+      ${notices.map(text => html`<p class="chat-pending-notice" dir="auto">${text}</p>`)}${
         this.failed
           ? html`<div class="chat-pending-notice">
-              <p>
+              <p dir="auto">
                 ${I18n['com.affine.ai.chat-panel.pending-operation-failed']()}
               </p>
               <div class="chat-pending-actions">
@@ -607,7 +674,7 @@ export class PendingRequestsController implements ReactiveController {
       }${repeat(
         items,
         ({ item }) => item.id,
-        ({ item, sentence }) => this.renderItem(item, sentence)
+        ({ item, notice }) => this.renderItem(item, notice)
       )}
     </section>`;
   }

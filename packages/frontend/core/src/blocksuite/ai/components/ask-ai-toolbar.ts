@@ -68,15 +68,14 @@ export class AskAIToolbarButton extends WithDisposable(LitElement) {
   };
 
   private readonly _generateAnswer: AffineAIPanelWidgetConfig['generateAnswer'] =
-    ({ input, ...generation }) => {
-      const host = this.host;
+    ({ finish, input }) => {
+      const { host } = this;
       continuePanelInChat(
         getAIPanelWidget(host),
         'send',
         { host, input },
-        generation,
-        () => this.host === host
-      ).catch(console.error);
+        finish
+      );
     };
 
   private readonly _onClick = () => {

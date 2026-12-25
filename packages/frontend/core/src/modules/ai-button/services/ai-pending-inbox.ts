@@ -53,9 +53,25 @@ export class AIPendingInbox {
   }
 
   /** Throws synchronously when nothing was kept. See `AIPendingStorage.retain`. */
-  retain(identity: AIPendingIdentity, payload: AIDraftState): Promise<void> {
+  retain(
+    identity: AIPendingIdentity,
+    payload: AIDraftState,
+    isPartial?: boolean
+  ): Promise<void> {
     this.assertCurrent();
-    return this.storage.retain(this.owner, identity, payload, this.signal);
+    return this.storage.retain(
+      this.owner,
+      identity,
+      payload,
+      this.signal,
+      isPartial
+    );
+  }
+
+  /** Throws synchronously when the question stays as it was retained. */
+  amend(identity: AIPendingIdentity, payload: AIDraftState): Promise<void> {
+    this.assertCurrent();
+    return this.storage.amend(this.owner, identity, payload, this.signal);
   }
 
   save(id: string, signal?: AbortSignal) {

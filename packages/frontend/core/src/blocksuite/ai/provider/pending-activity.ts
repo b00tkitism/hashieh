@@ -1,10 +1,11 @@
 /**
- * What this tab does with the requests that people sent. It is forgotten when
- * the page reloads, so a request that is still stored then was not delivered.
+ * What this tab does with the questions that people asked outside the chat. It
+ * is forgotten when the page reloads, so a question that is still stored then
+ * was not delivered. A lock tells the other tabs, and ends with this one.
  */
 type Activity = {
   readonly host: unknown;
-  state: 'waiting' | 'sending';
+  state: 'preparing' | 'waiting' | 'sending';
   /** The chat that sends it as soon as it can. */
   holder?: object;
   expires?: ReturnType<typeof setTimeout>;
@@ -12,48 +13,76 @@ type Activity = {
 
 /** As long as a published request stays valid for a chat that opens. */
 const UNCLAIMED_MILLISECONDS = 30_000;
-/** After this, a request of another tab is not on its way any more. */
-const FOREIGN_MILLISECONDS = 60_000;
-const OWN_KEY = 'affine-ai-own-requests';
 
 const active = new Map<string, Activity>();
 const shown = new Map<string, () => boolean>();
 const listeners = new Set<() => void>();
+/** The locks of this tab, and whether another one has the lock. */
+const locks = new Map<string, () => void>();
+const foreign = new Map<string, boolean>();
 
 function notify() {
   for (const listener of Array.from(listeners)) listener();
 }
 
-function ownIds(): string[] {
-  try {
-    const ids: unknown = JSON.parse(sessionStorage.getItem(OWN_KEY) ?? '[]');
-    return Array.isArray(ids) ? ids : [];
-  } catch {
-    return [];
-  }
+const lockName = (id: string) => `affine-ai-question:${id}`;
+
+function lock(id: string) {
+  if (locks.has(id) || !navigator.locks) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  locks.set(id, resolve);
+  navigator.locks.request(lockName(id), () => promise).catch(() => {});
+}
+
+function unlock(id: string) {
+  if (active.has(id) || shown.has(id)) return;
+  locks.get(id)?.();
+  locks.delete(id);
+}
+
+function setForeign(id: string, value: boolean) {
+  if (foreign.get(id) === value) return;
+  foreign.set(id, value);
+  notify();
+}
+
+async function askOtherTabs(id: string) {
+  const name = lockName(id);
+  const isHeld = await navigator.locks.request(
+    name,
+    { mode: 'shared', ifAvailable: true },
+    lock => !lock
+  );
+  setForeign(id, isHeld);
+  if (!isHeld) return;
+  // It is granted once the other tab has finished, or is gone.
+  await navigator.locks.request(name, { mode: 'shared' }, () => {});
+  setForeign(id, false);
 }
 
 function expire(id: string, activity: Activity) {
   clearTimeout(activity.expires);
   activity.expires = setTimeout(() => {
-    if (active.get(id) === activity) {
-      active.delete(id);
-      notify();
-    }
+    if (active.get(id) === activity) pendingActivity.end(id);
   }, UNCLAIMED_MILLISECONDS);
 }
 
 export const pendingActivity = {
-  /** A person sent it. The first chat of the `host` that is ready sends it. */
+  /** A person asked it. Its selection may still have to be prepared. */
+  prepare(id: string, host: unknown) {
+    clearTimeout(active.get(id)?.expires);
+    active.set(id, { host, state: 'preparing' });
+    lock(id);
+    notify();
+  },
+
+  /** The first chat of the `host` that is ready sends it. */
   announce(id: string, host: unknown) {
+    clearTimeout(active.get(id)?.expires);
     const activity: Activity = { host, state: 'waiting' };
     active.set(id, activity);
+    lock(id);
     expire(id, activity);
-    try {
-      // Survives a reload, unlike the memory of this page.
-      const ids = [...ownIds().filter(own => own !== id), id].slice(-32);
-      sessionStorage.setItem(OWN_KEY, JSON.stringify(ids));
-    } catch {}
     notify();
   },
 
@@ -88,7 +117,9 @@ export const pendingActivity = {
 
   end(id: string) {
     clearTimeout(active.get(id)?.expires);
-    if (active.delete(id)) notify();
+    if (!active.delete(id)) return;
+    unlock(id);
+    notify();
   },
 
   /** A chat shows the question itself, with its own Retry if it fails. */
@@ -98,7 +129,7 @@ export const pendingActivity = {
 
   isShown(id: string) {
     if (shown.get(id)?.()) return true;
-    shown.delete(id);
+    if (shown.delete(id)) unlock(id);
     return false;
   },
 
@@ -109,12 +140,26 @@ export const pendingActivity = {
       activity.holder = undefined;
       expire(id, activity);
     }
+    for (const id of Array.from(shown.keys())) pendingActivity.isShown(id);
   },
 
-  /** How long another tab may still be sending it. */
-  foreignFor({ id, createdAt }: { id: string; createdAt: number }) {
-    const left = createdAt + FOREIGN_MILLISECONDS - Date.now();
-    return left > 0 && !active.has(id) && !ownIds().includes(id) ? left : 0;
+  /** Another tab is doing something with it. Until that is known, also true. */
+  isElsewhere(id: string) {
+    if (!navigator.locks || locks.has(id)) return false;
+    if (!foreign.has(id)) {
+      foreign.set(id, true);
+      askOtherTabs(id).catch(() => setForeign(id, false));
+    }
+    return !!foreign.get(id);
+  },
+
+  /** Another tab may have taken one of them since. */
+  recheck(ids: readonly string[]) {
+    for (const id of Array.from(foreign.keys())) {
+      if (!ids.includes(id)) foreign.delete(id);
+      else if (!foreign.get(id) && !locks.has(id))
+        askOtherTabs(id).catch(() => {});
+    }
   },
 
   watch(listener: () => void) {

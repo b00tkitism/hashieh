@@ -49,7 +49,7 @@ import {
   translateLangs,
 } from '../../actions/types';
 import type { AIItemGroupConfig } from '../../components/ai-item/types';
-import { requestSelectedChat } from '../../provider/selected-chat-request';
+import { openSelectedChat } from '../../provider/selected-chat-request';
 import { getAIPanelWidget } from '../../utils/ai-widgets';
 import {
   getEdgelessCopilotWidget,
@@ -118,11 +118,8 @@ const othersGroup: AIItemGroupConfig = {
       handler: host => {
         const panel = getAIPanelWidget(host);
         const edgelessCopilot = getEdgelessCopilotWidget(host);
-        requestSelectedChat({
-          kind: 'open',
-          params: { host, mode: 'edgeless', autoSelect: true },
-        }).catch(() =>
-          console.warn('AI chat selection could not be prepared.')
+        openSelectedChat({ host, mode: 'edgeless', autoSelect: true }).catch(
+          console.error
         );
         edgelessCopilot.hideCopilotPanel();
         panel.hide();

@@ -18,7 +18,7 @@ import { AIAppEvents } from '../../provider/ai-app-events';
 import { pendingActivity } from '../../provider/pending-activity';
 import {
   bindPendingChatRequests,
-  retainPendingChatRequest,
+  keepQuestion,
 } from '../../provider/pending-chat-requests';
 import { AIChatRuntime, DocAIChatSessionStrategy } from '../../runtime/chat';
 import { setAIRequestService } from '../../runtime/request/provider';
@@ -104,6 +104,7 @@ async function setup() {
       })();
     }),
     histories: { ids: vi.fn().mockResolvedValue([]) },
+    getAnswer: vi.fn().mockResolvedValue(undefined),
   } as unknown as AIRequestService;
   setAIRequestService(request, 'workspace-a');
   AIAppEvents.userInfo.next({
@@ -112,13 +113,7 @@ async function setup() {
     email: 'test@example.invalid',
     avatarUrl: null,
   });
-  const failure = vi.fn();
-  const unbind = bindPendingChatRequests(
-    drafts,
-    'workspace-a',
-    request,
-    failure
-  );
+  const unbind = bindPendingChatRequests(drafts, 'workspace-a', request);
   const runtime = new AIChatRuntime({
     request,
     scope: { kind: 'doc', workspaceId: 'workspace-a', docId: 'doc-a' },
@@ -186,18 +181,28 @@ async function setup() {
       }),
     ],
   };
-  const publish = (text = 'retained request') => {
-    AIAppEvents.requestSendWithChat.next({
-      host: host as never,
-      input: text,
-      context: source,
-    });
-    const published = AIAppEvents.requestSendWithChat.value!;
-    return {
-      published,
-      identity: published.pendingRequest!,
-      ...retainPendingChatRequest(published),
+  const keep = (text: string) => {
+    const known = new Set(draft.pending.retained().map(({ id }) => id));
+    const question = keepQuestion(host as never, text, source.quote);
+    const { id, createdAt } = draft.pending
+      .retained()
+      .find(item => !known.has(item.id))!;
+    /** Rejects if it is only in memory. */
+    const saved = async () => {
+      for (;;) {
+        const item = draft.pending.retained().find(item => item.id === id);
+        if (!item) return;
+        if (!item.saving) throw new Error('not saved');
+        await new Promise(resolve => setTimeout(resolve, 1));
+      }
     };
+    return { ...question, identity: { id, createdAt }, saved };
+  };
+  const publish = (text = 'retained request') => {
+    const question = keep(text);
+    question.fill(source);
+    question.send();
+    return question;
   };
   const mount = async () => {
     document.body.append(input);
@@ -234,11 +239,11 @@ async function setup() {
     account,
     host,
     source,
+    keep,
     publish,
     mount,
     reload,
     confirm,
-    failure,
     storage,
     unbind,
   };
@@ -298,7 +303,7 @@ test('questions asked before the chat opens are stored, then sent once each and 
   const { publish, draft, request, input, mount } = await setup();
   const first = publish('first request');
   const second = publish('second request');
-  await Promise.all([first.saved, second.saved]);
+  await Promise.all([first.saved(), second.saved()]);
   expect((await draft.pending.list()).map(item => item.input).sort()).toEqual([
     'first request',
     'second request',
@@ -376,8 +381,7 @@ test('a question asked during an answer waits for its end, however long that tak
     expect(runtime.getSnapshot().status).toBe('transmitting')
   );
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
-  const { captured } = publish();
-  await captured;
+  publish();
   await vi.advanceTimersByTimeAsync(60_000);
   vi.useRealTimers();
   await vi.waitFor(() =>
@@ -394,7 +398,7 @@ test('a question asked during an answer waits for its end, however long that tak
 
 test('after a reload the question waits for the person, with their words and what it was about', async () => {
   const { publish, draft, request, input, reload, source } = await setup();
-  await publish().saved;
+  await publish().saved();
   await reload();
   const item = await undelivered(input);
   expect(item.textContent).toContain('This question did not get an answer.');
@@ -411,14 +415,31 @@ test('after a reload the question waits for the person, with their words and wha
   button(input, 'Send again').click();
   await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
   expect(request.executeAction).toHaveBeenCalledOnce();
-  // The editor may show something else by now.
+  // It is asked now, so the AI works with the note that is open now.
   expect(request.executeAction).toHaveBeenCalledWith(
     'chat',
-    expect.objectContaining({ liveEditorContext: undefined })
+    expect.objectContaining({
+      liveEditorContext: 'open editor',
+      contexts: expect.objectContaining({ selectedMarkdown: '**selected**' }),
+    })
   );
 });
 
 test('another tab does not offer a question that is on its way', async () => {
+  const held = 'affine-ai-question:fresh';
+  vi.stubGlobal('navigator', {
+    locks: {
+      request: async (
+        name: string,
+        options: { ifAvailable?: boolean },
+        run: (lock: object | null) => unknown
+      ) => {
+        if (name === held && !options.ifAvailable) await new Promise(() => {});
+        return run(name === held ? null : {});
+      },
+    },
+  });
+  cleanups.push(() => vi.unstubAllGlobals());
   const { draft, input, mount } = await setup();
   const enqueue = (id: string, age: number) =>
     draft.pending.enqueue(
@@ -432,7 +453,7 @@ test('another tab does not offer a question that is on its way', async () => {
       }
     );
   await enqueue('fresh', 1_000);
-  await enqueue('old', 61_000);
+  await enqueue('old', 500);
   await mount();
   await undelivered(input);
   expect(
@@ -488,6 +509,10 @@ function serveMessages(request: AIRequestService, ...losses: Loss[]) {
       yield 'answer';
     })();
   }) as never);
+  request.getAnswer = vi.fn(async (_sessionId, messageId) => {
+    if (await server.check?.()) return;
+    return { accepted: server.chat.includes(messageId!) };
+  });
   request.withdrawMessage = vi.fn(async ({ messageId }) => {
     const unsupported = await server.check?.();
     if (unsupported) return unsupported;
@@ -714,19 +739,20 @@ test('another tab can take over an interrupted attempt, and only its message rea
     return answer(...values);
   }) as never);
   await mount();
-  const { identity } = publish();
+  const { identity, saved } = publish();
   await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
+  await saved();
   const { owner } = draft.pending;
   const { signal: lifetime } = new AbortController();
-  const other = await storage.claim(owner, identity.id, 2, lifetime);
+  const [{ revision }] = await draft.pending.list();
+  const other = await storage.claim(owner, identity.id, revision, lifetime);
   const message = { sessionId: 'session-b', messageId: 'other-tab' };
-  const claim = await storage.handOver(owner, other, message, lifetime);
+  await storage.handOver(owner, other, message, lifetime);
   server.chat.push(message.messageId);
   creating.resolve();
   await vi.waitFor(() => expect(isIdle(input)).toBe(true));
   expect(server).toMatchObject({ chat: ['other-tab'], answers: 0 });
-  await storage.acknowledge(owner, claim, lifetime);
-  expect(await draft.pending.list()).toEqual([]);
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
 });
 
 test('stopping before the answer starts returns the request to the inbox', async () => {
@@ -767,7 +793,7 @@ test('closing the chat before it could send leaves the question for the next one
   const { publish, draft, request, input, mount } = await setup();
   await mount();
   input['isPreparing'] = true;
-  await publish().saved;
+  await publish().saved();
   await input.updateComplete;
   expect(request.executeAction).not.toHaveBeenCalled();
   input.remove();
@@ -781,11 +807,10 @@ test('a question that no chat took is not sent by itself later', async () => {
   const { publish, request, input, mount } = await setup();
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
   const late = publish('late');
-  await late.captured;
   await vi.advanceTimersByTimeAsync(30_001);
   vi.useRealTimers();
   expect(pendingActivity.state(late.identity.id)).toBeUndefined();
-  await late.saved;
+  await late.saved();
   await mount();
   await vi.waitFor(() => expect(input.textContent).toContain('late'));
   expect(
@@ -795,12 +820,13 @@ test('a question that no chat took is not sent by itself later', async () => {
   ).not.toContain('late');
 });
 
-test('an account transition keeps a captured request for its original owner only', async () => {
-  const { source, publish, account, drafts, failure } = await setup();
+test('an account transition keeps a question for its original owner only', async () => {
+  const { source, publish, account, drafts } = await setup();
   const reading = vi
     .spyOn(source.images[0], 'arrayBuffer')
     .mockReturnValue(new Promise(() => {}));
-  const retained = publish();
+  const { identity } = publish();
+  const { id } = identity;
   const switchAccount = (id: string) => {
     account.next({ id });
     AIAppEvents.userInfo.next({
@@ -810,36 +836,33 @@ test('an account transition keeps a captured request for its original owner only
       avatarUrl: null,
     });
   };
-  await retained.captured;
   switchAccount('account-b');
-  await expect(retained.saved).rejects.toMatchObject({ name: 'AbortError' });
-  expect(failure).not.toHaveBeenCalled();
   const other = drafts.createDraft('workspace-a', 'doc-a').pending;
   expect(await other.list()).toEqual([]);
   expect(other.retained()).toEqual([]);
   expect(other.retainedElsewhere()).toBe(0);
-  await other.save(retained.identity.id);
+  await other.save(id);
   expect(await other.list()).toEqual([]);
   switchAccount('account-a');
   reading.mockRestore();
   const original = drafts.createDraft('workspace-a', 'doc-a').pending;
-  expect(original.retained()).toMatchObject([retained.identity]);
-  await original.save(retained.identity.id);
+  expect(original.retained()).toMatchObject([identity]);
+  await original.save(id);
   expect(original.retained()).toEqual([]);
-  expect(await original.list()).toMatchObject([retained.identity]);
+  expect(await original.list()).toMatchObject([identity]);
 });
 
-test('captured requests survive provider handoff within the same account', async () => {
+test('questions survive provider handoff within the same account', async () => {
   const { source, publish, unbind, draft } = await setup();
   const image = Promise.withResolvers<ArrayBuffer>();
   vi.spyOn(source.images[0], 'arrayBuffer').mockReturnValue(image.promise);
-  const retained = publish();
+  const { saved, identity } = publish();
   unbind();
   setAIRequestService({} as AIRequestService, 'other-workspace');
   image.resolve(new TextEncoder().encode('image').buffer);
-  await expect(retained.saved).resolves.toEqual(retained.identity);
+  await saved();
   expect(await draft.pending.list()).toMatchObject([
-    { id: retained.identity.id, input: 'retained request' },
+    { id: identity.id, input: 'retained request' },
   ]);
 });
 
@@ -848,7 +871,7 @@ test('a question that could not be saved stays in this page, and the person is t
     await setup();
   const repair = breakStorage(storage);
   const original = publish('original request');
-  await expect(original.saved).rejects.toThrow('storage is full');
+  await expect(original.saved()).rejects.toThrow('not saved');
   pendingActivity.end(original.identity.id);
   await mount();
   expect((await undelivered(input)).textContent).toContain(
@@ -878,7 +901,7 @@ test('a question is sent once while storage is unavailable', async () => {
   await mount();
   const repair = breakStorage(storage);
   const original = publish();
-  await expect(original.saved).rejects.toThrow('storage is full');
+  await expect(original.saved()).rejects.toThrow('not saved');
   await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
   expect(request.executeAction).toHaveBeenCalledWith(
     'chat',
@@ -916,7 +939,7 @@ test('an unknown delivery held in memory is only sent again after the server was
   await mount();
   breakStorage(storage);
   const original = publish();
-  await expect(original.saved).rejects.toThrow('storage is full');
+  await expect(original.saved()).rejects.toThrow('not saved');
   await vi.waitFor(() => {
     expect(draft.pending.retained()).toMatchObject([
       { ...original.identity, status: 'uncertain', saved: false },
@@ -955,7 +978,7 @@ test('a copy saved while it is being sent is still acknowledged exactly once', a
   await mount();
   const repair = breakStorage(storage);
   const original = publish();
-  await expect(original.saved).rejects.toThrow('storage is full');
+  await expect(original.saved()).rejects.toThrow('not saved');
   await vi.waitFor(() => expect(request.executeAction).toHaveBeenCalledOnce());
   expect(input.querySelector('[data-pending-id]')).toBeNull();
   repair();
@@ -966,47 +989,98 @@ test('a copy saved while it is being sent is still acknowledged exactly once', a
   expect(request.executeAction).toHaveBeenCalledOnce();
 });
 
-test('an unavailable binding refuses the request and tells its producer', async () => {
-  const { publish, unbind, draft, failure } = await setup();
-  unbind();
-  const retained = publish();
-  await expect(retained.captured).rejects.toThrow('unavailable');
-  await expect(retained.saved).rejects.toThrow('unavailable');
-  expect(draft.pending.retained()).toEqual([]);
-  expect(unloadIsBlocked()).toBe(false);
-  expect(failure).not.toHaveBeenCalled();
-});
-
-test('preparation concurrency is bounded before additional image bytes are read', async () => {
-  const { source, publish } = await setup();
+test('without storage, not even in memory, a question is refused at once', async () => {
+  const { keep, unbind, draft, drafts, request, source } = await setup();
   const reading = vi
     .spyOn(source.images[0], 'arrayBuffer')
     .mockReturnValue(new Promise(() => {}));
   for (let index = 0; index < 16; index++)
-    publish(`request-${index}`).saved.catch(() => {});
-  const overflow = publish('overflow');
-  await expect(overflow.captured).rejects.toThrow('full');
-  await expect(overflow.saved).rejects.toThrow('full');
-  expect(reading).toHaveBeenCalledTimes(16);
+    keep(`request-${index}`).fill(source);
+  expect(() => keep('overflow')).toThrow('full');
+  unbind();
+  expect(() => keep('unbound')).toThrow('unavailable');
+  // A new provider has the same memory.
+  cleanups.push(bindPendingChatRequests(drafts, 'workspace-a', request));
+  expect(() => keep('overflow after replacement')).toThrow('full');
+  expect(draft.pending.retained()).toHaveLength(16);
+  await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(16));
 });
 
-test('provider replacement cannot bypass the shared preparation limit', async () => {
-  const { source, publish, unbind, drafts, request } = await setup();
-  const reading = vi
-    .spyOn(source.images[0], 'arrayBuffer')
-    .mockReturnValue(new Promise(() => {}));
-  for (let index = 0; index < 16; index++)
-    publish(`request-${index}`).saved.catch(() => {});
-  unbind();
-  const stop = bindPendingChatRequests(
-    drafts,
-    'workspace-a',
-    request,
-    () => {}
+test('a reload while the selection is prepared still has the words', async () => {
+  const { keep, draft, input, request, reload, source } = await setup();
+  const { saved, fill } = keep('asked in a hurry');
+  await saved();
+  await reload();
+  const item = await undelivered(input);
+  expect(item.textContent).toContain('asked in a hurry');
+  expect(item.textContent).toContain('only the text of what you selected');
+  button(input, 'Send again').click();
+  await vi.waitFor(async () => expect(await draft.pending.list()).toEqual([]));
+  expect(request.executeAction).toHaveBeenCalledWith(
+    'chat',
+    expect.objectContaining({
+      input: 'asked in a hurry',
+      contexts: expect.objectContaining({ selectedMarkdown: source.quote }),
+    })
   );
-  cleanups.push(stop);
-  await expect(publish('overflow-after-replacement').saved).rejects.toThrow(
-    'full'
-  );
-  expect(reading).toHaveBeenCalledTimes(16);
+  // Nothing brings back what was sent.
+  fill(source);
+  await vi.waitFor(async () => {
+    expect(draft.pending.retained()).toEqual([]);
+    expect(await draft.pending.list()).toEqual([]);
+  });
+});
+
+test.each(['answered', 'running'] as const)(
+  'after a reload the notice of a question that arrived goes by itself (%s)',
+  async state => {
+    const { publish, draft, request, input, mount, reload } = await setup();
+    const server = serveMessages(request, 'the question');
+    server.check = async () => {
+      throw new Error('offline');
+    };
+    await mount();
+    publish();
+    await vi.waitFor(async () => {
+      expect(await draft.pending.list()).toMatchObject([
+        { status: 'uncertain' },
+      ]);
+      expect(isIdle(input)).toBe(true);
+    });
+    server.check = undefined;
+    const answer = vi.mocked(request.getAnswer);
+    if (state === 'answered') server.chat.push('message-1');
+    else
+      answer.mockResolvedValue({
+        accepted: false,
+        messageId: 'message-1',
+        state: 'running',
+      });
+    await reload();
+    await vi.waitFor(() => expect(answer).toHaveBeenCalled());
+    if (state === 'running') {
+      await input.updateComplete;
+      expect(actions(input)).toEqual([]);
+      expect(await draft.pending.list()).toHaveLength(1);
+      return;
+    }
+    await vi.waitFor(async () =>
+      expect(await draft.pending.list()).toEqual([])
+    );
+    expect(actions(input)).toEqual([]);
+    expect(request.executeAction).toHaveBeenCalledOnce();
+  }
+);
+
+test('a question is answered without a word about storage that refuses', async () => {
+  const { publish, draft, input, mount, request, storage } = await setup();
+  breakStorage(storage);
+  await mount();
+  publish();
+  await vi.waitFor(() => {
+    expect(request.executeAction).toHaveBeenCalledOnce();
+    expect(draft.pending.retained()).toEqual([]);
+    expect(isIdle(input)).toBe(true);
+  });
+  expect(input.querySelector('.chat-pending')!.textContent!.trim()).toBe('');
 });

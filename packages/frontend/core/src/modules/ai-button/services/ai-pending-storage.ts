@@ -22,6 +22,7 @@ import {
   type AIPendingEntry,
   AIPendingMemory,
 } from './ai-pending-memory';
+import { assertQuestionStep, questionStage } from './ai-question-state';
 
 export {
   AIPendingCapacityError,
@@ -85,7 +86,13 @@ type PendingRecord = {
    * cannot have reached the chat.
    */
   delivery?: AIPendingDelivery;
+  /** Stored while its selection was prepared, so only the text is certain. */
+  isPartial?: boolean;
 };
+
+/** What a copy in memory says about the record that it becomes. */
+type PendingChange = AIPendingIdentity &
+  Pick<RetainedEntry, 'attempt' | 'delivery' | 'isAmended' | 'isPartial'>;
 
 interface PendingDatabase extends DBSchema {
   requests: {
@@ -113,6 +120,7 @@ export type AIPendingSummary = Pick<
   documents: number;
   attachments: number;
   delivery?: AIPendingDelivery;
+  isPartial?: boolean;
   /** False while this tab holds the only known copy. */
   saved: boolean;
   saving?: boolean;
@@ -266,6 +274,7 @@ function summary(record: PendingRecord): AIPendingSummary {
     documents: record.payload.docs?.length ?? 0,
     attachments: record.payload.attachments?.length ?? 0,
     delivery: record.delivery,
+    isPartial: record.isPartial,
     saved: true,
   };
 }
@@ -281,6 +290,7 @@ function retainedSummary(entry: RetainedEntry): AIPendingSummary {
     documents: entry.text.docs?.length ?? 0,
     attachments: entry.text.attachments?.length ?? 0,
     delivery: entry.delivery,
+    isPartial: entry.isPartial,
     saved: false,
     saving: !!entry.saving,
     failure: entry.failure,
@@ -421,6 +431,24 @@ async function readRecords(transaction: PendingTransaction, owner: string) {
   return records;
 }
 
+/** Throws if a request with this size, new or changed, does not fit. */
+async function assertRoom(
+  transaction: PendingTransaction,
+  owner: string,
+  bytes: number,
+  id: string
+) {
+  const others = (await readRecords(transaction, owner)).filter(
+    record => record.status !== 'acknowledged' && record.id !== id
+  );
+  if (
+    others.length >= AI_PENDING_LIMITS.requests ||
+    others.reduce((total, record) => total + record.bytes, bytes) >
+      AI_PENDING_LIMITS.bytes
+  )
+    throw new AIPendingFullError();
+}
+
 async function receiptFloor(transaction: PendingTransaction, owner: string) {
   const record = await transaction.objectStore('owners').get(owner);
   if (record === undefined) return -1;
@@ -559,7 +587,8 @@ export class AIPendingStorage extends Service {
     owner: AIPendingOwner,
     identity: AIPendingIdentity,
     input: AIDraftState,
-    signal: AbortSignal
+    signal: AbortSignal,
+    isPartial = false
   ): Promise<void> {
     AbortSignal.any([signal, this.controller.signal]).throwIfAborted();
     const ownerId = ownerKey(owner);
@@ -578,9 +607,56 @@ export class AIPendingStorage extends Service {
       id: identity.id,
       createdAt: identity.createdAt,
       revision: 0,
+      edition: 0,
+      isPartial,
     };
     this.memory.add(entry);
     return this.persist(entry, signal);
+  }
+
+  /**
+   * Gives a question that was retained as partial its whole content. A
+   * synchronous throw means that it stays partial.
+   */
+  amend(
+    owner: AIPendingOwner,
+    identity: AIPendingIdentity,
+    input: AIDraftState,
+    signal: AbortSignal
+  ): Promise<void> {
+    signal.throwIfAborted();
+    const ownerId = ownerKey(owner);
+    assertIdentity(identity);
+    const { id, createdAt } = identity;
+    if (this.memory.isSettled(ownerId, id)) return Promise.resolve();
+    const content = detach(input);
+    let entry = this.memory.get(ownerId, id);
+    if (entry) {
+      assertQuestionStep(entry, 'amend');
+      this.memory.replace(entry, content);
+    } else {
+      entry = {
+        ...content,
+        owner: ownerId,
+        workspace: workspaceKey(owner),
+        id,
+        createdAt,
+        revision: 0,
+        edition: 0,
+      };
+      this.memory.add(entry);
+    }
+    entry.isAmended = true;
+    entry.isPartial = false;
+    const amended = entry;
+    return this.persist(entry, signal).catch(error => {
+      // Another tab sends the stored one already, so that is what counts.
+      if (error instanceof AIPendingConflictError) {
+        this.memory.delete(amended);
+        this.notify(false);
+      }
+      throw error;
+    });
   }
 
   /** Saves a retained request again under its original identity and owner. */
@@ -606,11 +682,14 @@ export class AIPendingStorage extends Service {
       AbortSignal.timeout(AI_PENDING_LIMITS.saveMilliseconds),
     ]);
     entry.failure = undefined;
+    const { edition } = entry;
     const saving = this.persistEntry(entry, lifetime).then(
       () => {
         entry.saving = undefined;
+        if (entry.edition !== edition) return this.persist(entry, signal);
         this.memory.delete(entry);
         this.notify(false);
+        return;
       },
       error => {
         entry.saving = undefined;
@@ -625,32 +704,28 @@ export class AIPendingStorage extends Service {
   }
 
   private async persistEntry(entry: RetainedEntry, lifetime: AbortSignal) {
-    if (!entry.payload) {
+    const { edition } = entry;
+    let { payload } = entry;
+    if (!payload) {
       try {
-        entry.payload = await storePayload(entry.text, entry.images, lifetime);
+        payload = await storePayload(entry.text, entry.images, lifetime);
       } catch (error) {
         lifetime.throwIfAborted();
         throw new AIPendingSourceError(error);
       }
-      entry.images = [];
+      if (entry.edition === edition) {
+        entry.payload = payload;
+        entry.images = [];
+      }
     }
-    await this.write(
-      entry.owner,
-      entry,
-      entry.payload,
-      lifetime,
-      entry.attempt,
-      entry.delivery
-    );
+    await this.write(entry.owner, entry, payload, lifetime);
   }
 
   private write(
     ownerId: string,
-    { id, createdAt }: AIPendingIdentity,
+    { id, createdAt, attempt, delivery, isAmended, isPartial }: PendingChange,
     payload: StoredPayload,
-    signal: AbortSignal,
-    attempt?: string,
-    delivery?: AIPendingDelivery
+    signal: AbortSignal
   ) {
     const key = recordKey(ownerId, id);
     const bytes = payloadBytes(payload);
@@ -659,12 +734,20 @@ export class AIPendingStorage extends Service {
       const old = await store.get(key);
       if (old) {
         validate(old, ownerId, id);
+        const isReplaced = isAmended && questionStage(old) === 'stored';
         if (
           old.createdAt !== createdAt ||
           (old.status !== 'acknowledged' &&
+            !isReplaced &&
             (!old.payload || !samePayload(old.payload, payload)))
         )
           throw new AIPendingConflictError();
+        if (isReplaced) {
+          await assertRoom(transaction, ownerId, bytes, id);
+          Object.assign(old, { payload, bytes, isPartial: false });
+          // The same revision, because nobody else had it before.
+          if (!attempt) await store.put(old, key);
+        }
         // An earlier save may have committed before this copy was sent.
         if (
           attempt &&
@@ -693,17 +776,7 @@ export class AIPendingStorage extends Service {
       }
       if (createdAt <= (await receiptFloor(transaction, ownerId)))
         throw new AIPendingExpiredError();
-      const records = await readRecords(transaction, ownerId);
-      const pending = records.filter(
-        record => record.status !== 'acknowledged'
-      );
-      if (
-        pending.length >= AI_PENDING_LIMITS.requests ||
-        pending.reduce((total, record) => total + record.bytes, bytes) >
-          AI_PENDING_LIMITS.bytes
-      ) {
-        throw new AIPendingFullError();
-      }
+      await assertRoom(transaction, ownerId, bytes, id);
       await store.add(
         {
           version: 1,
@@ -716,6 +789,7 @@ export class AIPendingStorage extends Service {
           payload,
           ...(attempt ? { attempt } : {}),
           ...(delivery ? { delivery } : {}),
+          ...(isPartial ? { isPartial } : {}),
         },
         key
       );
@@ -753,7 +827,12 @@ export class AIPendingStorage extends Service {
         this.writeReceipt(record);
     }
     for (const entry of this.memory.list(owner)) {
-      if (entry.saving || entry.attempt || entry.failure !== 'storage')
+      if (
+        entry.saving ||
+        entry.attempt ||
+        entry.isAmended ||
+        entry.failure !== 'storage'
+      )
         continue;
       if (
         records.some(
@@ -807,8 +886,8 @@ export class AIPendingStorage extends Service {
     const entry = this.memory.get(ownerKey(owner), id);
     if (entry) {
       const { attempt: previous } = entry;
-      if (entry.delivery || entry.revision !== revision)
-        throw new AIPendingConflictError();
+      assertQuestionStep(entry, 'claim');
+      if (entry.revision !== revision) throw new AIPendingConflictError();
       const failure = await this.persist(entry, signal).then(
         () => undefined,
         pendingFailure
@@ -832,8 +911,7 @@ export class AIPendingStorage extends Service {
       }
     }
     return this.change(owner, id, savedRevision(revision), signal, record => {
-      if (record.status === 'acknowledged' || record.delivery)
-        throw new AIPendingConflictError();
+      assertQuestionStep(record, 'claim');
       const attempt = crypto.randomUUID();
       return {
         ...record,
@@ -891,6 +969,7 @@ export class AIPendingStorage extends Service {
       signal
     );
     if (entry) {
+      assertQuestionStep(entry, 'handOver');
       if (entry.delivery && !isDelivery(entry.delivery, delivery))
         throw new AIPendingConflictError();
       entry.delivery = delivery;
@@ -903,8 +982,8 @@ export class AIPendingStorage extends Service {
       claimRevision(claim),
       signal,
       record => {
+        assertQuestionStep(record, 'handOver');
         if (
-          record.status !== 'uncertain' ||
           record.attempt !== claim.attempt ||
           (record.delivery && !isDelivery(record.delivery, delivery))
         )
@@ -924,11 +1003,13 @@ export class AIPendingStorage extends Service {
     signal: AbortSignal
   ) {
     signal.throwIfAborted();
+    const step = outcome === 'accepted' ? 'accept' : 'withdraw';
     const entry = await this.settledEntry(
       () => this.memory.get(ownerKey(owner), id),
       signal
     );
     if (entry) {
+      assertQuestionStep(entry, step);
       if (!isDelivery(entry.delivery, delivery))
         throw new AIPendingConflictError();
       if (outcome === 'accepted') return this.forget(entry);
@@ -939,6 +1020,7 @@ export class AIPendingStorage extends Service {
       return;
     }
     await this.change(owner, id, undefined, signal, record => {
+      assertQuestionStep(record, step);
       if (!isDelivery(record.delivery, delivery))
         throw new AIPendingConflictError();
       return outcome === 'accepted'
@@ -1004,14 +1086,18 @@ export class AIPendingStorage extends Service {
   ) {
     signal.throwIfAborted();
     const entry = this.claimedEntry(owner, claim);
-    if (entry) return this.forget(entry);
+    if (entry) {
+      assertQuestionStep(entry, 'acknowledge');
+      return this.forget(entry);
+    }
     return this.change(
       owner,
       claim.id,
       claimRevision(claim),
       signal,
       record => {
-        if (record.status !== 'uncertain' || record.attempt !== claim.attempt)
+        assertQuestionStep(record, 'acknowledge');
+        if (record.attempt !== claim.attempt)
           throw new AIPendingConflictError();
         return this.receipt(record);
       }
@@ -1026,7 +1112,7 @@ export class AIPendingStorage extends Service {
     signal.throwIfAborted();
     const entry = this.claimedEntry(owner, claim);
     if (entry) {
-      if (entry.delivery) throw new AIPendingConflictError();
+      assertQuestionStep(entry, 'release');
       entry.attempt = undefined;
       entry.revision--;
       this.notify(false);
@@ -1038,11 +1124,8 @@ export class AIPendingStorage extends Service {
       claimRevision(claim),
       signal,
       record => {
-        if (
-          record.status !== 'uncertain' ||
-          record.attempt !== claim.attempt ||
-          record.delivery
-        )
+        assertQuestionStep(record, 'release');
+        if (record.attempt !== claim.attempt)
           throw new AIPendingConflictError();
         return {
           ...record,
@@ -1067,7 +1150,7 @@ export class AIPendingStorage extends Service {
       return this.forget(entry);
     }
     return this.change(owner, id, savedRevision(revision), signal, record => {
-      if (record.status === 'acknowledged') throw new AIPendingConflictError();
+      assertQuestionStep(record, 'discard');
       return this.receipt(record);
     }).then(() => undefined);
   }

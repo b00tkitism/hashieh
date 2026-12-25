@@ -162,7 +162,17 @@ test('edgeless extraction captures all asset IDs, attachment metadata and canvas
   expect(fragment.dispose).toHaveBeenCalledOnce();
 });
 
-test.each(['signal', 'revision'] as const)(
+test('typing during the edgeless export does not refuse the question', async () => {
+  const { host, pending, document } = setup();
+  const extracting = extractSelectedContent(host);
+  document.getMap('content').set('revision', 'new');
+  pending.resolve(new Blob(['image']));
+  expect(await extracting).toMatchObject({
+    images: [{ name: 'selected.png' }, {}, {}],
+  });
+});
+
+test.each(['signal', 'destroy'] as const)(
   'edgeless %s cancellation releases the fragment without encoding a late canvas',
   async reason => {
     const { host, pending, canvas, document } = setup();
@@ -172,7 +182,7 @@ test.each(['signal', 'revision'] as const)(
       name: 'AbortError',
     });
     if (reason === 'signal') controller.abort();
-    else document.getMap('content').set('revision', 'new');
+    else document.destroy();
     await rejected;
     expect(fragment.dispose).toHaveBeenCalledOnce();
     pending.resolve(new Blob(['late']));

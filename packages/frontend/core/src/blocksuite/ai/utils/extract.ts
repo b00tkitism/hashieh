@@ -38,6 +38,7 @@ import {
   elementsToCanvas,
   getSelectedAttachments,
   getSelectedImagesAsBlobs,
+  getSelectedModels,
   getSelectedTextContent,
 } from './selection-utils';
 
@@ -52,15 +53,15 @@ export async function extractSelectedContent(
   const docId = store.id;
   const workspace = store.workspace;
   const workspaceId = workspace.id;
-  const docModeService = std.get(DocModeProvider);
-  const mode = docModeService.getEditorMode() || 'page';
+  const mode = std.get(DocModeProvider).getEditorMode() || 'page';
   const controller = new AbortController();
   const operationSignal = signal
     ? AbortSignal.any([signal, controller.signal])
     : controller.signal;
+  // Everyone may go on typing. What was selected is copied at the start.
   const invalidate = () =>
     controller.abort(
-      new DOMException('AI selection changed during preparation', 'AbortError')
+      new DOMException('The editor of the AI selection is gone', 'AbortError')
     );
   const isCurrent = () =>
     host.isConnected !== false &&
@@ -69,11 +70,9 @@ export async function extractSelectedContent(
     store.id === docId &&
     store.workspace === workspace &&
     workspace.id === workspaceId &&
-    !document.isDestroyed &&
-    (docModeService.getEditorMode() || 'page') === mode;
+    !document.isDestroyed;
   if (!isCurrent()) invalidate();
   operationSignal.throwIfAborted();
-  document.on('update', invalidate);
   document.on('destroy', invalidate);
   try {
     const result = await withDraftAbort(
@@ -86,7 +85,6 @@ export async function extractSelectedContent(
     operationSignal.throwIfAborted();
     return result;
   } finally {
-    document.off('update', invalidate);
     document.off('destroy', invalidate);
     controller.abort();
   }
@@ -181,15 +179,17 @@ async function extractEdgelessSelected(
       ]),
       signal
     );
-    if (!canvas) return null;
-    const blob = await withDraftAbort(
-      new Promise<Blob | null>(resolve => canvas.toBlob(resolve)),
-      signal
-    );
-    if (!blob) return null;
+    const blob =
+      canvas &&
+      (await withDraftAbort(
+        new Promise<Blob | null>(resolve => canvas.toBlob(resolve)),
+        signal
+      ));
     return {
       images: [
-        new File([blob], 'selected.png', { type: blob.type }),
+        ...(blob
+          ? [new File([blob], 'selected.png', { type: blob.type })]
+          : []),
         ...images.filter((image): image is File => !!image),
       ],
       snapshot: snapshot ? JSON.stringify(snapshot) : null,
@@ -200,6 +200,22 @@ async function extractEdgelessSelected(
   } finally {
     collection.dispose();
   }
+}
+
+/** The words of the selection, for a question that has to be stored now. */
+export function getSelectedWords(host: EditorHost): string {
+  const mode = host.std.get(DocModeProvider).getEditorMode() || 'page';
+  if (mode === 'edgeless') {
+    const { selection } = host.std.get(GfxControllerIdentifier);
+    return selection.selectedElements
+      .map(element => ('text' in element ? String(element.text ?? '') : ''))
+      .filter(Boolean)
+      .join('\n');
+  }
+  return (getSelectedModels(host) ?? [])
+    .map(model => model.text?.toString() ?? '')
+    .filter(Boolean)
+    .join('\n');
 }
 
 async function extractPageSelected(

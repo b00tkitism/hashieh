@@ -102,16 +102,10 @@ export class EdgelessCopilotWidget extends WidgetComponent<RootBlockModel> {
         if (aiPanel.config && !aiPanel.config.generateAnswer) {
           const host = this.host;
           const store = host.store;
-          aiPanel.config.generateAnswer = ({ input, ...generation }) => {
+          aiPanel.config.generateAnswer = ({ finish, input }) => {
             if (this.host !== host || host.store !== store || !host.isConnected)
               return;
-            continuePanelInChat(
-              aiPanel,
-              'send',
-              { host, input },
-              generation,
-              () => this.host === host
-            ).catch(console.error);
+            continuePanelInChat(aiPanel, 'send', { host, input }, finish);
           };
           aiPanel.config.inputCallback = text => {
             const panel = this.shadowRoot?.querySelector(
