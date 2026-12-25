@@ -50,7 +50,8 @@ export const AffineErrorFallback: FC<AffineErrorFallbackProps> = props => {
   );
 };
 
-export const AffineErrorComponent = () => {
+/** Pass a height where the page around it has none, as on the phone. */
+export const AffineErrorComponent = ({ height }: { height?: string }) => {
   const error = useRouteError() as Error;
 
   const t = useI18n();
@@ -59,7 +60,7 @@ export const AffineErrorComponent = () => {
     document.location.reload();
   }, []);
 
-  return (
+  const detail = (
     <ErrorDetail
       title={t['com.affine.error.unexpected-error.title']()}
       resetError={reloadPage}
@@ -69,5 +70,12 @@ export const AffineErrorComponent = () => {
       }
       error={error as Error}
     />
+  );
+  return height ? (
+    <div className={styles.viewport} style={{ height }}>
+      {detail}
+    </div>
+  ) : (
+    detail
   );
 };

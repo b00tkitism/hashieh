@@ -25,6 +25,8 @@ interface HtmlAssets {
   publicPath: string;
   gitHash: string;
   description: string;
+  /** Has to run even if the files are lost. */
+  inlineScript?: string;
 }
 
 const defaultAssets: HtmlAssets = {
@@ -282,6 +284,7 @@ export class DocRendererController {
   </head>
   <body>
     <div id="app" data-version="${assets.gitHash}"></div>
+    ${assets.inlineScript ? `<script>${assets.inlineScript}</script>` : ''}
     ${assets.js.map(url => `<script src="${url}" crossorigin></script>`).join('\n')}
   </body>
 </html>

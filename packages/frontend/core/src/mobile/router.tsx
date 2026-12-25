@@ -31,7 +31,7 @@ function RootRouter() {
 export const topLevelRoutes = [
   {
     element: <RootRouter />,
-    errorElement: <AffineErrorComponent />,
+    errorElement: <AffineErrorComponent height="100dvh" />,
     children: [
       {
         path: '/',

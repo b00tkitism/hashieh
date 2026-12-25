@@ -1,3 +1,4 @@
+import { reloadWithoutWorker } from '@affine/core/bootstrap/lost-worker';
 import { AffineContext } from '@affine/core/components/context';
 import { AppContainer } from '@affine/core/desktop/components/app-container';
 import { router } from '@affine/core/desktop/router';
@@ -34,9 +35,11 @@ if (
 ) {
   // An older tab may still have the previous worker URL open.
   const worker = new SharedWorker(workerUrl, { name: workerUrl });
+  reloadWithoutWorker(worker, workerUrl);
   storeManagerClient = new StoreManagerClient(new OpClient(worker.port));
 } else {
   const worker = new Worker(workerUrl);
+  reloadWithoutWorker(worker, workerUrl);
   storeManagerClient = new StoreManagerClient(new OpClient(worker));
 }
 setTelemetryTransport(storeManagerClient.telemetry);

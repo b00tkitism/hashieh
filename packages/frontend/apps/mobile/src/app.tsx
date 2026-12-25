@@ -1,3 +1,4 @@
+import { reloadWithoutWorker } from '@affine/core/bootstrap/lost-worker';
 import { AffineContext } from '@affine/core/components/context';
 import { AppFallback } from '@affine/core/mobile/components/app-fallback';
 import { configureMobileModules } from '@affine/core/mobile/modules';
@@ -29,9 +30,11 @@ const workerUrl = getWorkerUrl('nbstore');
 if (canShareWorker()) {
   // An older tab may still have the previous worker URL open.
   const worker = new SharedWorker(workerUrl, { name: workerUrl });
+  reloadWithoutWorker(worker, workerUrl);
   storeManagerClient = new StoreManagerClient(new OpClient(worker.port));
 } else {
   const worker = new Worker(workerUrl);
+  reloadWithoutWorker(worker, workerUrl);
   storeManagerClient = new StoreManagerClient(new OpClient(worker));
 }
 setTelemetryTransport(storeManagerClient.telemetry);

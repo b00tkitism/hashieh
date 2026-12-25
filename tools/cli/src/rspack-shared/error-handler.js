@@ -100,6 +100,11 @@
     }, 1000);
   }
 
+  /** The first files are there then, and a later script is none of them. */
+  function hasStarted() {
+    return !!document.getElementById('app')?.firstChild;
+  }
+
   function watchFilesOfTheStart() {
     // The browser waits for the styles before it runs this script.
     document.querySelectorAll('link[rel="stylesheet"]').forEach(link => {
@@ -114,7 +119,8 @@
         if (
           target instanceof HTMLScriptElement &&
           target.parentNode === document.body &&
-          !target.onerror
+          !target.onerror &&
+          !hasStarted()
         ) {
           loadAgain(target);
         }

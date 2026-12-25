@@ -44,7 +44,11 @@ test.before(() => {
   ]) {
     const files = {
       'selfhost.html': `${page} page`,
-      'assets-manifest.json': JSON.stringify({ js: [`${page}.js`], css: [] }),
+      'assets-manifest.json': JSON.stringify({
+        js: [`${page}.js`],
+        css: [],
+        inlineScript: `watch('${page}')`,
+      }),
       [`js/${page}.0a1b2c3d.js`]: page,
       [`js/${page}-0.27.5.worker.js`]: page,
       '0a1b2c3d4e5f6071.wasm': page,
@@ -92,6 +96,9 @@ for (const [page, devices] of Object.entries(agents)) {
       }
       const { text } = await get('/workspace/one/home');
       t.true(text.includes(`<script src="/${page}.js"`));
+      // It has to be there when that file is lost.
+      const [watching] = text.split(`<script src=`);
+      t.true(watching.includes(`<script>watch('${page}')</script>`));
       // Without it the page lies under the clock of an installed iPhone app.
       t.is(text.includes('viewport-fit=cover'), page === 'mobile');
     });
