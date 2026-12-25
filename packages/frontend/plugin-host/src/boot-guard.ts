@@ -87,6 +87,7 @@ const writeMs = 500;
 /** A page that is still there by then was not loaded again after all. */
 const reloadMs = 5_000;
 const stateKey = 'starts';
+const leftKey = 'left:';
 
 /** Settles with the job, or after this time without its result. */
 async function within(ms: number, job?: Promise<unknown>) {
@@ -284,8 +285,14 @@ export class BootGuard {
       if (!witness) {
         throw new Error('This browser offers no place to write it down');
       }
+      let done: string[] = [];
       await witness.change((saved, others) => {
-        const done = [...others]
+        for (const [name, { start }] of others) {
+          if (start) {
+            start.left ??= this.goodbye(name);
+          }
+        }
+        done = [...others]
           .filter(([name, other]) => !this.goesOn(name, other))
           .map(([name]) => name);
         const starts = new Map(
@@ -299,6 +306,7 @@ export class BootGuard {
         );
         return { state: this.state, done };
       });
+      done.forEach(name => this.storage.removeItem(leftKey + name));
     } catch (error) {
       console.warn('Starts of plugins are not watched', error);
       this.state = this.hold(this.state, enabled);
@@ -674,11 +682,34 @@ export class BootGuard {
     }
   }
 
+  /**
+   * A busy computer can end the worker with its page before it reads the last
+   * note. So the page also leaves a mark itself, which the next start removes.
+   */
+  private writeGoodbye() {
+    const key = leftKey + this.page.window;
+    try {
+      if (!this.left) {
+        this.storage.removeItem(key);
+      } else if (this.witness && !this.blind) {
+        this.storage.setItem(key, this.left);
+      }
+    } catch (error) {
+      console.warn(error);
+    }
+  }
+
+  private goodbye(name: string) {
+    const left = this.storage.getItem(leftKey + name);
+    return left ? (left as Start['left']) : undefined;
+  }
+
   private leaveAs(left: Start['left']) {
     if (this.left === left || (this.leaving && left !== 'host')) {
       return;
     }
     this.left = left;
+    this.writeGoodbye();
     this.save();
     const mayLoop =
       [...this.running].some(({ phase }) => phase.reloaded) ||

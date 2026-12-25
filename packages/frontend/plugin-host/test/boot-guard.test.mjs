@@ -617,6 +617,34 @@ test('closing a page while plugins start, without a place for files', async t =>
   assert.deepEqual(await visits(false, 12, 5), fine(12));
 });
 
+test('a page that was closed is no crash, also if its worker ended first', async () => {
+  const storage = memory();
+  const { launch, files } = launches();
+  const visits = async (closes, count) => {
+    for (let visit = 1; visit <= count; visit++) {
+      const { entries } = await launch(
+        () => [fixture(id, onStartup)],
+        ({ target, finish }) => {
+          if (closes) {
+            target.dispatchEvent(new Event('pagehide'));
+          }
+          finish({ left: undefined });
+        },
+        { storage }
+      );
+      assert.equal(entries.get(id).kept, undefined);
+    }
+  };
+  const marks = () => storage.keys().filter(key => key.startsWith('left:'));
+  await visits(true, 10);
+  assert.equal(files.saved.state.failed, 0);
+  assert.equal(marks().length, 1);
+  // The power went off, so nobody said goodbye.
+  await visits(false, 3);
+  assert.equal(files.saved.state.failed, 2);
+  assert.deepEqual(marks(), []);
+});
+
 test('going back or forward in the browser is no crash', async () => {
   const { launch, files } = launches();
   await launch(
