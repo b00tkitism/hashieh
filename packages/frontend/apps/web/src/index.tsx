@@ -22,4 +22,6 @@ async function mountApp() {
 
 mountApp().catch(err => {
   console.error('Failed to bootstrap app', err);
+  // js/global-error-handler.js shows a sentence instead of an empty page.
+  window.dispatchEvent(new Event('app-start-failed'));
 });

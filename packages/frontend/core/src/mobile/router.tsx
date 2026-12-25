@@ -1,3 +1,4 @@
+import { AffineErrorComponent } from '@affine/core/components/affine/affine-error-boundary/affine-error-fallback';
 import { NavigateContext } from '@affine/core/components/hooks/use-navigate-helper';
 import { wrapCreateBrowserRouterV6 } from '@sentry/react';
 import { useEffect, useState } from 'react';
@@ -30,6 +31,7 @@ function RootRouter() {
 export const topLevelRoutes = [
   {
     element: <RootRouter />,
+    errorElement: <AffineErrorComponent />,
     children: [
       {
         path: '/',

@@ -261,6 +261,8 @@ jobs:
           done
       - run: node packages/frontend/plugin-host/test/mobile.mjs
       - run: node packages/frontend/plugin-host/test/mobile.mjs --webkit
+      - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile
+      - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile --webkit
       - name: Use the shared libraries and services in the mobile app
         if: env.EXTENSIONS_REPO != ''
         run: npm --prefix extensions run --if-present test:shared -- .. --mobile
@@ -386,6 +388,8 @@ jobs:
         run: node packages/frontend/plugin-host/test/catalog-ui.mjs $ENGINE
       - if: "!cancelled() && steps.web.outcome == 'success'"
         run: node packages/frontend/plugin-host/test/views.mjs $ENGINE
+      - if: "!cancelled() && steps.web.outcome == 'success'"
+        run: node packages/frontend/plugin-host/test/lost-files.mjs $ENGINE
       - name: Break a provider while its real consumers run
         if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
         run: npm --prefix extensions run --if-present test:interop -- .. --browser $ENGINE

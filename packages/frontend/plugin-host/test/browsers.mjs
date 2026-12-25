@@ -83,6 +83,7 @@ const elsewhere = [
   'desktop-net',
   'e2e',
   'local-suite',
+  'lost-files',
   'mobile',
   'perf',
   'recovery-desktop',

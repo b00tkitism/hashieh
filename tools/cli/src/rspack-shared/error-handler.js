@@ -33,6 +33,97 @@
     document.body.append(errorEl);
   }
 
+  const sentences = {
+    en: ['The page did not load. Check the connection and reload.', 'Reload'],
+    fa: [
+      'صفحه بارگذاری نشد. اتصال را بررسی و دوباره بارگذاری کنید.',
+      'بارگذاری دوباره',
+    ],
+    ar: [
+      'لم يتم تحميل الصفحة. تحقق من الاتصال ثم أعد التحميل.',
+      'إعادة التحميل',
+    ],
+    zh: ['页面未能加载。请检查网络连接后重新加载。', '重新加载'],
+  };
+
+  /** Instead of an empty page, when a file of the start is lost. */
+  function showReload() {
+    if (errorEl) {
+      return;
+    }
+
+    let language = navigator.language;
+    try {
+      language =
+        JSON.parse(localStorage.getItem('global-cache:i18n_lng')) || language;
+    } catch {
+      // The language of the browser is good enough.
+    }
+    language = language.split('-')[0];
+    const [sentence, reload] = sentences[language] || sentences.en;
+
+    errorEl = document.createElement('div');
+    errorEl.id = 'start-failed';
+    errorEl.setAttribute('role', 'alert');
+    errorEl.lang = sentences[language] ? language : 'en';
+    errorEl.dir = language === 'fa' || language === 'ar' ? 'rtl' : 'ltr';
+    errorEl.setAttribute(
+      'style',
+      'position:fixed;inset:0;z-index:999;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;font:16px/1.5 system-ui,sans-serif;color-scheme:light dark;background:Canvas;color:CanvasText;'
+    );
+    const text = document.createElement('p');
+    text.textContent = sentence;
+    const button = document.createElement('button');
+    button.textContent = reload;
+    button.setAttribute('style', 'font:inherit;padding:8px 24px;');
+    button.onclick = function () {
+      location.reload();
+    };
+    errorEl.append(text, button);
+    document.body.append(errorEl);
+  }
+
+  /**
+   * Loads a file of the start once more. The scripts of the start wait for each
+   * other, so it does not matter which of them comes last.
+   *
+   * @param lost {HTMLScriptElement|HTMLLinkElement}
+   */
+  function loadAgain(lost) {
+    const again = document.createElement(lost.localName);
+    for (const { name, value } of lost.attributes) {
+      again.setAttribute(name, value);
+    }
+    again.onerror = showReload;
+    setTimeout(function () {
+      lost.replaceWith(again);
+    }, 1000);
+  }
+
+  function watchFilesOfTheStart() {
+    // The browser waits for the styles before it runs this script.
+    document.querySelectorAll('link[rel="stylesheet"]').forEach(link => {
+      if (!link.sheet) {
+        loadAgain(link);
+      }
+    });
+    // The files that the app loads itself are in the head.
+    document.body.addEventListener(
+      'error',
+      function ({ target }) {
+        if (
+          target instanceof HTMLScriptElement &&
+          target.parentNode === document.body &&
+          !target.onerror
+        ) {
+          loadAgain(target);
+        }
+      },
+      true
+    );
+    globalThis.addEventListener('app-start-failed', showReload);
+  }
+
   /**
    * @param event {PromiseRejectionEvent|ErrorEvent}
    */
@@ -60,7 +151,12 @@
     }
 
     event.stopImmediatePropagation();
-    showGlobalErrorPage();
+    // A server sends a page instead of a file of another version that is gone.
+    if (error.message.includes("'<'")) {
+      showReload();
+    } else {
+      showGlobalErrorPage();
+    }
   }
 
   function registerGlobalErrorHandler() {
@@ -111,6 +207,7 @@
   }
 
   ensureBasicEnvironment();
+  watchFilesOfTheStart();
   const goodtogo = registerGlobalErrorHandler();
   unregisterRegisterGlobalErrorHandler(goodtogo);
 })();

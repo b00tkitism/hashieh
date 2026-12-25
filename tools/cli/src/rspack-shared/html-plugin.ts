@@ -172,10 +172,9 @@ const GlobalErrorHandlerPlugin = {
               globalErrorHandler[0],
               createRawSource(compiler, globalErrorHandler[1])
             );
-            arg.assets.js.unshift(
-              arg.assets.publicPath + globalErrorHandler[0]
-            );
           }
+          // In every page, also those that a server makes from the manifest.
+          arg.assets.js.unshift(arg.assets.publicPath + globalErrorHandler[0]);
 
           return arg;
         });
@@ -265,12 +264,12 @@ export function createHTMLPlugins(
     plugins.push(CorsPlugin);
   }
 
-  if (config.emitAssetsManifest) {
-    plugins.push(AssetsManifestPlugin);
-  }
-
   if (config.injectGlobalErrorHandler) {
     plugins.push(GlobalErrorHandlerPlugin);
+  }
+
+  if (config.emitAssetsManifest) {
+    plugins.push(AssetsManifestPlugin);
   }
 
   if (config.additionalEntryForSelfhost) {
