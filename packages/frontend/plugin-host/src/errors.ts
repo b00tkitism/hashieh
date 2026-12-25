@@ -71,10 +71,11 @@ export function parse<T>(
   return result.data;
 }
 
-// Browsers report a full disk or origin with a DOMException.
+// Browsers report a full disk or origin with a DOMException. Its text names
+// functions and keys, which only helps in the console.
 export function storageError(error: unknown) {
   return error instanceof Error && error.name === 'QuotaExceededError'
-    ? new PluginError('quota', error.message, { cause: error })
+    ? new PluginError('quota', '', { cause: error })
     : error;
 }
 

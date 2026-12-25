@@ -354,6 +354,32 @@ test('a member who can only read deletes nothing', async t => {
   assert.equal((await host.pluginData(id, { signal })).notes, 3);
 });
 
+test('data goes only while the account is an owner or admin', async t => {
+  const { host, notes, ...page } = await filled(t);
+  const { binding } = host;
+  await host.enable(id, false);
+  const remove = () => host.pluginData(id, { remove: true, signal });
+  const isKept = async () => {
+    assert(page.workspace.rootYDoc.getMap(`plugin:${id}`).size);
+    assert(kept(await stored(page, notes.closed), id));
+  };
+  // The page still shows the button from before.
+  binding.managePermission = async () => false;
+  await assert.rejects(remove(), { code: 'permission_denied' });
+  await isKept();
+  binding.managePermission = async () => undefined;
+  await assert.rejects(remove(), { code: 'offline' });
+  await isKept();
+  assert.equal((await host.pluginData(id, { signal })).notes, 3);
+  binding.managePermission = async () => true;
+  binding.canManageWorkspace = false;
+  await assert.rejects(remove(), { code: 'permission_denied' });
+  await isKept();
+  binding.canManageWorkspace = true;
+  assert.equal((await remove()).notes, 3);
+  assert.equal(page.workspace.rootYDoc.getMap(`plugin:${id}`).size, 0);
+});
+
 test('notes that cannot be checked or changed are named', async t => {
   const { host, notes, ...page } = await filled(t);
   const { docs } = page.workspace.docCollection;

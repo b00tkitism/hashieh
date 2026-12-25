@@ -262,14 +262,14 @@ test('local storage failures separate conflicts, versions, a full disk and close
     throw full;
   };
   await assert.rejects(items.commit([{ key: 'b', value: 1 }]), error => {
-    failure('quota', /Disk full/)(error);
+    failure('quota', /^Storage is full$/)(error);
     assert.equal(error.cause, full);
     return true;
   });
   t.mock.method(state.storage, 'setItem', () => {
     throw full;
   });
-  fails(() => ctx.storage.device.set('b', 1), 'quota', /Disk full/);
+  fails(() => ctx.storage.device.set('b', 1), 'quota', /^Storage is full$/);
 });
 
 test('a failed local transaction reports its cause, not the abort that followed', async t => {
@@ -530,7 +530,7 @@ test('storing a file or drawing on a full device reports quota', async t => {
       () => canvas.storeImage(doc, png),
     ]) {
       await assert.rejects(save(), error => {
-        failure('quota', /Disk full/)(error);
+        failure('quota', /^Storage is full$/)(error);
         assert.equal(error.cause, full);
         return true;
       });

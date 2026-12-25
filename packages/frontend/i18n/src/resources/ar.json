@@ -2839,6 +2839,8 @@
   "com.affine.plugins.data.left.more": "و{{count}} أخرى",
   "com.affine.plugins.data.confirm": "لحذفها اكتب {{name}}",
   "com.affine.plugins.data.delete": "حذف البيانات",
+  "com.affine.plugins.data.owners": "لا يمكن حذف هذه البيانات إلا لمالك مساحة العمل أو أحد مشرفيها.",
+  "com.affine.plugins.data.offline": "تعذّر الوصول إلى الخادم، فلم يُحذف شيء. أعد المحاولة عند اتصالك بالإنترنت.",
   "com.affine.plugins.data.unlisted": "إضافات أخرى لها بيانات في مساحة العمل هذه",
   "com.affine.plugins.remove-dependents": "لن تكون {{dependents}} متاحة.",
   "com.affine.plugins.remove": "إزالة",

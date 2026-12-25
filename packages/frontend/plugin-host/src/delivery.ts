@@ -22,12 +22,15 @@ export type SyncedOptions = {
 };
 type Engine = Workspace['engine']['doc'];
 
-const denied = new Set([
-  'DOC_REMOVED',
+const refusals = new Set([
   'DOC_ACTION_DENIED',
   'SPACE_ACCESS_DENIED',
   'ACCESS_DENIED',
 ]);
+
+/** The server does not let this account send or read the document. */
+export const isRefusal = (name: string | null | undefined) =>
+  !!name && refusals.has(name);
 
 // The store and its worker pass the name of an error on, not its class.
 function deliveryError(name: string | null | undefined, message: string) {
@@ -36,7 +39,7 @@ function deliveryError(name: string | null | undefined, message: string) {
       ? 'quota'
       : name === 'DOC_UPDATE_TOO_LARGE'
         ? 'limit'
-        : name && denied.has(name)
+        : name === 'DOC_REMOVED' || isRefusal(name)
           ? 'permission_denied'
           : 'unavailable';
   return new PluginError(code, message);

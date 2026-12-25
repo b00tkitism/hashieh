@@ -245,9 +245,18 @@ export class GuardService extends Service {
    * Like `can`, but always asks the server, even for an admin. The saved role
    * can be out of date. Only for cloud workspaces.
    */
-  async confirm(action: DocPermissionActions, docId: string): Promise<boolean> {
-    const permissions = await this.loadDocPermission(docId);
-    if (permissions !== false && permissions[action]) {
+  async confirm<T extends WorkspacePermissionActions | DocPermissionActions>(
+    action: T,
+    ...args: T extends DocPermissionActions ? [string] : []
+  ): Promise<boolean> {
+    const docId = args[0];
+    const permissions = await (docId
+      ? this.loadDocPermission(docId)
+      : this.loadWorkspacePermission());
+    if (
+      permissions !== false &&
+      permissions[action as keyof typeof permissions]
+    ) {
       return true;
     }
     if (this.isAdmin$.value) {
@@ -258,7 +267,7 @@ export class GuardService extends Service {
       await permission.isRevalidating$.waitFor(running => !running);
       if (!this.isAdmin$.value) {
         // The answer was dropped together with the role.
-        return this.confirm(action, docId);
+        return this.confirm(action, ...args);
       }
     }
     return false;

@@ -2,6 +2,7 @@ import type { Subscription } from 'rxjs';
 
 import type { GuardService } from '../../core/src/modules/permissions';
 import { affineWorkspace } from './affine-workspace';
+import { isRefusal } from './delivery';
 import type { Host } from './host';
 import { answered, patience } from './read-permission';
 import type { Access, Workspace, WorkspaceBinding } from './workspace';
@@ -36,6 +37,17 @@ async function onceArrived<T>(ask: () => Promise<T>) {
     await new Promise(resolve => setTimeout(resolve, wait));
   }
 }
+
+/** A note whose changes the server refused. They stay on this device. */
+type Refused = {
+  /** The server has said since what the user may do. */
+  asked: boolean;
+  /** Tried again since the last news about the rights. */
+  tried: boolean;
+};
+
+/** Only owners and admins have this right. */
+const manage = 'Workspace_Properties_Update';
 
 /** What to ask first. The server announced something about this one note. */
 const announced = 0;
@@ -106,6 +118,9 @@ class AccessTracker {
   /** Notices from the server about watched notes. */
   private readonly notices = new Map<string, Subscription>();
   private readonly denied = new Set<string>();
+  /** Of the watched notes. */
+  private readonly refused = new Map<string, Refused>();
+  private readonly syncing = new Map<string, () => void>();
   private readonly subscriptions: { unsubscribe(): void }[];
   private retryIn = firstRetry;
   private timer?: ReturnType<typeof setTimeout>;
@@ -175,10 +190,23 @@ class AccessTracker {
       known(action: string, id?: string): boolean | undefined;
     };
     const { signal } = new AbortController();
-    const allowed = await answered(signal, () =>
-      onceArrived(() => guard.can(action, id))
-    );
+    const allowed =
+      action === manage
+        ? await this.manages()
+        : await answered(signal, () =>
+            onceArrived(() => guard.can(action, id))
+          );
     return allowed ?? guard.known(action, id);
+  }
+
+  /**
+   * Whether the user is an owner or admin right now, or undefined without an
+   * answer. The role that this page knows can be from before somebody else got
+   * it.
+   */
+  manages() {
+    const { signal } = new AbortController();
+    return answered(signal, () => this.guard.confirm(manage));
   }
 
   /** Ask in the background, unless the answer is recent or on its way. */
@@ -205,6 +233,7 @@ class AccessTracker {
     this.watched.set(id, (this.watched.get(id) ?? 0) + 1);
     this.refresh(id);
     this.listen(id);
+    this.followSync(id);
     return () => {
       const count = this.watched.get(id) ?? 0;
       if (count > 1) {
@@ -214,6 +243,7 @@ class AccessTracker {
         this.leaveRound(id);
         this.notices.get(id)?.unsubscribe();
         this.notices.delete(id);
+        this.syncing.get(id)?.();
       }
     };
   }
@@ -248,6 +278,7 @@ class AccessTracker {
       subscription.unsubscribe();
     }
     this.notices.clear();
+    this.syncing.forEach(stop => stop());
   }
 
   // The server refuses this for a note that the user cannot read. The rights
@@ -263,8 +294,67 @@ class AccessTracker {
     }
     this.notices.set(
       id,
-      this.guard.watchDoc(id).subscribe(() => this.enqueue([id], announced))
+      this.guard.watchDoc(id).subscribe(() => {
+        this.news(id);
+        this.enqueue([id], announced);
+      })
     );
+  }
+
+  // The app stops syncing a note once the server refuses a change to it, also
+  // when the user gets the right back. Then this tries again.
+  private followSync(id: string) {
+    const { doc } = this.workspace.engine;
+    if (this.syncing.has(id) || !doc.docState$) {
+      return;
+    }
+    const subscription = doc.docState$(id).subscribe(state => {
+      if (!isRefusal(state.syncErrorName)) {
+        if (state.synced) {
+          this.refused.delete(id);
+        }
+      } else if (!this.refused.has(id)) {
+        // The rights are not what they were, and nobody may have said so.
+        this.refused.set(id, { asked: false, tried: false });
+        this.askAgain(id);
+      }
+    });
+    this.syncing.set(id, () => {
+      subscription.unsubscribe();
+      this.syncing.delete(id);
+      this.refused.delete(id);
+    });
+  }
+
+  private news(id: string) {
+    const refused = this.refused.get(id);
+    if (refused) {
+      refused.asked = refused.tried = false;
+    }
+  }
+
+  private askAgain(id: string) {
+    if (this.pending.has(id)) {
+      this.repeat.add(id);
+    } else {
+      this.checked.delete(id);
+      this.enqueue([id], announced);
+    }
+  }
+
+  /** Once for each news, so that a server that still refuses is left alone. */
+  private sendRefused() {
+    for (const [id, refused] of this.refused) {
+      const { write } = this.known(id);
+      if (write === 'denied') {
+        refused.tried = false;
+      } else if (write === 'allowed' && refused.asked && !refused.tried) {
+        refused.tried = true;
+        const release = this.workspace.engine.doc.addPriority?.(id, 1);
+        // The app's sync runs in a worker, which has to see the request.
+        setTimeout(() => release?.(), firstRetry);
+      }
+    }
   }
 
   private isOutside() {
@@ -304,6 +394,10 @@ class AccessTracker {
           this.compareRights();
         }
         const repeat = id !== undefined && this.repeat.delete(id);
+        const refused = id !== undefined && this.refused.get(id);
+        if (refused && !repeat) {
+          refused.asked = true;
+        }
         if (repeat || round !== this.round) {
           // Something changed meanwhile, so this can be the previous answer.
           this.checked.delete(id);
@@ -401,7 +495,9 @@ class AccessTracker {
   private readonly returned = () => {
     const isOld = (id: string | undefined) =>
       Date.now() - (this.checked.get(id) ?? 0) >= freshOnReturn;
-    this.enqueue([undefined, ...this.watched.keys()].filter(isOld), held);
+    const old = [undefined, ...this.watched.keys()].filter(isOld);
+    old.forEach(id => id !== undefined && this.news(id));
+    this.enqueue(old, held);
   };
 
   private readonly answered = (id: string | undefined) => {
@@ -434,6 +530,7 @@ class AccessTracker {
       return;
     }
     this.round++;
+    this.refused.forEach((_, id) => this.news(id));
     for (const id of this.denied) {
       this.updateDenied(id);
     }
@@ -519,7 +616,7 @@ class AccessTracker {
       this.guard.known('Workspace_Read'),
       this.guard.known('Workspace_Settings_Update'),
       this.guard.known('Workspace_CreateDoc'),
-      this.guard.known('Workspace_Properties_Update'),
+      this.guard.known(manage),
     ]);
     const outside = this.isOutside();
     if (!outside) {
@@ -563,6 +660,7 @@ class AccessTracker {
   }
 
   private changed() {
+    this.sendRefused();
     if (this.binding.workspace !== this.workspace) {
       return;
     }
@@ -573,8 +671,7 @@ class AccessTracker {
     this.binding.canWriteWorkspace =
       !this.isOutside() &&
       this.guard.known('Doc_Update', this.workspace.id) === true;
-    this.binding.canManageWorkspace =
-      this.guard.known('Workspace_Properties_Update') === true;
+    this.binding.canManageWorkspace = this.guard.known(manage) === true;
     this.binding.accessChanged.emit();
   }
 }
@@ -678,6 +775,14 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     }
     const tracker = await track(workspace);
     return tracker.may(action, id);
+  };
+  binding.managePermission = async workspace => {
+    const access = fixed(workspace);
+    if (access) {
+      return access.write === 'allowed';
+    }
+    const tracker = await track(workspace);
+    return tracker.manages();
   };
   binding.docPermission = async (workspace, id) => {
     if (!fixed(workspace)) {

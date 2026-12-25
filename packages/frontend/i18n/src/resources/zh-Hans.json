@@ -2820,6 +2820,8 @@
   "com.affine.plugins.data.left.more": "以及另外 {{count}} 项",
   "com.affine.plugins.data.confirm": "如要删除，请输入 {{name}}",
   "com.affine.plugins.data.delete": "删除数据",
+  "com.affine.plugins.data.owners": "只有工作区的所有者或管理员才能删除这些数据。",
+  "com.affine.plugins.data.offline": "无法连接服务器，未删除任何内容。请在联网后重试。",
   "com.affine.plugins.data.unlisted": "此工作区中有数据的其他插件",
   "com.affine.plugins.remove-dependents": "{{dependents}} 将不可用。",
   "com.affine.plugins.remove": "移除",

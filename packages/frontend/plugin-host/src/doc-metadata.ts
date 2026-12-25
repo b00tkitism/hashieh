@@ -324,11 +324,18 @@ export function metadataAPI(context: DataContext) {
       const workspace = binding.require(ws);
       const note = title === undefined ? undefined : await openTitle(ws, id);
       try {
-        // The list of notes, with their titles and tags, is what notes share.
-        await Promise.all([
-          authorizeShared(context, ws),
-          authorize(context, ws, 'Doc_Update', id),
-        ]);
+        // Favorites belong to the account, so whoever may read a note can
+        // mark it. The list of notes, with their titles and tags, is what
+        // notes share.
+        const { favorite, ...shared } = changes;
+        await Promise.all(
+          favorite !== undefined && !Object.keys(shared).length
+            ? [authorize(context, ws, 'Doc_Read', id)]
+            : [
+                authorizeShared(context, ws),
+                authorize(context, ws, 'Doc_Update', id),
+              ]
+        );
         note?.validate();
         if (!binding.hasDocument(id)) {
           throw new PluginError('not_found', `Unknown document ${id}`);

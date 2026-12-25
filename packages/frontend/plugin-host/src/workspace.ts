@@ -280,6 +280,11 @@ export class WorkspaceBinding {
     action: string,
     id?: string
   ) => Promise<boolean | undefined>;
+  /**
+   * Whether the account is an owner or admin right now. Undefined without an
+   * answer from the server, whatever was known before.
+   */
+  managePermission?: (workspace: Workspace) => Promise<boolean | undefined>;
 
   writable() {
     const workspace = this.require();

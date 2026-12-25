@@ -103,6 +103,18 @@ function leftNotes(host: Host, left: PluginData['left']) {
   return [element('p', I18n['com.affine.plugins.data.left']()), list];
 }
 
+function problemText(error: unknown) {
+  switch ((error as { code?: unknown } | undefined)?.code) {
+    case 'read_only':
+    case 'permission_denied':
+      return I18n['com.affine.plugins.data.owners']();
+    case 'offline':
+      return I18n['com.affine.plugins.data.offline']();
+    default:
+      return errorText(error);
+  }
+}
+
 const isEmpty = ({ shared, settings, own, notes, files }: PluginData) =>
   !(shared || settings || own || notes || files);
 
@@ -205,7 +217,7 @@ export function openPluginData(host: Host, id: string, name: string) {
           }
         } catch (error) {
           if (!signal.aborted) {
-            status.textContent = errorText(error);
+            status.textContent = problemText(error);
           }
         } finally {
           busy = false;

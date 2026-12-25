@@ -168,6 +168,22 @@ test('a failed deletion says why and can be repeated', async t => {
   assert.match(page.status(), /was deleted/);
 });
 
+test('someone who may not delete the data reads why', async t => {
+  let code = 'permission_denied';
+  const page = await open(t, ({ remove }) => {
+    if (remove) {
+      throw Object.assign(new Error('technical'), { code });
+    }
+    return { ...nothing, shared: 1, bytes: 10 };
+  });
+  await page.type('Cards');
+  await page.submit();
+  assert.match(page.status(), /Only an owner or admin/);
+  code = 'offline';
+  await page.submit();
+  assert.match(page.status(), /nothing was deleted/);
+});
+
 test('closing the dialog stops the work', async t => {
   const page = await open(t, () => new Promise(() => {}));
   assert.match(page.status(), /1 of 4/);

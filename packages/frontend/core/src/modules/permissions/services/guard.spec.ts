@@ -292,6 +292,21 @@ test('confirm asks the server for an admin and notices a lost role', async () =>
   expect(guard.known('Doc_Read', 'doc')).toBe(false);
 });
 
+test('confirm notices that somebody else owns the workspace now', async () => {
+  const { guard, server, cache$, getWorkspacePermissions } = setup();
+  const manage = 'Workspace_Properties_Update';
+  server.workspace = { [manage]: true };
+  expect(await guard.confirm(manage)).toBe(true);
+  // Nothing has announced it.
+  server.role = member;
+  server.workspace = { [manage]: false };
+  expect(await guard.can(manage)).toBe(true);
+  expect(await guard.confirm(manage)).toBe(false);
+  expect(cache$.value).toEqual(member);
+  getWorkspacePermissions.mockRejectedValue(new TypeError('Failed to fetch'));
+  await expect(guard.confirm(manage)).rejects.toThrow('fetch');
+});
+
 test('a reply from before a notice about the doc is asked for again', async () => {
   const { guard, notices$, getDocPermissions } = setup(member);
   guard.watchDoc('doc').subscribe();

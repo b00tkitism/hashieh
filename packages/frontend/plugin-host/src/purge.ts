@@ -8,6 +8,7 @@ import {
   refOwner,
   releaseBlob,
 } from './blob-refs';
+import { PluginError } from './errors';
 import { abortable } from './lifetime';
 import { identifier } from './manifest';
 import { isDenied, whenOpen } from './read-permission';
@@ -310,6 +311,19 @@ async function visit(
   }
 }
 
+/** It is gone for everyone, so this is for owners and admins. */
+function assertManager(allowed: boolean | undefined) {
+  if (allowed === undefined) {
+    throw new PluginError('offline', 'The server cannot be reached');
+  }
+  if (!allowed) {
+    throw new PluginError(
+      'permission_denied',
+      'Only an owner or admin of the workspace can delete this data'
+    );
+  }
+}
+
 /**
  * Count what a plugin keeps in the open workspace, or delete it with `remove`.
  * A deletion that is cancelled or fails can be repeated.
@@ -326,9 +340,14 @@ export async function pluginData(
     check();
     if (remove) {
       binding.writable();
+      assertManager(binding.canManageWorkspace);
     }
   };
   validate();
+  if (remove && binding.managePermission) {
+    assertManager(await abortable(ended, binding.managePermission(workspace)));
+    validate();
+  }
 
   const { rootYDoc, docCollection } = workspace;
   const { shared, settings } = inRoot(rootYDoc, plugin);

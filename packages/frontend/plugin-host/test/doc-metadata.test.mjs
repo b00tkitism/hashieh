@@ -339,6 +339,27 @@ test('values of another type are left out', async t => {
   }
 });
 
+test('whoever may read a note can make it a favorite', async t => {
+  const { ctx, ws, host } = await openWorkspace(t);
+  const id = await ctx.docs.create(ws, { title: 'Plan' });
+  host.binding.permission = async (_, action) => action === 'Doc_Read';
+  await ctx.docs.updateMeta(ws, id, { favorite: true });
+  assert.equal(ctx.docs.meta(ws)[0].favorite, true);
+  await ctx.docs.updateMeta(ws, id, { favorite: false }, { favorite: true });
+  assert.equal(ctx.docs.meta(ws)[0].favorite, false);
+  // Everything else belongs to all.
+  await assert.rejects(
+    ctx.docs.updateMeta(ws, id, { favorite: true, title: 'Other' }),
+    code('permission_denied')
+  );
+  assert.equal(ctx.docs.meta(ws)[0].favorite, false);
+  host.binding.permission = async () => false;
+  await assert.rejects(
+    ctx.docs.updateMeta(ws, id, { favorite: true }),
+    code('permission_denied')
+  );
+});
+
 test('a member may tag notes, but not say which properties there are', async t => {
   const { ctx, ws, host } = await openWorkspace(t);
   const status = { name: 'Status', type: 'text', key: 'status' };

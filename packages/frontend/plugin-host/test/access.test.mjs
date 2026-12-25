@@ -82,6 +82,24 @@ async function setup(
     };
     return server.reply ? server.reply(name, answer) : answer();
   };
+  /** How the app syncs the notes: a refused one waits until it is asked for. */
+  const sync = { state: new Map(), requests: [] };
+  const syncState = key => {
+    if (!sync.state.has(key)) {
+      sync.state.set(
+        key,
+        new core.LiveData({ synced: true, syncErrorName: null })
+      );
+    }
+    return sync.state.get(key);
+  };
+  sync.send = key => {
+    const refused = !server.docs[key]?.Doc_Update || server.refusesAll;
+    syncState(key).next({
+      synced: !refused,
+      syncErrorName: refused ? 'DOC_ACTION_DENIED' : null,
+    });
+  };
   const role = new core.LiveData(saved);
   const listeners = new Set();
   const workspaceDocs = new Map(
@@ -102,7 +120,17 @@ async function setup(
       meta: { getDocMeta: key => ({ title: `Title of ${key}` }) },
       slots: { docListUpdated: { subscribe: () => ({ unsubscribe() {} }) } },
     },
-    engine: { doc: { waitForDocLoaded: async () => {} } },
+    engine: {
+      doc: {
+        waitForDocLoaded: async () => {},
+        docState$: key => syncState(key).asObservable(),
+        addPriority(key) {
+          sync.requests.push(key);
+          sync.send(key);
+          return () => {};
+        },
+      },
+    },
   };
   const realtime = {
     request: async (_op, _input, { signal }) => ({
@@ -219,6 +247,7 @@ async function setup(
     runtime,
     plugin,
     server,
+    sync,
     ws: plugin.workspaces.current,
     workspace,
     /** Tell this client that something about its access changed. */
@@ -301,6 +330,60 @@ test('the note on screen follows its rights without a plugin', async t => {
   server.docs.d = editor;
   lab.announceDoc('d');
   await eventually(() => assert.equal(may(), true));
+});
+
+test('what waited is sent once the right to write is back', async t => {
+  const lab = await setup(t, { active: 'd' });
+  const { runtime, server, sync, workspace } = lab;
+  const may = () => runtime.binding.access.known(workspace, 'd').write;
+  await eventually(() => assert(server.topics.has('doc.grants.changed:d')));
+  await eventually(() => assert.equal(may(), 'allowed'));
+
+  // The refusal can come before the notice. It says enough.
+  server.docs.d = reader;
+  sync.send('d');
+  await eventually(() => assert.equal(may(), 'denied'));
+  await delay(20);
+  assert.deepEqual(sync.requests, []);
+
+  server.docs.d = editor;
+  lab.announceDoc('d');
+  await eventually(() => assert.equal(may(), 'allowed'));
+  assert.deepEqual(sync.requests, ['d']);
+  assert.equal(sync.state.get('d').value.synced, true);
+});
+
+test('a change that was refused while the right came back is sent too', async t => {
+  const lab = await setup(t, { active: 'd' });
+  const { runtime, server, sync, workspace } = lab;
+  const may = () => runtime.binding.access.known(workspace, 'd').write;
+  await eventually(() => assert.equal(may(), 'allowed'));
+  // The notice and its answer were here before the refusal.
+  server.refusesAll = true;
+  sync.send('d');
+  server.refusesAll = false;
+  await eventually(() => assert.deepEqual(sync.requests, ['d']));
+  assert.equal(sync.state.get('d').value.synced, true);
+  assert.equal(may(), 'allowed');
+});
+
+test('a server that refuses what it allows is not asked without end', async t => {
+  const lab = await setup(t, { active: 'd' });
+  const { server, sync } = lab;
+  await eventually(() => assert(server.topics.has('doc.grants.changed:d')));
+  server.refusesAll = true;
+  sync.send('d');
+  await eventually(() => assert.equal(sync.requests.length, 1));
+  // Others change something in the workspace.
+  for (let i = 0; i < 5; i++) {
+    lab.announce();
+    await delay(10);
+  }
+  assert.equal(sync.requests.length, 1);
+  server.refusesAll = false;
+  lab.announceDoc('d');
+  await eventually(() => assert.equal(sync.requests.length, 2));
+  assert.equal(sync.state.get('d').value.synced, true);
 });
 
 test('coming back to the window asks again, but not each time', async t => {
@@ -1328,6 +1411,30 @@ test('actions ask the server, and offline its last answer stands', async t => {
   server.reply = undefined;
   server.workspace.Workspace_CreateDoc = false;
   assert.equal(await may('Workspace_CreateDoc'), false);
+});
+
+test('what only owners and admins may do is asked for each time', async t => {
+  const { runtime, server, workspace } = await setup(t, { saved: owner });
+  const { binding } = runtime;
+  const define = () =>
+    binding.permission(workspace, 'Workspace_Properties_Update');
+  await eventually(() => assert.equal(binding.canManageWorkspace, true));
+  assert.equal(await define(), true);
+  assert.equal(await binding.managePermission(workspace), true);
+
+  // Without an answer the last one stands, but not for what cannot be undone.
+  server.reply = offline;
+  assert.equal(await define(), true);
+  assert.equal(await binding.managePermission(workspace), undefined);
+
+  // Somebody else is the owner now, and this page has not heard of it.
+  server.reply = undefined;
+  server.role = member;
+  server.workspace = { Workspace_Properties_Update: false };
+  assert.equal(binding.canManageWorkspace, true);
+  assert.equal(await binding.managePermission(workspace), false);
+  assert.equal(await define(), false);
+  await eventually(() => assert.equal(binding.canManageWorkspace, false));
 });
 
 test('a member may use a note at once that the server gets a moment later', async t => {
