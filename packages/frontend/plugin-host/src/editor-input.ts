@@ -52,6 +52,11 @@ function isTyping(event: KeyboardEvent) {
   );
 }
 
+/** On-screen keyboards send this for Enter, and no key. */
+const isEnter = (event: Event) =>
+  event instanceof InputEvent &&
+  ['insertParagraph', 'insertLineBreak'].includes(event.inputType);
+
 /** Keys, typed text, completions, pastes and drops in notes, for plugins. */
 export class EditorInput {
   private page?: Page;
@@ -104,12 +109,15 @@ export class EditorInput {
     // the editor and the app, which listen on the document.
     document.documentElement[change]('keydown', this.onKeyDown);
     const events: [string, (event: never) => void][] = [
+      // Before the others, so that these find what the keys have done.
+      ['beforeinput', this.settle],
+      ['compositionstart', this.settle],
+      ['pointerdown', this.settle],
       ['beforeinput', this.onBeforeInput],
       ['compositionstart', this.onComposition],
       ['compositionupdate', this.onComposition],
       ['compositionend', this.onComposition],
       ['input', this.onInput],
-      ['pointerdown', this.onPointerDown],
       ...this.transfers.events,
     ];
     for (const [name, listener] of events) {
@@ -177,13 +185,8 @@ export class EditorInput {
     }
     const { inputType } = event;
     const blocked = !!this.mode?.blockTextInput && changesText.test(inputType);
-    // On-screen keyboards send this for Enter, and no key.
-    const isEnter = ['insertParagraph', 'insertLineBreak'].includes(inputType);
-    if (!isEnter) {
-      this.completions.settle();
-    }
     const accepted =
-      !blocked && isEnter && this.completions.press('Enter', event);
+      !blocked && isEnter(event) && this.completions.press('Enter', event);
     if (blocked || accepted || this.refusing) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -195,7 +198,6 @@ export class EditorInput {
   private readonly onComposition = (event: CompositionEvent) => {
     const note = this.page?.noteOf(event);
     if (event.type === 'compositionstart') {
-      this.completions.settle();
       this.refusing = this.mode?.blockTextInput ? note : undefined;
     }
     const { refusing } = this;
@@ -220,7 +222,12 @@ export class EditorInput {
     }
   };
 
-  private readonly onPointerDown = () => this.completions.settle();
+  /** The keys that wait for a list come before anything else. */
+  private readonly settle = (event: Event) => {
+    if (!isEnter(event)) {
+      this.completions.settle();
+    }
+  };
 
   private wait(
     note: EditorHost,

@@ -86,7 +86,9 @@ const transfer = (page, kind, content, at) =>
       Object.defineProperty(
         event,
         kind === 'paste' ? 'clipboardData' : 'dataTransfer',
-        { value: data }
+        {
+          value: data,
+        }
       );
       const { activeElement } = document;
       // Browsers send a paste to the text with the caret.
@@ -693,6 +695,7 @@ const waitForLines = (page, expected) =>
       JSON.stringify(expected)
     )
     .catch(async () => assert.deepEqual(await lines(page), expected));
+const loading = page => page.getByRole('status').filter({ hasText: 'Loading' });
 const asTyped = 'first line :sm';
 const both = ['first line <smile>', 'second line'];
 const split = [asTyped, '', 'second line'];
@@ -728,6 +731,65 @@ const waitingKeys = {
     await waitForLines(page, ['first line <smile>', '', 'second line']);
     await all.type('x');
     await waitForLines(page, ['first line <smile>', 'x', 'second line']);
+  },
+  'Undo takes back a second Enter before the item': async (page, all) => {
+    await all.holdEnter();
+    await all.enter();
+    await all.answer('sm', 'smile');
+    await waitForLines(page, ['first line <smile>', '', 'second line']);
+    await undo(page);
+    await waitForLines(page, both);
+    await undo(page);
+    await waitForLines(page, [asTyped, 'second line']);
+  },
+  'an item is written before a second Enter': async (page, all) => {
+    await page.evaluate(() =>
+      addList('b', {
+        apply: ({ title }, { doc, range }) =>
+          doc.setText(range.blockId, `whole ${title}`),
+      })
+    );
+    await all.type('i');
+    await all.enter();
+    await all.enter();
+    await all.answer('smi');
+    await all.answer('bsmi', 'line');
+    await waitForLines(page, ['whole line', '', 'second line']);
+  },
+  'an item that fails does not hold a second Enter': async (page, all) => {
+    await page.evaluate(() =>
+      // Not allowed: it has to write at once.
+      addList('b', { apply: () => new Promise(() => {}) })
+    );
+    await all.type('i');
+    await all.enter();
+    await all.enter();
+    await all.answer('smi');
+    await all.answer('bsmi', 'line');
+    await waitForLines(page, ['first line :smi', '', 'second line']);
+  },
+  'three times Enter without an item': async (page, all) => {
+    await all.holdEnter();
+    await all.enter();
+    await all.enter();
+    await all.answer('sm');
+    await all.type('x');
+    await waitForLines(page, [asTyped, '', '', 'x', 'second line']);
+  },
+  'two times Enter, and then text': async (page, all) => {
+    await all.holdEnter();
+    await all.enter();
+    await all.type('x');
+    await all.type('y');
+    await waitForLines(page, [asTyped, '', 'xy', 'second line']);
+  },
+  'a plugin sees the letter after Enter': async (page, all) => {
+    await page.evaluate(() =>
+      ctx.editor.registerInputRule({ match: /x$/, replace: () => 'seen' })
+    );
+    await all.holdEnter();
+    await all.type('x');
+    await waitForLines(page, [asTyped, 'seen', 'second line']);
   },
   'Shift alone changes nothing': async (page, { holdEnter, answer }) => {
     await holdEnter();
@@ -818,9 +880,16 @@ const waitingKeys = {
     assert.equal(await list(page).count(), 0);
   },
   'an old item cannot be clicked': async (page, all) => {
+    const active = () =>
+      page.evaluate(() =>
+        document.activeElement.getAttribute('aria-activedescendant')
+      );
+    assert.equal(await active(), null);
     await list(page).getByRole('option', { name: 'old one' }).click();
     assert.deepEqual(await lines(page), [asTyped, 'second line']);
     await all.answer('sm', 'smile');
+    await list(page).getByRole('option', { name: 'smile' }).waitFor();
+    assert.ok(await active());
     await list(page).getByRole('option', { name: 'smile' }).click();
     await waitForLines(page, both);
   },
@@ -843,16 +912,18 @@ const waitingKeys = {
   },
   'without items, Enter is for the note': async (page, all) => {
     await page.evaluate(() => late());
-    const loading = page.getByRole('status').filter({ hasText: 'Loading' });
-    await loading.waitFor();
-    // The caret stays for the item that comes.
-    await page.keyboard.press('ArrowDown');
-    await settle(page);
-    assert.deepEqual(await caret(page), [0, 14, 0]);
-    assert.equal(await loading.count(), 1);
+    await loading(page).waitFor();
     await all.enter();
     await waitForLines(page, split);
     await list(page).waitFor({ state: 'detached' });
+  },
+  'without items, arrows are for the note': async (page, all) => {
+    await page.evaluate(() => late());
+    await loading(page).waitFor();
+    await page.keyboard.press('ArrowDown');
+    await list(page).waitFor({ state: 'detached' });
+    await all.type('x');
+    await waitForLines(page, [asTyped, 'second linex']);
   },
   'items are taken while another plugin loads': async (page, all) => {
     await page.evaluate(() => addList('b'));
@@ -920,6 +991,42 @@ await check('keys wait for the list: Tab, a quote and code', async page => {
   await answer('cab');
   await waitForText(page, 2, 'int x; :ab\n');
 });
+
+for (const android of [false, true]) {
+  await check(
+    `keys wait for the list${android ? ' on Android' : ''}: text after Enter in a quote and code`,
+    async page => {
+      const { type, enter, answer } = await openWaitingList(page, android, 1);
+      await answer('sm');
+      await list(page).waitFor({ state: 'detached' });
+      await page.evaluate(() => {
+        const quote = stores.a.getModelById(blocks.a[0]);
+        stores.a.updateBlock(quote, { type: 'quote' });
+        addList('c', { flavours: ['affine:code'] });
+        window.questions = {};
+      });
+      await addCode(page, 'int x;');
+      for (const [index, asked, text, target] of [
+        [0, '', 'first line', line(page, 'left')],
+        [2, 'c', 'int x;', codeLine(page)],
+      ]) {
+        await target.click();
+        await page.keyboard.press('End');
+        await type(' ');
+        await type(':');
+        await answer(asked, 'old one');
+        await list(page).getByRole('option').waitFor();
+        await type('k');
+        await page.waitForFunction(asked => questions[asked], `${asked}k`);
+        await settle(page);
+        await enter();
+        await type('x');
+        await type('y');
+        await waitForText(page, index, `${text} :k\nxy`);
+      }
+    }
+  );
+}
 
 await check(
   'Enter is for the place of the caret in the same frame',

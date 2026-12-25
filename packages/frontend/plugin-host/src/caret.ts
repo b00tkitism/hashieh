@@ -187,6 +187,16 @@ export async function whenDrawn(editor: EditorHost) {
   await inlineCaret(editor)?.inline.waitForUpdate();
 }
 
+/**
+ * Resolves when the editor has drawn a change and its caret. It needs only
+ * microtasks for that, so this is before the next listener or event.
+ */
+export async function untilDrawn() {
+  for (let i = 0; i < 100; i++) {
+    await Promise.resolve();
+  }
+}
+
 /** Put back what an input method has written over the drawn text. */
 export function drawTextAgain(editor: EditorHost) {
   const inline = inlineEditorAt(editor, editor.std.range.value?.startContainer);

@@ -1,7 +1,7 @@
 import { I18n } from '@affine/i18n';
 import type { EditorHost } from '@blocksuite/affine/std';
 
-import { endComposition, isPlainText } from './caret';
+import { endComposition, isPlainText, untilDrawn } from './caret';
 import { PluginError } from './errors';
 import { endingHere, lineBefore, replaceTyped } from './input-rules';
 import {
@@ -69,6 +69,8 @@ const maxItems = 100;
 const maxQuery = 100;
 /** How long the last list, and keys for it, wait for the plugin's answer. */
 const patience = 200;
+/** How long a key waits for the item that the one before it has taken. */
+const writingTime = 500;
 // AFFiNE opens its own menus for these.
 const taken = ['/', '@', '[['];
 
@@ -197,10 +199,10 @@ const place = ({ docId, blockId, offset }: TextRange) =>
  * last list can stay while the plugins look for new items. Keys then wait too,
  * and act on the new items in the order in which they came.
  *
- * Without an item, an arrow has nothing to move to, and Enter and Tab do what
- * they do in a note without a list, which ends the list. That is so when there
- * is no answer in time, when it is empty, and while the list only says that it
- * is loading. As soon as one plugin has items, they can be taken, although
+ * Without an item, Enter and Tab do what they do in a note without a list, and
+ * end the list. That is so when there is no answer in time, when it is empty,
+ * and while the list only says that it is loading. An arrow that has waited then
+ * does nothing. As soon as one plugin has items, they can be taken, although
  * another one is still loading.
  *
  * Any other key, text or press comes after the keys that wait: these are used
@@ -216,7 +218,10 @@ export class Completions {
   private timer?: ReturnType<typeof setTimeout>;
   /** There was no answer in time. */
   private late = false;
-  private held: Held[] = [];
+  private readonly held: Held[] = [];
+  private isSettling = false;
+  /** The chosen item is being put into the text. */
+  private writing?: Promise<void>;
   /** An input is on its way into the text, which takes a while on Android. */
   private expecting = false;
   private frame = 0;
@@ -228,7 +233,7 @@ export class Completions {
     binding: WorkspaceBinding
   ) {
     binding.closed.subscribe(() => {
-      this.held = [];
+      this.held.length = 0;
       this.close();
     });
   }
@@ -500,24 +505,24 @@ export class Completions {
     if (!this.list) {
       return false;
     }
-    // Enter and Tab end the list, so an arrow after them is not for it.
-    const isEnding = this.held.some(held => !isArrow(held.key));
-    if (!this.list.ready && !(isEnding && isArrow(key))) {
-      this.held.push({ key, event, target: event.target });
-      return true;
+    if (this.list.ready) {
+      return this.use(key);
     }
-    this.settle();
-    return !isEnding && this.use(key);
+    // Enter and Tab end the list, so an arrow after them is not for it.
+    if (isArrow(key) && this.held.some(held => !isArrow(held.key))) {
+      this.settle();
+      return false;
+    }
+    this.held.push({ key, event, target: event.target });
+    return true;
   }
 
-  /** Do what a key does in the list. False if it does it in the note. */
+  /** Do what a key does in the list. False if there is no item for it. */
   private use(key: string) {
+    const row = this.list?.active;
     if (isArrow(key)) {
       this.list?.step(key === 'ArrowDown' ? 1 : -1);
-      return true;
-    }
-    const row = this.list?.active;
-    if (row) {
+    } else if (row) {
       this.choose(row);
     } else {
       this.close();
@@ -525,14 +530,35 @@ export class Completions {
     return !!row;
   }
 
-  /** Let the keys that wait act on what there is now. */
+  /**
+   * Let the keys that wait act on what there is now. Each one waits until the
+   * page shows what the last one did. That takes no longer than until the next
+   * listener or event, unless an input method still composes the text.
+   */
   settle() {
-    const { held } = this;
-    this.held = [];
-    for (const { key, event, target } of held) {
-      // Another field may have the focus by now, and the key is not for it.
-      if (!this.use(key) && target && target === document.activeElement) {
+    if (this.held.length && !this.isSettling) {
+      this.isSettling = true;
+      this.useHeld()
+        .catch(console.error)
+        .finally(() => {
+          this.isSettling = false;
+        });
+    }
+  }
+
+  private async useHeld() {
+    for (let next = this.held.shift(); next; next = this.held.shift()) {
+      const { key, event, target } = next;
+      if (this.use(key)) {
+        await this.writing;
+      } else if (
+        !isArrow(key) &&
+        target &&
+        // Another field may have the focus by now, and the key is not for it.
+        target === document.activeElement
+      ) {
         giveBack(event, target);
+        await untilDrawn();
       }
     }
   }
@@ -566,12 +592,17 @@ export class Completions {
         );
       }
     };
-    endComposition(note, hasText)
+    const written = endComposition(note, hasText)
       .then(() => replaceTyped(page, note, range, text, owner, write))
+      .then(() => untilDrawn())
       .catch(error => owner.lifetime.report('editor:completion', error))
       .finally(() => {
         this.accepting = false;
       });
+    this.writing = Promise.race([
+      written,
+      new Promise<void>(resolve => setTimeout(resolve, writingTime)),
+    ]);
   }
 
   private dismiss() {
@@ -692,6 +723,8 @@ class List {
 
   wait() {
     this.ready = false;
+    // Nothing on the screen can be chosen now.
+    this.focused?.removeAttribute('aria-activedescendant');
     this.dialog.setAttribute('aria-busy', 'true');
   }
 
