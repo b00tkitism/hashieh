@@ -1,4 +1,9 @@
 export const markerStyle = `
+/* AFFiNE takes the outline off all buttons. A plugin can style its own. */
+:where(.affine-ext-slot) :is(button, a, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--affine-primary-color, #1e96eb);
+  outline-offset: -2px;
+}
 button.affine-ext-marker {
   position: absolute;
   inset-inline-end: calc(-26px - var(--marker-index) * 26px);

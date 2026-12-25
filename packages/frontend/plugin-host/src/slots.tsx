@@ -46,7 +46,11 @@ function SlotMount({
   }, [entry, props]);
   return (
     <>
-      <div ref={ref} style={{ display: 'contents' }} />
+      <div
+        ref={ref}
+        className="affine-ext-slot"
+        style={{ display: 'contents' }}
+      />
       {error && (
         <aside role="alert">
           {entry.owner.manifest.name}: {error}
