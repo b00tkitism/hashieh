@@ -425,9 +425,23 @@ export class AIChatContent extends SignalWatcher(
       createChatContextValue()
     );
     this.draftRestored = Promise.resolve();
-    if (!this.boundDraft) return;
-    const isCurrent = this.captureContext();
-    this.draftRestored = this.boundDraft
+    const draftService = this.boundDraft;
+    if (!draftService) return;
+    const { connectionVersion, contextVersion, workspaceId, docId } = this;
+    const account$ = this.serverService?.server.account$;
+    const accountId = account$?.value?.id;
+    // The draft belongs to the note. It does not matter to it that a chat or
+    // the editor opens while it is read.
+    const isCurrent = () =>
+      this.isConnected &&
+      this.connectionVersion === connectionVersion &&
+      this.contextVersion === contextVersion &&
+      this.aiDraftService === draftService &&
+      draftService.isCurrent() &&
+      this.workspaceId === workspaceId &&
+      this.docId === docId &&
+      account$?.value?.id === accountId;
+    this.draftRestored = draftService
       .getDraft()
       .then(draft => {
         if (isCurrent()) this.restoreDraftContext(draft);

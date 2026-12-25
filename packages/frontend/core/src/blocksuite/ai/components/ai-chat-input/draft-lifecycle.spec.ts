@@ -801,6 +801,27 @@ test.each(['input', 'content'] as const)(
   }
 );
 
+test.each(['input', 'content'] as const)(
+  'a chat and an editor that open while the draft is read do not keep it out of the %s',
+  async kind => {
+    const { element, pending } = await setup(kind);
+    await element.runtime!.dispatch({
+      type: 'openSessionObject',
+      session: { sessionId: 'latest', messages: [] } as never,
+    });
+    element.host = {} as AIChatInput['host'];
+    await element.updateComplete;
+    pending.resolve(saved);
+    await vi.waitFor(() =>
+      expect(
+        element instanceof DraftInput
+          ? element.textarea.value
+          : element.chatContextValue.images
+      ).toEqual(element instanceof DraftInput ? saved.input : saved.images)
+    );
+  }
+);
+
 test('revoked draft handles cannot update context or send before React replaces the view', async () => {
   const { element, service, pending } = await setup('content');
   pending.resolve(saved);
@@ -1042,18 +1063,14 @@ test.each(['input', 'content'] as const)(
       'disconnect',
       'document',
       'workspace',
-      'host',
       'account',
-      'dispose',
       'service',
     ] as const) {
       const { element, pending, account } = await setup(kind);
       if (reason === 'disconnect') element.remove();
       else if (reason === 'document') element.docId = 'doc-b';
       else if (reason === 'workspace') element.workspaceId = 'workspace-b';
-      else if (reason === 'host') element.host = {} as AIChatInput['host'];
       else if (reason === 'account') account.next({ id: 'account-b' });
-      else if (reason === 'dispose') element.runtime!.dispose();
       else element.aiDraftService = undefined;
       pending.resolve(saved);
       await pending.promise;

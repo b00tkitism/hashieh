@@ -918,30 +918,20 @@ export class AIChatInput extends SignalWatcher(
     this.draftActionPending = false;
     this.draftRestored = Promise.resolve();
     if (draftService) {
-      const {
-        connectionVersion,
-        _inputVersion,
-        runtime,
-        host,
-        workspaceId,
-        docId,
-        serverService,
-      } = this;
-      const isCurrentRequest = runtime?.captureRequest();
-      const accountId = serverService?.server.account$.value?.id;
+      const { connectionVersion, _inputVersion, workspaceId, docId } = this;
+      const account$ = this.serverService?.server.account$;
+      const accountId = account$?.value?.id;
+      // The draft belongs to the note. It does not matter to it that a chat or
+      // the editor opens while it is read.
       const isCurrent = () =>
         this.isConnected &&
         this.connectionVersion === connectionVersion &&
         this._inputVersion === _inputVersion &&
         this.aiDraftService === draftService &&
         draftService.isCurrent() &&
-        this.runtime === runtime &&
-        this.host === host &&
         this.workspaceId === workspaceId &&
         this.docId === docId &&
-        this.serverService === serverService &&
-        serverService?.server.account$.value?.id === accountId &&
-        (!isCurrentRequest || isCurrentRequest());
+        account$?.value?.id === accountId;
       this.draftRestored = draftService
         .getDraft()
         .then(draft => {
