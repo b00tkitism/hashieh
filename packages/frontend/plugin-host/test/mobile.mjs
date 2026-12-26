@@ -68,6 +68,17 @@ try {
   page.on('pageerror', error => editorErrors.push(error.message));
   await page.addInitScript(
     ({ id, approval, origin }) => {
+      // The keyboard of a phone lies over the lower end of the page.
+      const { get } = Object.getOwnPropertyDescriptor(
+        VisualViewport.prototype,
+        'height'
+      );
+      window.keyboardHeight = 0;
+      Object.defineProperty(VisualViewport.prototype, 'height', {
+        get() {
+          return get.call(this) - keyboardHeight;
+        },
+      });
       localStorage.setItem('app_config', '{"onBoarding":false}');
       localStorage.setItem(
         'extensions:local:affine:trusted-plugin-server',
@@ -335,16 +346,13 @@ try {
   assert.notDeepEqual(shape.middle, [x, y]);
   await toggle.tap();
   // Plugins hear of it as well.
-  assert.deepEqual(
-    await page.evaluate(() => {
-      canvasListener.dispose();
-      return canvasStates;
-    }),
-    [
+  await expect
+    .poll(() => page.evaluate(() => canvasStates))
+    .toEqual([
       [true, 'user-mode'],
       [false, undefined],
-    ]
-  );
+    ]);
+  await page.evaluate(() => canvasListener.dispose());
   await page.touchscreen.tap(...shape.middle);
   // Also if it comes while the shape is under the finger.
   await drag(...shape.middle, async () => {
@@ -373,10 +381,409 @@ try {
   await selected.getByRole('button').last().tap();
   await page.getByText('Delete', { exact: true }).last().tap();
   await expect.poll(async () => (await board()).length).toBe(1);
+  // The line with the cursor stays between the bar at the top and the keyboard,
+  // also when the text grows. The app gets smaller for a keyboard, and in a browser
+  // it lies over the page.
+  const size = page.viewportSize();
+  const setKeyboard = async (isOver, height) => {
+    if (!isOver) {
+      return page.setViewportSize({ ...size, height: size.height - height });
+    }
+    await page.evaluate(height => {
+      window.keyboardHeight = height;
+      visualViewport.dispatchEvent(new Event('resize'));
+    }, height);
+  };
+  const checkCursor = async () => {
+    const { top, bottom, scrolled } = await page.evaluate(() => {
+      const { focusNode, focusOffset } = getSelection();
+      const range = document.createRange();
+      range.setStart(focusNode, focusOffset);
+      const rect = Array.from(range.getClientRects()).at(-1);
+      const element =
+        focusNode instanceof Element ? focusNode : focusNode.parentElement;
+      const { top, bottom } =
+        rect && (rect.height > 0 || rect.width > 0)
+          ? rect
+          : element.closest('v-line').getBoundingClientRect();
+      return { top, bottom, scrolled: scrollY };
+    });
+    const bar = await box(
+      page.getByTestId('mobile-page-header').filter({ visible: true }).first()
+    );
+    const end = await page.evaluate(() => visualViewport.height);
+    const lowest = Math.min(end, (await box(tools)).y);
+    assert(
+      top >= bar.bottom && bottom <= lowest,
+      `The cursor is at ${top}–${bottom}, not in ${bar.bottom}–${lowest}`
+    );
+    assert.equal(scrolled, 0);
+  };
+  const cursorIsInSight = () =>
+    expect(async () => {
+      await checkCursor();
+      // And it stays there.
+      await page.waitForTimeout(700);
+      await checkCursor();
+    }).toPass({ timeout: 15000 });
+  for (const kind of ['shape', 'text', 'note']) {
+    for (const isOver of [false, true]) {
+      for (const isLow of [false, true]) {
+        const [id, ...middle] = await page.evaluate(
+          ({ kind, isLow }) => {
+            const { gfx, store } = document.querySelector(
+              'affine-edgeless-root'
+            );
+            const { viewport } = gfx;
+            viewport.setViewport(1, [9000, 9000]);
+            const y = isLow ? viewport.height - 340 : 60;
+            const xywh = `[${viewport.toModelCoord(130, y)},220,92]`;
+            const add = (flavour, parent) => {
+              const id = store.addBlock(flavour, { xywh }, parent);
+              store.addBlock('affine:paragraph', {}, id);
+              return id;
+            };
+            const id = {
+              shape: () =>
+                gfx.surface.addElement({
+                  type: 'shape',
+                  shapeType: 'rect',
+                  filled: true,
+                  xywh,
+                }),
+              text: () => add('affine:edgeless-text', gfx.surface.id),
+              note: () => add('affine:note', store.root.id),
+            }[kind]();
+            return [id, 240, y + (kind === 'text' ? 12 : 46)];
+          },
+          { kind, isLow }
+        );
+        await page.waitForTimeout(300);
+        await page.touchscreen.tap(...middle);
+        await page.touchscreen.tap(...middle);
+        await page.waitForFunction(
+          () => document.activeElement?.isContentEditable
+        );
+        await setKeyboard(isOver, 250);
+        await cursorIsInSight();
+        const newLine = kind === 'shape' ? 'Shift+Enter' : 'Enter';
+        for (let line = 0; line < 14; line++) {
+          await page.keyboard.type('Line');
+          await page.keyboard.press(newLine);
+        }
+        await cursorIsInSight();
+        await setKeyboard(isOver, 0);
+        await page.evaluate(id => {
+          const { gfx, store } = document.querySelector('affine-edgeless-root');
+          document.activeElement.blur();
+          gfx.selection.clear();
+          if (store.getBlock(id)) store.deleteBlock(store.getBlock(id).model);
+          else gfx.surface.deleteElement(id);
+        }, id);
+      }
+    }
+  }
+  // A cursor that starts under the top bar with an overlay keyboard pans back into view.
+  const [underBarId, underBarTapX, underBarTapY] = await page.evaluate(() => {
+    const { gfx, store } = document.querySelector('affine-edgeless-root');
+    const { viewport } = gfx;
+    viewport.setViewport(1, [9000, 9000]);
+    const y = 200;
+    const xywh = `[${viewport.toModelCoord(100, y)},220,92]`;
+    const id = store.addBlock('affine:note', { xywh }, store.root.id);
+    store.addBlock('affine:paragraph', {}, id);
+    return [id, 210, y + 46];
+  });
+  await page.waitForTimeout(300);
+  await page.touchscreen.tap(underBarTapX, underBarTapY);
+  await page.touchscreen.tap(underBarTapX, underBarTapY);
+  await page.waitForFunction(() => document.activeElement?.isContentEditable);
+  await page.waitForTimeout(700);
+  const underBarHeader = await box(
+    page.getByTestId('mobile-page-header').filter({ visible: true }).first()
+  );
+  const underBarBeforeTop = await page.evaluate(async headerBottom => {
+    const { gfx } = document.querySelector('affine-edgeless-root');
+    const { focusNode } = getSelection();
+    const element =
+      focusNode instanceof Element ? focusNode : focusNode.parentElement;
+    const vLine = element.closest('v-line');
+    const currentTop = vLine.getBoundingClientRect().top;
+    const targetTop = Math.max(4, headerBottom - 24);
+    const scale = gfx.viewport.zoom * gfx.viewport.viewScale;
+    gfx.viewport.setCenter(
+      gfx.viewport.centerX,
+      gfx.viewport.centerY + (currentTop - targetTop) / scale,
+      true,
+      false
+    );
+    await new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))
+    );
+    return vLine.getBoundingClientRect().top;
+  }, underBarHeader.bottom);
+  assert(
+    underBarBeforeTop < underBarHeader.bottom,
+    `Expected cursor to start under top bar (${underBarBeforeTop} < ${underBarHeader.bottom})`
+  );
+  await setKeyboard(true, 250);
+  await cursorIsInSight();
+  await setKeyboard(true, 0);
+  await page.evaluate(id => {
+    const { gfx, store } = document.querySelector('affine-edgeless-root');
+    document.activeElement.blur();
+    gfx.selection.clear();
+    store.deleteBlock(store.getBlock(id).model);
+  }, underBarId);
+
+  // A wide centered shape keeps its empty-line caret centered instead of panning off-screen.
+  const [centeredId, centeredTapX, centeredTapY] = await page.evaluate(() => {
+    const { gfx } = document.querySelector('affine-edgeless-root');
+    const { viewport } = gfx;
+    viewport.setViewport(1, [9000, 9000]);
+    const y = 200;
+    const width = viewport.width * 2 + 120;
+    const left = (viewport.width - width) / 2;
+    const xywh = `[${viewport.toModelCoord(left, y)},${width},120]`;
+    const id = gfx.surface.addElement({
+      type: 'shape',
+      shapeType: 'rect',
+      filled: true,
+      xywh,
+    });
+    return [id, viewport.width / 2, y + 60];
+  });
+  await page.waitForTimeout(300);
+  await page.touchscreen.tap(centeredTapX, centeredTapY);
+  await page.touchscreen.tap(centeredTapX, centeredTapY);
+  await page.waitForFunction(() => document.activeElement?.isContentEditable);
+  await setKeyboard(true, 250);
+  await page.keyboard.type('Centered');
+  await page.keyboard.press('Shift+Enter');
+  const checkCenteredEmptyLine = async () => {
+    const state = await page.evaluate(() => {
+      const { focusNode } = getSelection();
+      const element =
+        focusNode instanceof Element ? focusNode : focusNode.parentElement;
+      const vLine = element.closest('v-line');
+      const vText = vLine.querySelector('[data-v-text]');
+      const lineRect = vLine.getBoundingClientRect();
+      const textRect = vText?.getBoundingClientRect();
+      const caretRect =
+        textRect && (textRect.height > 0 || textRect.width > 0)
+          ? textRect
+          : new DOMRect(
+              (lineRect.left + lineRect.right) / 2,
+              lineRect.top,
+              0,
+              lineRect.height
+            );
+      return {
+        textAlign: getComputedStyle(vLine).textAlign,
+        lineLeft: lineRect.left,
+        lineRight: lineRect.right,
+        caretX: (caretRect.left + caretRect.right) / 2,
+        top: caretRect.top,
+        bottom: caretRect.bottom,
+        viewLeft: visualViewport.offsetLeft,
+        viewRight: visualViewport.offsetLeft + visualViewport.width,
+        viewBottom: visualViewport.offsetTop + visualViewport.height,
+        scrolled: scrollY,
+      };
+    });
+    const bar = await box(
+      page.getByTestId('mobile-page-header').filter({ visible: true }).first()
+    );
+    const lowest = Math.min(state.viewBottom, (await box(tools)).y);
+    assert.equal(state.textAlign, 'center');
+    assert(
+      state.lineLeft < state.viewLeft && state.lineRight > state.viewRight,
+      `Expected wide centered shape to overflow both edges: ${JSON.stringify(state)}`
+    );
+    assert(
+      state.caretX >= state.viewLeft + 8 && state.caretX <= state.viewRight - 8,
+      `Centered empty-line caret panned off-screen: ${JSON.stringify(state)}`
+    );
+    assert(
+      state.top >= bar.bottom && state.bottom <= lowest,
+      `Centered cursor is at ${state.top}–${state.bottom}, not in ${bar.bottom}–${lowest}`
+    );
+    assert.equal(state.scrolled, 0);
+  };
+  await expect(async () => {
+    await checkCenteredEmptyLine();
+    await page.waitForTimeout(700);
+    await checkCenteredEmptyLine();
+  }).toPass({ timeout: 15000 });
+  await setKeyboard(true, 0);
+  await page.evaluate(id => {
+    const { gfx } = document.querySelector('affine-edgeless-root');
+    document.activeElement.blur();
+    gfx.selection.clear();
+    gfx.surface.deleteElement(id);
+  }, centeredId);
+
+  // An empty RTL line starting under the top bar and off the right edge recovers
+  // to the right edge instead of panning off-screen to the left edge.
+  assert.equal(
+    await page.evaluate(() =>
+      Boolean(
+        document.querySelector('affine-edgeless-root').std.getOptional({
+          identifierName: 'LifeCycleWatcher',
+          variant: 'cursor-in-view',
+        })
+      )
+    ),
+    true
+  );
+  const [rtlId, rtlTapX, rtlTapY] = await page.evaluate(() => {
+    const { gfx, store } = document.querySelector('affine-edgeless-root');
+    const { viewport } = gfx;
+    viewport.setViewport(1, [9000, 9000]);
+    const y = 200;
+    const width = viewport.width + 240;
+    const left = viewport.width - 40 - width;
+    const xywh = `[${viewport.toModelCoord(left, y)},${width},92]`;
+    const id = store.addBlock('affine:note', { xywh }, store.root.id);
+    store.addBlock('affine:paragraph', {}, id);
+    return [id, viewport.width - 80, y + 46];
+  });
+  const rtlNote = page.locator(`[data-block-id="${rtlId}"]`);
+  await rtlNote.waitFor();
+  await rtlNote.evaluate(el => el.setAttribute('dir', 'rtl'));
+  await page.waitForTimeout(300);
+  await page.touchscreen.tap(rtlTapX, rtlTapY);
+  await page.touchscreen.tap(rtlTapX, rtlTapY);
+  await page.waitForFunction(() => document.activeElement?.isContentEditable);
+  await page.waitForTimeout(700);
+  const rtlHeader = await box(
+    page.getByTestId('mobile-page-header').filter({ visible: true }).first()
+  );
+  const rtlBefore = await page.evaluate(async headerBottom => {
+    const { gfx } = document.querySelector('affine-edgeless-root');
+    const { focusNode } = getSelection();
+    const element =
+      focusNode instanceof Element ? focusNode : focusNode.parentElement;
+    const vLine = element.closest('v-line');
+    const current = vLine.getBoundingClientRect();
+    const targetTop = Math.max(4, headerBottom - 24);
+    const targetRight = visualViewport.offsetLeft + visualViewport.width + 40;
+    const scale = gfx.viewport.zoom * gfx.viewport.viewScale;
+    gfx.viewport.setCenter(
+      gfx.viewport.centerX + (current.right - targetRight) / scale,
+      gfx.viewport.centerY + (current.top - targetTop) / scale,
+      true,
+      false
+    );
+    await new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))
+    );
+    const shifted = vLine.getBoundingClientRect();
+    return {
+      direction: getComputedStyle(vLine).direction,
+      left: shifted.left,
+      right: shifted.right,
+      top: shifted.top,
+      viewLeft: visualViewport.offsetLeft,
+      viewRight: visualViewport.offsetLeft + visualViewport.width,
+    };
+  }, rtlHeader.bottom);
+  assert.equal(rtlBefore.direction, 'rtl');
+  assert(
+    rtlBefore.top < rtlHeader.bottom,
+    `Expected RTL line to start under top bar: ${JSON.stringify(rtlBefore)}`
+  );
+  assert(
+    rtlBefore.right > rtlBefore.viewRight &&
+      rtlBefore.left < rtlBefore.viewLeft,
+    `Expected RTL line to start off-screen on both edges: ${JSON.stringify(rtlBefore)}`
+  );
+  await setKeyboard(true, 250);
+  const checkRtlEdge = async () => {
+    const state = await page.evaluate(() => {
+      const { focusNode } = getSelection();
+      const element =
+        focusNode instanceof Element ? focusNode : focusNode.parentElement;
+      const vLine = element.closest('v-line');
+      const rect = vLine.getBoundingClientRect();
+      return {
+        direction: getComputedStyle(vLine).direction,
+        left: rect.left,
+        right: rect.right,
+        top: rect.top,
+        bottom: rect.bottom,
+        viewLeft: visualViewport.offsetLeft,
+        viewRight: visualViewport.offsetLeft + visualViewport.width,
+        viewBottom: visualViewport.offsetTop + visualViewport.height,
+        scrolled: scrollY,
+      };
+    });
+    const bar = await box(
+      page.getByTestId('mobile-page-header').filter({ visible: true }).first()
+    );
+    const lowest = Math.min(state.viewBottom, (await box(tools)).y);
+    assert.equal(state.direction, 'rtl');
+    assert(
+      state.left < state.viewLeft,
+      `Expected wide RTL line to extend left of viewport: ${JSON.stringify(state)}`
+    );
+    assert(
+      state.right >= state.viewLeft && state.right <= state.viewRight,
+      `RTL empty-line right edge panned off-screen: ${JSON.stringify(state)}`
+    );
+    assert(
+      state.top >= bar.bottom && state.bottom <= lowest,
+      `RTL cursor is at ${state.top}–${state.bottom}, not in ${bar.bottom}–${lowest}`
+    );
+    assert.equal(state.scrolled, 0);
+  };
+  await expect(async () => {
+    await checkRtlEdge();
+    await page.waitForTimeout(700);
+    await checkRtlEdge();
+  }).toPass({ timeout: 15000 });
+  await page.keyboard.press('Enter');
+  await expect(async () => {
+    await checkRtlEdge();
+    await page.waitForTimeout(700);
+    await checkRtlEdge();
+  }).toPass({ timeout: 15000 });
+  await setKeyboard(true, 0);
+  await page.evaluate(id => {
+    const { gfx, store } = document.querySelector('affine-edgeless-root');
+    document.activeElement.blur();
+    gfx.selection.clear();
+    store.deleteBlock(store.getBlock(id).model);
+  }, rtlId);
+  assert.deepEqual(editorErrors, []);
+  console.log('Board: the cursor stays in sight over a keyboard');
   await detail.tap();
   await page.getByTestId('editor-option-menu-mode-switch').tap();
   await page.locator('affine-page-root').waitFor();
   await page.evaluate(() => window.currentEditor.updateComplete);
+  // Mobile page mode does not register the edgeless cursor watcher and still edits cleanly.
+  assert.equal(
+    await page.evaluate(() =>
+      Boolean(
+        document.querySelector('affine-page-root').std.getOptional({
+          identifierName: 'LifeCycleWatcher',
+          variant: 'cursor-in-view',
+        })
+      )
+    ),
+    false
+  );
+  const pageParagraph = page
+    .locator('affine-page-root affine-paragraph .inline-editor')
+    .first();
+  await pageParagraph.tap();
+  await page.waitForFunction(() => document.activeElement?.isContentEditable);
+  await setKeyboard(true, 250);
+  await page.keyboard.type('In page mode');
+  await page.waitForTimeout(300);
+  await setKeyboard(true, 0);
+  await expect(pageParagraph).toContainText('In page mode');
+  await page.evaluate(() => document.activeElement?.blur());
   assert.deepEqual(editorErrors, []);
   console.log('Board: drawn, a shape with text, selected and deleted');
   // With no markers, mounting the root can be the last DOM notification
@@ -407,19 +814,34 @@ try {
   // What was moved to the trash can be found and restored.
   await detail.tap();
   await page.getByText('Move to trash', { exact: true }).tap();
-  await page.getByRole('button', { name: 'Delete', exact: true }).tap();
-  await page.getByRole('tab', { name: 'home' }).tap();
-  await page.getByTestId('navigation-panel-trash').tap();
+  const confirmDelete = page.getByRole('button', {
+    name: 'Delete',
+    exact: true,
+  });
+  await confirmDelete.tap();
+  await confirmDelete.waitFor({ state: 'hidden' });
+  await detail.waitFor({ state: 'hidden' });
+  const homeTab = page.getByRole('tab', { name: 'home' });
+  await homeTab.waitFor();
+  await homeTab.tap();
+  const trash = page.getByTestId('navigation-panel-trash');
+  await trash.waitFor();
+  await trash.tap();
   const restore = page.getByTestId('restore-page-button');
   await restore.waitFor();
   const { width, height } = page.viewportSize();
   await page.setViewportSize({ width: 320, height });
+  await page.waitForFunction(w => window.innerWidth === w, 320);
   await expect(restore).toBeInViewport({ ratio: 1 });
   await page.setViewportSize({ width, height });
+  await page.waitForFunction(w => window.innerWidth === w, width);
+  await expect(restore).toBeInViewport({ ratio: 1 });
   await restore.tap();
   await expect(restore).toHaveCount(0);
-  await page.getByTestId('page-header-back').tap();
-  await page.getByTestId('navigation-panel-trash').waitFor();
+  const back = page.getByTestId('page-header-back').filter({ visible: true });
+  await expect(back).toBeInViewport({ ratio: 1 });
+  await back.tap();
+  await trash.waitFor();
   assert.deepEqual(editorErrors, []);
   console.log('Trash: found from the first page, note restored');
 
