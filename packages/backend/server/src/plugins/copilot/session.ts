@@ -521,6 +521,62 @@ export class ChatSessionService {
     return await this.store.appendTurn(input);
   }
 
+  /**
+   * Like `acceptSubmission`, and also reports whether this call appended the
+   * turn and whether that turn is currently the latest message in the DB.
+   */
+  @Transactional()
+  async keepSubmission(
+    input: AppendTurnInput & { compatSubmissionId: string },
+    isSubmitted: () => Promise<boolean>
+  ): Promise<{ turn: Turn; created: boolean; isLatestTurn: boolean }> {
+    const { compatSubmissionId, sessionId, userId, workspaceId } = input;
+    await this.store.lockSubmission(compatSubmissionId);
+    const existing = await this.store.findTurnByCompatSubmissionId(
+      sessionId,
+      userId,
+      workspaceId,
+      compatSubmissionId
+    );
+    if (existing) {
+      return {
+        turn: existing,
+        created: false,
+        isLatestTurn:
+          !!existing.id &&
+          (await this.store.isLatestTurn(
+            sessionId,
+            userId,
+            workspaceId,
+            existing.id
+          )),
+      };
+    }
+    if (!(await isSubmitted())) {
+      throw new CopilotMessageNotFound({ messageId: compatSubmissionId });
+    }
+    const turn = await this.store.appendTurn(input);
+    const isLatestTurn =
+      !!turn.id &&
+      (await this.store.isLatestTurn(sessionId, userId, workspaceId, turn.id));
+    return { turn, created: true, isLatestTurn };
+  }
+
+  async isLatestTurn(
+    sessionId: string,
+    userId: string,
+    workspaceId: string,
+    turnId?: string
+  ) {
+    if (!turnId) return false;
+    return await this.store.isLatestTurn(
+      sessionId,
+      userId,
+      workspaceId,
+      turnId
+    );
+  }
+
   /** Returns false when the submission is already part of the chat. */
   @Transactional()
   async withdrawSubmission(

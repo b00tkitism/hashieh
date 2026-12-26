@@ -46,7 +46,8 @@ export class TurnOrchestrator {
     selection: {
       responseMode: 'text' | 'object' | 'image';
     },
-    ephemeral = false
+    ephemeral = false,
+    signal?: AbortSignal
   ) {
     const prepared = await this.conversations.prepareTurn(
       userId,
@@ -66,6 +67,7 @@ export class TurnOrchestrator {
     const promptParams = this.buildPromptParams(prepared.latestTurn);
     const scope = prepared.latestTurn?.scopeSnapshot?.retrieval;
     if (scope?.mode === 'required' && scope.requiredDocIds.length) {
+      signal?.throwIfAborted();
       await this.embeddings.prepareSelectedDocuments(
         prepared.session.config.workspaceId,
         scope.requiredDocIds
@@ -121,9 +123,16 @@ export class TurnOrchestrator {
     wasAborted: () => boolean = () => false
   ) {
     const { prepared, finalMessage, selection } =
-      await this.prepareChatSelection(userId, sessionId, query, {
-        responseMode: 'text',
-      });
+      await this.prepareChatSelection(
+        userId,
+        sessionId,
+        query,
+        {
+          responseMode: 'text',
+        },
+        false,
+        signal
+      );
 
     const stream = this.streamTextResult(
       prepared.session,
@@ -174,9 +183,16 @@ export class TurnOrchestrator {
       return await this.streamEphemeral(userId, sessionId, query, signal);
     }
     const { prepared, finalMessage, selection } =
-      await this.prepareChatSelection(userId, sessionId, query, {
-        responseMode: 'object',
-      });
+      await this.prepareChatSelection(
+        userId,
+        sessionId,
+        query,
+        {
+          responseMode: 'object',
+        },
+        false,
+        signal
+      );
 
     return {
       messageId: prepared.messageId,
@@ -216,7 +232,8 @@ export class TurnOrchestrator {
           sessionId,
           query,
           { responseMode: 'object' },
-          true
+          true,
+          signal
         );
       const options: Record<string, unknown> = {
         ...selection.providerOptions,
@@ -354,9 +371,16 @@ export class TurnOrchestrator {
     wasAborted: () => boolean = () => false
   ) {
     const { prepared, finalMessage, selection } =
-      await this.prepareChatSelection(userId, sessionId, query, {
-        responseMode: 'image',
-      });
+      await this.prepareChatSelection(
+        userId,
+        sessionId,
+        query,
+        {
+          responseMode: 'image',
+        },
+        false,
+        signal
+      );
     const [systemMessage] = finalMessage;
     const finalParams: PromptParams = systemMessage?.params ?? {};
     const hasAttachment =

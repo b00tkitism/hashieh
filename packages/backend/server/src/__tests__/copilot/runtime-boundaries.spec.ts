@@ -14,7 +14,9 @@ import {
   ActionForbidden,
   type Config,
   CopilotPromptInvalid,
+  CopilotSessionNotFound,
   type EventBus,
+  InternalServerError,
   NoCopilotProviderAvailable,
   SearchProviderUnavailable,
 } from '../../base';
@@ -29,7 +31,7 @@ import { CopilotAccessService } from '../../plugins/copilot/access';
 import { CopilotAttachmentController } from '../../plugins/copilot/attachment-controller';
 import { HistoryPromptPreloadProjector } from '../../plugins/copilot/compat/history-prompt-preload-projector';
 import { CopilotController } from '../../plugins/copilot/controller';
-import type { AnswerStates } from '../../plugins/copilot/conversation/answer-state';
+import { AnswerStates } from '../../plugins/copilot/conversation/answer-state';
 import type { ConversationInboxService } from '../../plugins/copilot/conversation/inbox';
 import { ConversationPolicy } from '../../plugins/copilot/conversation/policy';
 import {
@@ -2466,7 +2468,8 @@ test('controller projects successful streams and preparation failures to SSE eve
     orchestrator,
     actions,
     answers,
-    {} as ConversationInboxService
+    {} as ConversationInboxService,
+    {} as ConversationHost
   );
 
   t.deepEqual(
@@ -2552,7 +2555,8 @@ for (const endpoint of [
         } as unknown as TurnOrchestrator,
         { stream: prepare } as unknown as ActionStreamHost,
         answers,
-        inbox
+        inbox,
+        {} as ConversationHost
       );
       const events = await firstValueFrom(
         (
@@ -2598,7 +2602,8 @@ test('projected action errors never emit successful stream completion', async t 
       }),
     } as unknown as ActionStreamHost,
     answers,
-    {} as ConversationInboxService
+    {} as ConversationInboxService,
+    {} as ConversationHost
   );
   const events = await firstValueFrom(
     (
@@ -2643,7 +2648,8 @@ test('plugin generation disables every tool and emits completion only after succ
     orchestrator,
     {} as ActionStreamHost,
     answers,
-    {} as ConversationInboxService
+    {} as ConversationInboxService,
+    {} as ConversationHost
   );
   // An older native build cannot tell a lost stream from a whole answer.
   const native = Object.getOwnPropertyDescriptor(
@@ -2730,4 +2736,218 @@ test('plugin generation disables every tool and emits completion only after succ
   );
   t.deepEqual(failed[1], { type: 'error', data: { status: 500 } });
   t.false(failed.some(event => event.type === 'complete'));
+});
+
+test('AnswerStates.stop fails when cache.set returns false', async t => {
+  const states = new AnswerStates(
+    { set: async () => false } as never,
+    { broadcast: () => {} } as never,
+    {} as never
+  );
+  await t.throwsAsync(states.stop('user-1', 'session-1', 'answer-1'), {
+    instanceOf: InternalServerError,
+  });
+});
+
+test('TurnOrchestrator aborts before preparing selected document embeddings', async t => {
+  let preparedEmbeddings = 0;
+  const orchestrator = new TurnOrchestrator(
+    {
+      prepareTurn: async () => ({
+        messageId: 'message-1',
+        params: {},
+        session: {
+          config: {
+            workspaceId: 'workspace-1',
+            userId: 'user-1',
+            sessionId: 'session-1',
+          },
+          finish: () => [],
+        },
+        scopeMode: 'canonical',
+        latestTurn: {
+          id: 'turn-1',
+          scopeSnapshot: {
+            retrieval: { mode: 'required', requiredDocIds: ['doc-1'] },
+          },
+          metadata: {},
+        },
+      }),
+      buildLatestTurnPromptParams: () => ({}),
+    } as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {
+      prepareSelectedDocuments: async () => {
+        preparedEmbeddings++;
+      },
+    } as never
+  );
+  const controller = new AbortController();
+  controller.abort();
+  await t.throwsAsync(
+    orchestrator.streamObject(
+      'user-1',
+      'session-1',
+      { messageId: 'message-1' },
+      controller.signal,
+      false
+    )
+  );
+  t.is(preparedEmbeddings, 0);
+});
+
+test('CopilotController.keepMessage persists without starting an answer or calling orchestrator', async t => {
+  let orchestratorCalls = 0;
+  let answerStarts = 0;
+  const recorded: Array<[string, string, string, boolean]> = [];
+  let ownedScope: { promptAction?: string | null } | Error = {
+    promptAction: null,
+  };
+  let keepResult:
+    | { status: 'kept'; isLatestTurn: boolean; wasNewlyAccepted: boolean }
+    | { status: 'missing' | 'gone' } = {
+    status: 'kept',
+    isLatestTurn: true,
+    wasNewlyAccepted: true,
+  };
+
+  const controller = new CopilotController(
+    {} as Config,
+    {
+      streamObject: async () => {
+        orchestratorCalls++;
+        throw new Error('must not run');
+      },
+    } as unknown as TurnOrchestrator,
+    {} as ActionStreamHost,
+    {
+      start: async () => {
+        answerStarts++;
+        throw new Error('must not run');
+      },
+      recordStopped: async (
+        userId: string,
+        sessionId: string,
+        messageId: string,
+        wasNewlyAccepted: boolean
+      ) => {
+        recorded.push([userId, sessionId, messageId, wasNewlyAccepted]);
+      },
+    } as unknown as AnswerStates,
+    {
+      assertOwned: async () => {
+        if (ownedScope instanceof Error) throw ownedScope;
+        return ownedScope;
+      },
+    } as unknown as ConversationInboxService,
+    {
+      keepMessage: async () => keepResult,
+    } as unknown as ConversationHost
+  );
+
+  t.deepEqual(
+    await controller.keepMessage(
+      { id: 'user-1' } as never,
+      'session-1',
+      'msg-1'
+    ),
+    { status: 'kept' }
+  );
+  t.deepEqual(recorded, [['user-1', 'session-1', 'msg-1', true]]);
+
+  keepResult = { status: 'kept', isLatestTurn: false, wasNewlyAccepted: false };
+  t.deepEqual(
+    await controller.keepMessage(
+      { id: 'user-1' } as never,
+      'session-1',
+      'msg-0'
+    ),
+    { status: 'kept' }
+  );
+  t.is(recorded.length, 1);
+
+  keepResult = { status: 'gone' };
+  t.deepEqual(
+    await controller.keepMessage(
+      { id: 'user-1' } as never,
+      'session-1',
+      'msg-2'
+    ),
+    { status: 'gone' }
+  );
+
+  ownedScope = { promptAction: 'Improve writing' };
+  t.deepEqual(
+    await controller.keepMessage(
+      { id: 'user-1' } as never,
+      'session-1',
+      'msg-3'
+    ),
+    { status: 'missing' }
+  );
+
+  ownedScope = new CopilotSessionNotFound();
+  t.deepEqual(
+    await controller.keepMessage(
+      { id: 'user-1' } as never,
+      'session-1',
+      'msg-4'
+    ),
+    { status: 'missing' }
+  );
+
+  t.is(orchestratorCalls, 0);
+  t.is(answerStarts, 0);
+});
+
+test('AnswerStates.recordStopped never overwrites a failed retry unless a new turn was appended', async t => {
+  const store = new Map<string, unknown>();
+  const states = new AnswerStates(
+    {
+      get: async (key: string) => store.get(key),
+      set: async (key: string, value: unknown) => {
+        store.set(key, value);
+        return true;
+      },
+    } as never,
+    { broadcast: () => {} } as never,
+    {
+      acquire: async () => ({
+        [Symbol.asyncDispose]: async () => {},
+      }),
+    } as never
+  );
+
+  // Failed retry state has messageId: undefined.
+  store.set('copilot:answer:user-1:session-1', {
+    answerId: 'retry-1',
+    state: 'failed',
+    error: { status: 500 },
+  });
+  await states.recordStopped('user-1', 'session-1', 'msg-1', false);
+  t.like(store.get('copilot:answer:user-1:session-1'), {
+    answerId: 'retry-1',
+    state: 'failed',
+  });
+
+  // A brand-new turn appended after the failed retry updates state to stopped.
+  await states.recordStopped('user-1', 'session-1', 'msg-2', true);
+  t.like(store.get('copilot:answer:user-1:session-1'), {
+    messageId: 'msg-2',
+    state: 'stopped',
+  });
+
+  // A running answer is never disturbed even for a newly appended turn.
+  store.set('copilot:answer:user-1:session-1', {
+    answerId: 'run-1',
+    messageId: 'msg-3',
+    state: 'running',
+  });
+  await states.recordStopped('user-1', 'session-1', 'msg-4', true);
+  t.like(store.get('copilot:answer:user-1:session-1'), {
+    answerId: 'run-1',
+    state: 'running',
+  });
 });

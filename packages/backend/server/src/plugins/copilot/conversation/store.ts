@@ -275,6 +275,20 @@ export class ConversationStore {
     return turnFromChatMessage(message, sessionId);
   }
 
+  async isLatestTurn(
+    sessionId: string,
+    userId: string,
+    workspaceId: string,
+    turnId: string
+  ) {
+    return await this.models.copilotSession.isLatestMessage(
+      sessionId,
+      userId,
+      workspaceId,
+      turnId
+    );
+  }
+
   async update(options: UpdateChatSessionOptions): Promise<string> {
     return await this.models.copilotSession.update(options);
   }

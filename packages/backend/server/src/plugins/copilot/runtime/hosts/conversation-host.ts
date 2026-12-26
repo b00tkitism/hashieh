@@ -1,10 +1,14 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ZodError } from 'zod';
 
 import {
+  BadRequest,
   CopilotMessageNotFound,
   CopilotSelectedSourcesLimitExceeded,
   CopilotSessionNotFound,
   Mutex,
+  TooManyRequest,
+  UserFriendlyError,
 } from '../../../../base';
 import { BackendRuntimeProvider } from '../../../../core/backend-runtime';
 import { EPHEMERAL_SESSION_ACTIONS } from '../../../../models';
@@ -132,7 +136,7 @@ export class ConversationHost {
       (Array.isArray(rawPreferred) && rawPreferred.length > 0);
     if (mode === 'personal') {
       if (hasWorkspaceContext) {
-        throw new BadRequestException(
+        throw new BadRequest(
           "Local workspaces don't support attachments or references."
         );
       }
@@ -169,7 +173,7 @@ export class ConversationHost {
             session
           );
           if (access.mode !== 'canonical') {
-            throw new BadRequestException(
+            throw new BadRequest(
               "Local workspaces don't support attachments or references."
             );
           }
@@ -183,7 +187,7 @@ export class ConversationHost {
         session
       );
       if (access.mode !== 'canonical') {
-        throw new BadRequestException(
+        throw new BadRequest(
           "Local workspaces don't support attachments or references."
         );
       }
@@ -481,6 +485,177 @@ export class ConversationHost {
       turn,
       quotaBackedRoutesAllowed: quotaAllowed,
     };
+  }
+
+  /**
+   * Persists a submitted user message into its chat without starting an answer,
+   * running document embeddings, or invoking any AI provider.
+   */
+  async keepMessage(
+    userId: string,
+    sessionId: string,
+    messageId: string
+  ): Promise<
+    | { status: 'kept'; isLatestTurn: boolean; wasNewlyAccepted: boolean }
+    | { status: 'missing' | 'gone' }
+  > {
+    if (`${sessionId}${messageId}`.includes('\0')) {
+      throw new BadRequest('Invalid chat or message.');
+    }
+    let session: ChatSession;
+    let mode: CopilotScopeMode;
+    try {
+      const access = await this.assertSessionAccess(
+        userId,
+        sessionId,
+        undefined,
+        false
+      );
+      session = access.session;
+      mode = access.mode;
+    } catch (error) {
+      if (error instanceof CopilotSessionNotFound) {
+        return { status: 'missing' };
+      }
+      throw error;
+    }
+    if (session.config.promptAction) {
+      return { status: 'missing' };
+    }
+
+    const existingResult = async (turn: Turn) => ({
+      status: 'kept' as const,
+      wasNewlyAccepted: false,
+      isLatestTurn: await this.sessions.isLatestTurn(
+        sessionId,
+        userId,
+        session.config.workspaceId,
+        turn.id
+      ),
+    });
+
+    try {
+      const acceptedTurn = await this.loadAcceptedTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (acceptedTurn) {
+        return await existingResult(acceptedTurn);
+      }
+
+      const durableBeforeLock = await this.loadDurableTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (durableBeforeLock) {
+        return await existingResult(durableBeforeLock);
+      }
+
+      await using lock = await this.mutex.acquire(
+        `copilot:submission:${messageId}`
+      );
+      if (!lock) {
+        throw new TooManyRequest('Server is busy');
+      }
+
+      const acceptedAfterLock = await this.loadAcceptedTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (acceptedAfterLock) {
+        return await existingResult(acceptedAfterLock);
+      }
+
+      const durableTurn = await this.loadDurableTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (durableTurn) {
+        return await existingResult(durableTurn);
+      }
+
+      const submission = await this.submissions.get(messageId, userId);
+      if (
+        !submission ||
+        submission.userId !== userId ||
+        submission.sessionId !== sessionId ||
+        submission.workspaceId !== session.config.workspaceId
+      ) {
+        return { status: 'gone' };
+      }
+
+      const prepared = await this.prepareMessageState(
+        session,
+        submission.params ?? {},
+        submission.attachments ?? [],
+        mode
+      );
+
+      await this.assertSessionAccess(userId, sessionId, session);
+      const { turn, created, isLatestTurn } =
+        await this.sessions.keepSubmission(
+          {
+            sessionId,
+            userId: session.config.userId,
+            workspaceId: session.config.workspaceId,
+            personal: mode === 'personal',
+            compatSubmissionId: messageId,
+            uncharged: false,
+            focus: prepared.focus,
+            artifacts: prepared.artifacts,
+            turn: {
+              conversationId: sessionId,
+              role: 'user',
+              content: submission.content ?? '',
+              attachments: submission.attachments ?? [],
+              metadata: prepared.metadata,
+              scopeSnapshot: prepared.scopeSnapshot,
+              renderTrace: [],
+              toolEvents: [],
+              createdAt: new Date(),
+            },
+          },
+          async () => !!(await this.submissions.get(messageId, userId))
+        );
+
+      await this.submissions.markAccepted(messageId, userId, {
+        sessionId,
+        turnId: turn.id ?? '',
+      });
+      return { status: 'kept', isLatestTurn, wasNewlyAccepted: created };
+    } catch (error) {
+      if (error instanceof CopilotSessionNotFound) {
+        return { status: 'missing' };
+      }
+      if (
+        error instanceof CopilotMessageNotFound ||
+        error instanceof BadRequest ||
+        error instanceof CopilotSelectedSourcesLimitExceeded ||
+        error instanceof ZodError ||
+        error instanceof TypeError ||
+        (error instanceof UserFriendlyError &&
+          [400, 402, 413, 422].includes(error.status))
+      ) {
+        return { status: 'gone' };
+      }
+      throw error;
+    }
   }
 
   async prepareTurn(

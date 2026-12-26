@@ -40,6 +40,7 @@ import {
   BadRequest,
   CallMetric,
   Config,
+  CopilotSessionNotFound,
   mapSseError,
   metrics,
   UnsplashIsNotConfigured,
@@ -56,6 +57,7 @@ import {
   ActionStreamHost,
   projectActionEventToChatEvent,
 } from './runtime/hosts/action-stream-host';
+import { ConversationHost } from './runtime/hosts/conversation-host';
 import { isRateLimited, isRouteUnavailable } from './runtime/native-errors';
 import {
   PLUGIN_CHAT_INPUT_CHARS,
@@ -76,6 +78,7 @@ export interface ChatEvent {
 const PING_INTERVAL = 5000;
 
 const AnswerIdSchema = z.string().uuid();
+const MessageIdSchema = z.string().min(1);
 
 @CopilotEnabled()
 @Controller('/api/copilot')
@@ -87,7 +90,8 @@ export class CopilotController implements BeforeApplicationShutdown {
     private readonly orchestrator: TurnOrchestrator,
     private readonly actionStreams: ActionStreamHost,
     private readonly answers: AnswerStates,
-    private readonly inbox: ConversationInboxService
+    private readonly inbox: ConversationInboxService,
+    private readonly conversations: ConversationHost
   ) {}
 
   async beforeApplicationShutdown() {
@@ -320,6 +324,46 @@ export class CopilotController implements BeforeApplicationShutdown {
     await this.answers.stop(user.id, sessionId, AnswerIdSchema.parse(answerId));
   }
 
+  /**
+   * Adds a submitted question to its chat without starting an answer, running
+   * embeddings, or calling any AI provider.
+   */
+  @Post('/chat/:sessionId/keep')
+  @HttpCode(200)
+  async keepMessage(
+    @CurrentUser() user: CurrentUser,
+    @Param('sessionId') sessionId: string,
+    @Query('messageId') messageId: unknown
+  ) {
+    const parsed = MessageIdSchema.parse(messageId);
+    let scope;
+    try {
+      scope = await this.inbox.assertOwned(user.id, sessionId, parsed);
+    } catch (error) {
+      if (error instanceof CopilotSessionNotFound) {
+        return { status: 'missing' as const };
+      }
+      throw error;
+    }
+    if (scope.promptAction) {
+      return { status: 'missing' as const };
+    }
+    const result = await this.conversations.keepMessage(
+      user.id,
+      sessionId,
+      parsed
+    );
+    if (result.status === 'kept' && result.isLatestTurn) {
+      await this.answers.recordStopped(
+        user.id,
+        sessionId,
+        parsed,
+        result.wasNewlyAccepted
+      );
+    }
+    return { status: result.status };
+  }
+
   @Sse('/chat/:sessionId/stream-object')
   @CallMetric('ai', 'chat_object_stream', { timer: true })
   async chatStreamObject(
@@ -403,10 +447,13 @@ export class CopilotController implements BeforeApplicationShutdown {
         () => completion
       );
     } catch (err) {
+      await answer?.fail(err);
+      if (answer?.signal.aborted && err === answer.signal.reason) {
+        return of<ChatEvent>({ type: 'complete', data: { version: 1 } });
+      }
       metrics.ai
         .counter('chat_object_stream_errors')
         .add(1, { stage: 'prepare' });
-      await answer?.fail(err);
       if (plugin) {
         return this.pluginError(err);
       }

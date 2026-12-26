@@ -1013,6 +1013,24 @@ export class CopilotSessionModel extends BaseModel {
   }
 
   @Transactional()
+  async isLatestMessage(
+    sessionId: string,
+    userId: string,
+    workspaceId: string,
+    messageId: string
+  ) {
+    const latest = await this.db.aiSessionMessage.findFirst({
+      where: {
+        sessionId,
+        session: { userId, workspaceId },
+      },
+      select: { id: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    return latest?.id === messageId;
+  }
+
+  @Transactional()
   async updateMessages(state: UpdateChatSessionMessage) {
     const { sessionId, userId, workspaceId, messages } = state;
     const haveSession = await this.has(sessionId, userId, { workspaceId });

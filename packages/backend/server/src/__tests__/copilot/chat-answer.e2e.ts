@@ -8,7 +8,7 @@ import serverNativeModule from '@affine/server-native';
 import type { TestFn } from 'ava';
 import ava from 'ava';
 
-import { Cache } from '../../base';
+import { Cache, InternalServerError } from '../../base';
 import { BackendRuntimeProvider } from '../../core/backend-runtime';
 import { Models } from '../../models';
 import { AnswerStates } from '../../plugins/copilot/conversation/answer-state';
@@ -186,6 +186,12 @@ async function openChat(app: TestingApp, prompt = 'Chat With AFFiNE AI') {
   const stop = async (answerId: string) =>
     (await app.POST(`/api/copilot/chat/${sessionId}/stop?answerId=${answerId}`))
       .status;
+  const keep = async (messageId: string) => {
+    const res = await app.POST(
+      `/api/copilot/chat/${sessionId}/keep?${new URLSearchParams({ messageId })}`
+    );
+    return { status: res.status, body: res.body };
+  };
   const messages = async () => {
     const [chat] = await getHistories(app, { workspaceId: workspace.id });
     return chat.messages.map(({ role, content }) => [role, content]);
@@ -216,6 +222,7 @@ async function openChat(app: TestingApp, prompt = 'Chat With AFFiNE AI') {
     retry,
     state,
     stop,
+    keep,
     messages,
     steps,
   };
@@ -464,7 +471,8 @@ for (const how of ['closes', 'breaks'] as const) {
       emit({ type: 'text_delta', text: 'better' });
       await isLeft.promise;
       try {
-        for (let i = 0; i < 50; i++) {
+        const until = Date.now() + 5_000;
+        while (Date.now() < until) {
           await delay(20);
           emit({ type: 'text_delta', text: ' words' });
         }
@@ -607,10 +615,12 @@ test('a chat writes one answer at a time', async t => {
   const { app } = t.context;
   const { sessionId, ask, retry, state, messages } = await openChat(app);
   const gate = Promise.withResolvers<void>();
+  let entered = 0;
   let whole = 0;
   provider.answer = async (emit, _callTool, { tools }) => {
     if (tools?.length) {
       emit({ type: 'text_delta', text: 'one ' });
+      entered++;
       await gate.promise;
     }
     say(emit);
@@ -627,9 +637,18 @@ test('a chat writes one answer at a time', async t => {
   t.is(chatRequests().length, 1);
 
   // A request starts when it is waited for.
-  const retries = [1, 2, 3].map(async () => void (await retry()));
-  while ((await state()).messageId) await delay(20);
-  await delay(1500);
+  let settled = 0;
+  const retries = [1, 2, 3].map(async () => {
+    await retry();
+    settled++;
+  });
+  while (
+    (await state()).messageId ||
+    entered < 2 ||
+    settled < retries.length - 1
+  ) {
+    await delay(20);
+  }
   gate.resolve();
   await Promise.all([...asked, ...retries]);
   t.is(whole, 1);
@@ -660,6 +679,116 @@ test('Stop does not wait for Redis', async t => {
   isBack.resolve(true);
   await stopped;
   for await (const _ of follow((async function* () {})()));
+});
+
+test('Stop fails when Redis does not store it', async t => {
+  const { app } = t.context;
+  const answers = app.get(AnswerStates);
+  const cache = app.get(Cache);
+  const { set } = cache;
+  cache.set = async () => false;
+  try {
+    await t.throwsAsync(answers.stop('user', 'chat', randomUUID()), {
+      instanceOf: InternalServerError,
+    });
+  } finally {
+    cache.set = set;
+  }
+});
+
+test('keep persists a stopped question without calling the provider or disturbing a running answer', async t => {
+  const { app } = t.context;
+  const { user, sessionId, ask, state, keep, messages } = await openChat(app);
+  const first = await createCopilotMessage(app, sessionId, 'kept question');
+
+  // Persists the question without touching any AI provider, and is idempotent.
+  t.deepEqual(await keep(first), { status: 200, body: { status: 'kept' } });
+  t.deepEqual(await keep(first), { status: 200, body: { status: 'kept' } });
+  t.is(provider.requests.length, 0);
+  t.like(await state(first), { accepted: true, state: 'stopped' });
+  t.deepEqual(await messages(), [['user', 'kept question']]);
+
+  // Unknown or withdrawn messages report gone, invalid ids report 400.
+  t.deepEqual(await keep(randomUUID()), {
+    status: 200,
+    body: { status: 'gone' },
+  });
+  t.is((await keep('')).status, 400);
+  t.is((await keep('a\0b')).status, 400);
+
+  // Another user's session reports missing, never 404.
+  await app.signupV1();
+  t.deepEqual(await keep(first), {
+    status: 200,
+    body: { status: 'missing' },
+  });
+  await app.switchUser(user);
+
+  // Keeping another message never interrupts a concurrent running answer.
+  const gate = Promise.withResolvers<void>();
+  provider.answer = async emit => {
+    emit({ type: 'text_delta', text: 'still' });
+    await gate.promise;
+    emit({ type: 'text_delta', text: ' running' });
+    emit({ type: 'done', finish_reason: 'stop' });
+  };
+  const running = await createCopilotMessage(app, sessionId, 'running one');
+  const asked = ask(running);
+  while (!chatRequests().length) await delay(20);
+  t.like(await state(running), { accepted: true, state: 'running' });
+
+  const parked = await createCopilotMessage(app, sessionId, 'parked one');
+  t.deepEqual(await keep(parked), { status: 200, body: { status: 'kept' } });
+  t.like(await state(running), { accepted: true, state: 'running' });
+  gate.resolve();
+  t.is((await asked).at(-1)?.event, 'complete');
+  t.like(await state(running), { accepted: true, state: 'answered' });
+});
+
+test('late keep never overwrites a failed retry or a newer turn, and invalid attachments return gone', async t => {
+  const { app } = t.context;
+  const { sessionId, ask, retry, state, keep, messages } = await openChat(app);
+  const first = await createCopilotMessage(app, sessionId, 'first');
+  t.deepEqual(await keep(first), { status: 200, body: { status: 'kept' } });
+  t.like(await state(first), { accepted: true, state: 'stopped' });
+
+  // A failed retry sets state='failed' with messageId=undefined.
+  provider.answer = async () => {
+    throw new Error('upstream returned status 500: provider down');
+  };
+  await retry();
+  t.like(await state(), { state: 'failed' });
+  t.is((await state()).messageId, undefined);
+
+  // Late idempotent /keep on `first` must NOT overwrite the failed retry state.
+  t.deepEqual(await keep(first), { status: 200, body: { status: 'kept' } });
+  t.like(await state(), { state: 'failed' });
+
+  // A newer Q2 is answered; late /keep on Q1 must NOT overwrite Q2's answered state.
+  provider.answer = undefined;
+  const second = await createCopilotMessage(app, sessionId, 'second');
+  await ask(second);
+  t.like(await state(second), { accepted: true, state: 'answered' });
+  t.deepEqual(await keep(first), { status: 200, body: { status: 'kept' } });
+  t.like(await state(second), { accepted: true, state: 'answered' });
+
+  // Permanent invalid attachment in /keep returns gone (never 500) and never bricks the chat.
+  const badAttachment = await createCopilotMessage(app, sessionId, 'bad file', [
+    'gs:///missing-bucket/file.png',
+  ]);
+  t.deepEqual(await keep(badAttachment), {
+    status: 200,
+    body: { status: 'gone' },
+  });
+  const third = await createCopilotMessage(app, sessionId, 'third');
+  t.is((await ask(third)).at(-1)?.event, 'complete');
+  t.deepEqual(await messages(), [
+    ['user', 'first'],
+    ['user', 'second'],
+    ['assistant', 'hello'],
+    ['user', 'third'],
+    ['assistant', 'hello'],
+  ]);
 });
 
 test('Stop reaches the server that writes the answer', async t => {

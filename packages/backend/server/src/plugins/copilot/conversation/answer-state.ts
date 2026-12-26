@@ -3,7 +3,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { Injectable } from '@nestjs/common';
 
-import { Cache, EventBus, Mutex, OnEvent, TooManyRequest } from '../../../base';
+import {
+  Cache,
+  EventBus,
+  InternalServerError,
+  Mutex,
+  OnEvent,
+  TooManyRequest,
+} from '../../../base';
 import { mapAnyError } from '../../../base/nestjs/exception';
 
 /** An answer whose server is gone ends without a word, so it has to renew it. */
@@ -82,9 +89,36 @@ export class AnswerStates {
     const answer = this.stopKey(userId, sessionId, answerId);
     // Also while Redis does not reply.
     this.onStopped({ answer });
-    await this.cache.set(answer, true, { ttl: STOPPED_TTL });
+    const stored = await this.cache.set(answer, true, { ttl: STOPPED_TTL });
+    if (!stored) throw new InternalServerError();
     this.onStopped({ answer });
     this.event.broadcast('copilot.answer.stopped', { answer });
+  }
+
+  /**
+   * Records a question that was kept without starting an answer, so a page
+   * that reloads sees it as stopped rather than failed. Never disturbs an
+   * answer that is currently running, and never overwrites an existing state
+   * unless a brand-new turn was just appended.
+   */
+  async recordStopped(
+    userId: string,
+    sessionId: string,
+    messageId: string,
+    wasNewlyAccepted: boolean
+  ) {
+    await using lock = await this.mutex.acquire(
+      `copilot:answer:${userId}:${sessionId}`
+    );
+    if (!lock) return;
+    const current = await this.get(userId, sessionId);
+    if (current?.state === 'running') return;
+    if (!wasNewlyAccepted && current) return;
+    await this.cache.set<AnswerState>(
+      this.key(userId, sessionId),
+      { answerId: randomUUID(), messageId, state: 'stopped' },
+      { ttl: ENDED_TTL }
+    );
   }
 
   /**
