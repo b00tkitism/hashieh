@@ -30,6 +30,9 @@ export class View extends Entity<{
 
   sidebarTabs$ = new LiveData<SidebarTab[]>([]);
 
+  /** What the side panel of this view needs for a while. It is not kept. */
+  neededSidebarWidth$ = new LiveData(0);
+
   scrollPositions = new WeakMap<
     Location,
     | number

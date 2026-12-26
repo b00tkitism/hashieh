@@ -70,6 +70,28 @@ import * as styles from './chat.css';
 
 registerAIAppEffects();
 
+export function useChatPreviewOpen(
+  chatContent: Pick<AIChatContent, 'isPreviewPanelOpen'> | null
+) {
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  useEffect(() => {
+    if (!chatContent) {
+      setIsPreviewOpen(false);
+      return;
+    }
+    const update = () => setIsPreviewOpen(chatContent.isPreviewPanelOpen);
+    update();
+    // Notes side by side have a chat each.
+    const subscription = AIAppEvents.previewPanelOpenChange.subscribe(
+      changed => {
+        if (changed === chatContent) update();
+      }
+    );
+    return () => subscription.unsubscribe();
+  }, [chatContent]);
+  return isPreviewOpen;
+}
+
 export interface SidebarTabProps {
   editor: AffineEditorContainer | null;
   doc: Store;
@@ -416,21 +438,16 @@ export const EditorChatPanel = ({
     return () => disposable.forEach(item => item?.unsubscribe());
   }, [chatContent, editor]);
 
-  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
-  useEffect(() => {
-    const subscription =
-      AIAppEvents.previewPanelOpenChange.subscribe(setIsPreviewOpen);
-    return () => subscription.unsubscribe();
-  }, []);
+  const isPreviewOpen = useChatPreviewOpen(chatContent);
   const view = useServiceOptional(ViewService)?.view;
   const isShown = useLiveData(view?.activeSidebarTab$)?.id === 'chat';
   useEffect(() => {
-    if (!isPreviewOpen || !isShown || surface === 'mobile') return;
+    if (!view || !isPreviewOpen || !isShown || surface === 'mobile') return;
     // The preview opens by itself with every chat that has an artifact, so the
     // width that the person chose comes back after it.
-    workbench.neededSidebarWidth$.next(1080);
-    return () => workbench.neededSidebarWidth$.next(0);
-  }, [isPreviewOpen, isShown, surface, workbench]);
+    view.neededSidebarWidth$.next(1080);
+    return () => view.neededSidebarWidth$.next(0);
+  }, [isPreviewOpen, isShown, surface, view]);
 
   const openPlayground = useCallback(() => {
     if (!doc || !host) {

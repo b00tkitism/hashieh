@@ -474,13 +474,13 @@ export class AIChatContent extends SignalWatcher(
   public openPreviewPanel(content?: TemplateResult<1>) {
     this.showPreviewPanel = true;
     if (content) this.previewPanelContent = content;
-    AIAppEvents.previewPanelOpenChange.next(true);
+    AIAppEvents.previewPanelOpenChange.next(this);
   }
 
   public closePreviewPanel(destroyContent: boolean = false) {
     this.showPreviewPanel = false;
     if (destroyContent) this.previewPanelContent = null;
-    AIAppEvents.previewPanelOpenChange.next(false);
+    AIAppEvents.previewPanelOpenChange.next(this);
   }
 
   public get isPreviewPanelOpen() {

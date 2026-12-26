@@ -4,7 +4,9 @@ import { createVar, fallbackVar, style } from '@vanilla-extract/css';
 
 export const panelWidth = createVar();
 const room = `calc(100dvw - ${fallbackVar(panelWidth, '0px')})`;
-const width = `clamp(300px, calc(${room} - 32px), 440px)`;
+const minWidth = 300;
+export const minRoom = minWidth + 32;
+const width = `clamp(${minWidth}px, calc(${room} - 32px), 440px)`;
 
 export const root = style({
   background: cssVarV2('layer/background/primary'),

@@ -68,16 +68,13 @@ export class Workbench extends Entity {
     this.globalState.watch<number>(sidebarWidthKey),
     this.globalState.get<number>(sidebarWidthKey)
   );
-  /** What its content needs for a while. It is not kept. */
-  readonly neededSidebarWidth$ = new LiveData(0);
-  sidebarWidth$ = LiveData.computed(get =>
-    Math.max(
-      get(this.chosenSidebarWidth$) ?? defaultSidebarWidth,
-      get(this.neededSidebarWidth$)
-    )
-  );
+  sidebarWidth$ = LiveData.computed(get => {
+    const chosen = get(this.chosenSidebarWidth$) ?? defaultSidebarWidth;
+    const view: View | undefined = get(this.activeView$);
+    return view ? Math.max(chosen, get(view.neededSidebarWidth$)) : chosen;
+  });
   setSidebarWidth(width: number) {
-    this.neededSidebarWidth$.next(0);
+    this.activeView$.value?.neededSidebarWidth$.next(0);
     this.globalState.set(sidebarWidthKey, width);
   }
 

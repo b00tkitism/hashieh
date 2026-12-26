@@ -29,7 +29,8 @@ export const AIAppEvents = {
   /** AI is off for the whole server, or the workspace needs a working key. */
   requestAISettings: new Subject<{ reason: 'off' | 'provider' }>(),
   userInfo,
-  previewPanelOpenChange: new Subject<boolean>(),
+  /** The chat whose preview was opened or closed. */
+  previewPanelOpenChange: new Subject<HTMLElement>(),
 };
 
 export function captureChatRequest(request: AIChatParams) {

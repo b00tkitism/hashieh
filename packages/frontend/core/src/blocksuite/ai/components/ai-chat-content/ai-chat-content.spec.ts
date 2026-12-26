@@ -5,6 +5,7 @@ import { html } from 'lit';
 import { ref } from 'lit/directives/ref.js';
 import { describe, expect, test, vi } from 'vitest';
 
+import { AIAppEvents } from '../../provider/ai-app-events';
 import { AIChatContent } from './ai-chat-content';
 
 vi.unstubAllGlobals();
@@ -89,5 +90,30 @@ describe('AIChatContent runtime snapshot sync', () => {
     expect(content.isHistoryLoading).toBe(true);
     expect(content.chatContextValue.messages).toEqual([]);
     expect(content.chatContextValue.status).toBe('idle');
+  });
+
+  test('preview panel open and close emit the originating chat element', () => {
+    const first = new ScrollContent();
+    const second = new ScrollContent();
+    const seen: Array<{ target: HTMLElement; open: boolean }> = [];
+    const sub = AIAppEvents.previewPanelOpenChange.subscribe(target => {
+      seen.push({
+        target,
+        open: (target as AIChatContent).isPreviewPanelOpen,
+      });
+    });
+    try {
+      first.openPreviewPanel(html`<div>preview</div>`);
+      second.closePreviewPanel();
+      first.closePreviewPanel(true);
+      expect(seen).toEqual([
+        { target: first, open: true },
+        { target: second, open: false },
+        { target: first, open: false },
+      ]);
+      expect(first.isPreviewPanelOpen).toBe(false);
+    } finally {
+      sub.unsubscribe();
+    }
   });
 });
