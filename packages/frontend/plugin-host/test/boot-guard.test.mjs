@@ -16,7 +16,7 @@ import { loadModule } from './load-module.mjs';
 // The guard waits for turns. They must not depend on this computer.
 useIdleClock();
 
-const { maxFailed } = await loadModule('../src/boot-guard.ts');
+const { BootGuard, maxFailed } = await loadModule('../src/boot-guard.ts');
 
 const onStartup = { activation: ['onStartup'] };
 const other = 'org.example.other';
@@ -392,9 +392,12 @@ function launches(options = {}) {
       runtime.start().catch(assert.fail);
       await wait(30);
       const timer = setTimeout(finish, 2000);
-      await end?.(context);
-      await ended.promise;
-      clearTimeout(timer);
+      try {
+        await end?.(context);
+        await ended.promise;
+      } finally {
+        clearTimeout(timer);
+      }
       return runtime;
     },
   };
@@ -424,8 +427,9 @@ test('a plugin that breaks the app after its start returned is found', async () 
     await launch(plugins);
     await launch(plugins);
     // The others need no turns of their own any more.
-    const { entries } = await launch(plugins, () => {
+    const { entries } = await launch(plugins, ({ finish }) => {
       assert.deepEqual(files.saved.state.suspects, {});
+      finish();
     });
     assert.deepEqual(
       [dependencyId, id, other].map(key => entries.get(key).status),
@@ -609,7 +613,7 @@ test('closing a page while plugins start, without a place for files', async t =>
     }
     return result;
   };
-  const fine = count => Array(count).fill(undefined);
+  const fine = count => Array.from({ length: count });
   assert.deepEqual(await visits(true, 12), fine(12));
   // WebKit does not say whether the page is loaded again and again.
   assert.deepEqual(await visits(false, 9), [...fine(8), 'held']);
@@ -775,4 +779,575 @@ test('a plugin that asks for a kind of slot starts with that of any plugin', asy
   await runtime.fire('onSlot:doc.sidebar', id);
   assert.equal(runtime.entries.get(id).status, 'active');
   assert.equal(runtime.entries.get(other).status, 'active');
+});
+
+test('reloading after a lost worker twice before plugins settle suspects nothing', async () => {
+  // Build the module before any page timers exist under the idle clock.
+  await loadModule('../../core/src/bootstrap/lost-worker.ts');
+  const { launch, files } = launches({ settleMs: 5000 });
+  const plugins = () => [fixture(id, onStartup)];
+  const lostWorkerReload = async ({ target, location, navigate, finish }) => {
+    const reloaded = Promise.withResolvers();
+    const loc = {
+      href: location.href,
+      reload() {
+        navigate(location.href, { navigationType: 'reload' });
+        target.dispatchEvent(new Event('pagehide'));
+        finish();
+        reloaded.resolve();
+      },
+    };
+    const { reloadWithoutWorker } = await loadModule(
+      '../../core/src/bootstrap/lost-worker.ts',
+      {
+        globalThis: target,
+        window: target,
+        location: loc,
+        sessionStorage: memory(),
+        fetch: async () => ({ ok: true, blob: async () => ({}) }),
+        ErrorEvent: class extends Event {},
+        CustomEvent,
+      }
+    );
+    const worker = new EventTarget();
+    reloadWithoutWorker(worker, 'https://app.test/worker.js');
+    worker.dispatchEvent(new Event('error'));
+    await reloaded.promise;
+  };
+  await launch(plugins, lostWorkerReload);
+  await launch(plugins, lostWorkerReload);
+  const { entries, guard } = await launch(plugins, ({ finish }) => finish());
+  assert.equal(files.saved.state.failed, 0);
+  assert.equal(guard.isSuspect(id), false);
+  assert.equal(entries.get(id).status, 'active');
+  assert.equal(entries.get(id).kept, undefined);
+});
+
+test('a plugin that reloads is still accused right before or after an app-leave reload', async () => {
+  const { notifyAppLeave } = await loadModule(
+    '../../core/src/bootstrap/app-leave.ts'
+  );
+  const pluginReload = ({ navigate, location, target, finish }) => {
+    navigate(location.href, { navigationType: 'reload' });
+    target.dispatchEvent(new Event('pagehide'));
+    finish();
+  };
+  const appLeaveReload = async ({ navigate, location, target, finish }) => {
+    const { notifyAppLeave: notify } = await loadModule(
+      '../../core/src/bootstrap/app-leave.ts',
+      { globalThis: target, CustomEvent }
+    );
+    await notify();
+    navigate(location.href, { navigationType: 'reload' });
+    target.dispatchEvent(new Event('pagehide'));
+    finish();
+  };
+  // Warm up check.
+  assert.equal(typeof notifyAppLeave, 'function');
+
+  // Plugin reload -> app-leave reload -> plugin reload -> accused.
+  {
+    const { launch } = launches({ settleMs: 5000 });
+    const plugins = () => [fixture(id, onStartup)];
+    await launch(plugins, pluginReload);
+    await launch(plugins, appLeaveReload);
+    await launch(plugins, pluginReload);
+    const { entries } = await launch(plugins, ({ finish }) => finish());
+    assert.equal(entries.get(id).status, 'disabled');
+    assert.equal(entries.get(id).kept, 'accused');
+  }
+
+  // App-leave reload -> plugin reload -> plugin reload -> accused.
+  {
+    const { launch } = launches({ settleMs: 5000 });
+    const plugins = () => [fixture(id, onStartup)];
+    await launch(plugins, appLeaveReload);
+    await launch(plugins, pluginReload);
+    await launch(plugins, pluginReload);
+    const { entries } = await launch(plugins, ({ finish }) => finish());
+    assert.equal(entries.get(id).status, 'disabled');
+    assert.equal(entries.get(id).kept, 'accused');
+  }
+
+  // Plugin reload right before app-leave fires in the same visit -> still blamed.
+  {
+    const { launch } = launches({ settleMs: 5000 });
+    const plugins = () => [fixture(id, onStartup)];
+    await launch(plugins, async context => {
+      context.navigate(context.location.href, { navigationType: 'reload' });
+      await appLeaveReload(context);
+    });
+    await launch(plugins, pluginReload);
+    const { entries } = await launch(plugins, ({ finish }) => finish());
+    assert.equal(entries.get(id).status, 'disabled');
+    assert.equal(entries.get(id).kept, 'accused');
+  }
+});
+
+test('affine:app-leave handles both sync events and async waitUntil', async () => {
+  await loadModule('../../core/src/bootstrap/app-leave.ts');
+  // Async waitUntil waits for BootGuard.leave() (witness.written) before reload.
+  {
+    const written = Promise.withResolvers();
+    const { launch, files } = launches({ settleMs: 5000 });
+    const baseWitness = files.witness;
+    files.witness = name => () => {
+      const w = baseWitness(name)();
+      return { ...w, written: () => written.promise };
+    };
+    await launch(
+      () => [fixture(id, onStartup)],
+      async ({ target, finish }) => {
+        let reloaded = false;
+        const { reloadApp } = await loadModule(
+          '../../core/src/bootstrap/app-leave.ts',
+          {
+            globalThis: target,
+            CustomEvent,
+            location: {
+              reload() {
+                reloaded = true;
+              },
+            },
+          }
+        );
+        reloadApp();
+        // Synchronously marked as host leave, but reload waits for written().
+        assert.equal(marked(files), 0);
+        await Promise.resolve();
+        assert.equal(reloaded, false);
+        written.resolve();
+        await wait(10);
+        assert.equal(reloaded, true);
+        finish();
+      }
+    );
+  }
+  // Sync Event without detail/waitUntil still marks host leave cleanly.
+  {
+    const { launch, files } = launches({ settleMs: 5000 });
+    await launch(
+      () => [fixture(id, onStartup)],
+      ({ target, navigate, location, finish }) => {
+        target.dispatchEvent(new Event('affine:app-leave'));
+        assert.equal(marked(files), 0);
+        navigate(location.href, { navigationType: 'reload' });
+        target.dispatchEvent(new Event('pagehide'));
+        finish();
+      }
+    );
+    await launch(
+      () => [fixture(id, onStartup)],
+      ({ finish }) => finish()
+    );
+    assert.equal(files.saved.state.failed, 0);
+  }
+});
+
+test('refused storage causes neither a false blind mode nor a witness lock deadlock', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const denied = () => {
+    throw new DOMException('Storage refused', 'SecurityError');
+  };
+  const refusedStorage = {
+    getItem: denied,
+    setItem: denied,
+    removeItem: denied,
+    keys: denied,
+  };
+  const files = disk();
+  files.files.set('prev', {
+    open: false,
+    start: {
+      plugins: { [id]: { phase: 'activate', approval: 'sha256:fixture' } },
+      left: 'closed',
+    },
+  });
+  const guard = new BootGuard({
+    storage: refusedStorage,
+    page: page({ files }),
+  });
+  await guard.open([id]);
+  await guard.run(id, 'sha256:fixture', 'activate', async () => {});
+  assert.equal(guard.keepsOff(id, 'sha256:fixture'), undefined);
+  // Witness succeeded despite refused localStorage, so failed must not jump via blind mode.
+  assert.equal(files.saved.state.failed, 0);
+
+  // Verify watchPage catches throwing change() callbacks, handles falsy errors,
+  // releases navigator.locks, and records clock-free OPFS `after` causality.
+  let locked = false;
+  const dirEntries = new Map();
+  const openHandles = new Set();
+  const makeHandle = key => ({
+    async createSyncAccessHandle() {
+      if (openHandles.has(key)) {
+        throw new DOMException('Locked', 'NoModificationAllowedError');
+      }
+      openHandles.add(key);
+      return {
+        write(bytes) {
+          dirEntries.set(key, new TextDecoder().decode(bytes));
+        },
+        truncate() {},
+        flush() {},
+        close() {
+          openHandles.delete(key);
+        },
+      };
+    },
+    async getFile() {
+      return { text: async () => dirEntries.get(key) ?? '' };
+    },
+  });
+  const directory = {
+    async getFileHandle(key) {
+      if (!dirEntries.has(key)) dirEntries.set(key, '');
+      return makeHandle(key);
+    },
+    async *entries() {
+      for (const key of dirEntries.keys()) {
+        yield [key, makeHandle(key)];
+      }
+    },
+    async removeEntry(key) {
+      if (openHandles.has(key)) {
+        throw new DOMException('Locked', 'NoModificationAllowedError');
+      }
+      dirEntries.delete(key);
+    },
+  };
+  // Pre-seed a closed dead start, an open stuck start, and an open healthy start.
+  dirEntries.set(
+    'dead-prior',
+    JSON.stringify({
+      plugins: { [id]: { phase: 'activate', approval: 'sha256:fixture' } },
+      frozen: 20,
+    })
+  );
+  dirEntries.set(
+    'stuck-prior',
+    JSON.stringify({
+      plugins: { [id]: { phase: 'activate', approval: 'sha256:fixture' } },
+      frozen: 8,
+    })
+  );
+  openHandles.add('stuck-prior');
+  dirEntries.set(
+    'live-peer',
+    JSON.stringify({
+      plugins: { [id]: { phase: 'activate', approval: 'sha256:fixture' } },
+    })
+  );
+  openHandles.add('live-peer');
+
+  let workerScript = '';
+  let lastWorker;
+  class FakeWorker {
+    constructor(_url, { name }) {
+      const self = {
+        name,
+        onmessage: null,
+        postMessage: data => queueMicrotask(() => this.onmessage?.({ data })),
+        navigator: {
+          storage: {
+            getDirectory: async () => ({
+              getDirectoryHandle: async () => directory,
+            }),
+          },
+          locks: {
+            async request(_lockName, _opts, fn) {
+              assert.equal(locked, false, 'lock must not be deadlocked');
+              locked = true;
+              try {
+                return await fn();
+              } finally {
+                locked = false;
+              }
+            },
+          },
+        },
+        AbortSignal,
+        TextEncoder,
+        setInterval,
+        clearInterval,
+        setTimeout,
+        clearTimeout,
+      };
+      const run = new Function('self', `with (self) {\n${workerScript}\n}`);
+      run(self);
+      this._self = self;
+      lastWorker = this;
+    }
+    postMessage(data) {
+      queueMicrotask(() => this._self.onmessage?.({ data }));
+    }
+  }
+  const nav = {
+    locks: {},
+    storage: { getDirectory: () => {} },
+  };
+  const { watchPage } = await loadModule('../src/page-witness.ts', {
+    Worker: FakeWorker,
+    Blob: class {
+      constructor(parts) {
+        workerScript = parts.join('');
+      }
+    },
+    URL: { createObjectURL: () => 'blob:fake' },
+    navigator: nav,
+    globalThis: { navigator: nav },
+  });
+  const witness = watchPage('w-lock');
+  await assert.rejects(
+    witness.change(() => {
+      throw new DOMException('Denied', 'SecurityError');
+    }),
+    /Denied/
+  );
+  assert.equal(locked, false);
+  // A falsy error message from the worker must still reject cleanly instead of hanging.
+  const emptyErrPromise = witness.written();
+  queueMicrotask(() => lastWorker.onmessage?.({ data: { id: 2, error: '' } }));
+  await assert.rejects(emptyErrPromise, /Witness failed/);
+  // Verify `after` was captured for dead-prior & stuck-prior (NOT live-peer) and preserved across note().
+  witness.note({
+    plugins: { [id]: { phase: 'activate', approval: 'sha256:fixture' } },
+  });
+  await witness.written();
+  const recorded = JSON.parse(dirEntries.get('w-lock'));
+  assert.deepEqual(recorded.after.sort(), ['dead-prior', 'stuck-prior']);
+  // A subsequent change must acquire the lock and succeed.
+  await witness.change(() => ({ state: { ok: true } }));
+  assert.equal(locked, false);
+  assert.deepEqual(JSON.parse(dirEntries.get('state.json')), { ok: true });
+});
+
+test('put away and back restores blind mode, clears stale closed mark, and respects hidden state', async t => {
+  t.mock.method(console, 'warn', () => {});
+
+  // 1. Blind mode refunds on hidden/pagehide and restores on visible/pageshow.
+  {
+    const storage = memory();
+    const { launch } = launches({
+      witness: undefined,
+      endsHidden: true,
+      seesReloads: true,
+      settleMs: 5000,
+    });
+    const readFailed = () =>
+      JSON.parse(storage.getItem('starts') ?? '{}').failed ?? 0;
+    await launch(
+      () => [fixture(id, onStartup)],
+      ({ show, target, finish }) => {
+        assert.equal(readFailed(), 1);
+        show('hidden');
+        assert.equal(readFailed(), 0);
+        show('visible');
+        assert.equal(readFailed(), 1);
+        target.dispatchEvent(new Event('pagehide'));
+        assert.equal(readFailed(), 0);
+        target.dispatchEvent(new Event('pageshow'));
+        assert.equal(readFailed(), 1);
+        finish();
+      },
+      { storage }
+    );
+  }
+
+  // 2. If blind mode settles while hidden, coming back does not re-increment failed.
+  {
+    const storage = memory();
+    const { launch } = launches({
+      witness: undefined,
+      endsHidden: true,
+      settleMs: 50,
+    });
+    const readFailed = () =>
+      JSON.parse(storage.getItem('starts') ?? '{}').failed ?? 0;
+    await launch(
+      () => [fixture(id, onStartup)],
+      async ({ show, finish }) => {
+        assert.equal(readFailed(), 1);
+        show('hidden');
+        assert.equal(readFailed(), 0);
+        await wait(100);
+        show('visible');
+        assert.equal(readFailed(), 0);
+        finish();
+      },
+      { storage }
+    );
+  }
+
+  // 3. Stale left === 'closed' is cleared when watch() restarts in a later phase.
+  {
+    const storage = memory();
+    const { launch, files } = launches({ endsHidden: false, settleMs: 50 });
+    const command = { id: `${id}.later`, title: 'Later' };
+    await launch(
+      () => [
+        fixture(id, { ...onStartup, contributes: { commands: [command] } }),
+      ],
+      async ({ runtime, target, show, finish }) => {
+        target.dispatchEvent(new Event('pagehide'));
+        assert.equal(
+          storage.keys().some(k => k.startsWith('left:')),
+          true
+        );
+        // Wait for phase 1 to settle so watch() stops before pageshow.
+        await wait(100);
+        show('hidden');
+        // Begin a new watched phase directly while hidden on desktop.
+        const done = runtime.guard.run(
+          id,
+          'sha256:fixture',
+          'later',
+          async () => {
+            assert.equal(
+              storage.keys().some(k => k.startsWith('left:')),
+              false
+            );
+            assert.equal(marked(files), 1);
+          }
+        );
+        await done;
+        finish();
+      },
+      { storage }
+    );
+  }
+
+  // 4. Redundant visibilitychange while still hidden must not mark page as shown.
+  {
+    const { launch, files } = launches({ endsHidden: true, settleMs: 5000 });
+    await launch(
+      () => [fixture(id, onStartup)],
+      ({ show, finish }) => {
+        assert.equal(marked(files), 1);
+        show('hidden');
+        assert.equal(marked(files), 1);
+        show('visible');
+        assert.equal(marked(files), 1);
+        show('hidden');
+        assert.equal(marked(files), 0);
+        finish();
+      },
+      { visibility: 'hidden' }
+    );
+  }
+
+  // 5. After leave()'s timeout expires while hidden, left becomes 'hidden' and storage mark is removed.
+  {
+    const storage = memory();
+    const { launch, files } = launches({ endsHidden: true, settleMs: 5000 });
+    await launch(
+      () => [fixture(id, onStartup)],
+      async ({ runtime, show, finish }) => {
+        await runtime.guard.leave(50);
+        assert.equal(marked(files), 0);
+        assert.deepEqual(
+          storage
+            .keys()
+            .filter(k => k.startsWith('left:'))
+            .map(k => storage.getItem(k)),
+          ['host']
+        );
+        show('hidden');
+        await wait(80);
+        // Still unmarked because page is hidden, and storage mark was cleared.
+        assert.equal(marked(files), 0);
+        assert.deepEqual(
+          storage.keys().filter(k => k.startsWith('left:')),
+          []
+        );
+        finish();
+      },
+      { storage }
+    );
+  }
+
+  // 6. Blind mode: plugin reload while hidden restores blind credit; !seesReloads pagehide restores it too.
+  {
+    const storage = memory();
+    const { launch } = launches({
+      witness: undefined,
+      endsHidden: true,
+      seesReloads: true,
+      settleMs: 5000,
+    });
+    const readFailed = () =>
+      JSON.parse(storage.getItem('starts') ?? '{}').failed ?? 0;
+    await launch(
+      () => [fixture(id, onStartup)],
+      ({ show, navigate, location, target, finish }) => {
+        assert.equal(readFailed(), 1);
+        show('hidden');
+        assert.equal(readFailed(), 0);
+        // Plugin triggers a reload while tab is hidden -> blind credit must be restored.
+        navigate(location.href, { navigationType: 'reload' });
+        assert.equal(readFailed(), 1);
+        // Closing after plugin reload must not refund it again.
+        target.dispatchEvent(new Event('pagehide'));
+        assert.equal(readFailed(), 1);
+        finish();
+      },
+      { storage }
+    );
+  }
+  {
+    const storage = memory();
+    const { launch } = launches({
+      witness: undefined,
+      endsHidden: true,
+      seesReloads: false,
+      settleMs: 5000,
+    });
+    const readFailed = () =>
+      JSON.parse(storage.getItem('starts') ?? '{}').failed ?? 0;
+    await launch(
+      () => [fixture(id, onStartup)],
+      ({ show, target, finish }) => {
+        assert.equal(readFailed(), 1);
+        show('hidden');
+        assert.equal(readFailed(), 0);
+        // Without seesReloads, pagehide could be a reload loop -> restore blind credit.
+        target.dispatchEvent(new Event('pagehide'));
+        assert.equal(readFailed(), 1);
+        finish();
+      },
+      { storage }
+    );
+  }
+
+  // 7. Blind mode: affine:app-leave arriving right after open() (before any begin()) still refunds failed.
+  {
+    const storage = memory();
+    const target = new EventTarget();
+    const doc = Object.assign(new EventTarget(), {
+      visibilityState: 'visible',
+    });
+    const { BootGuard: IsolatedGuard } = await loadModule(
+      '../src/boot-guard.ts',
+      {
+        document: doc,
+        location: new URL('https://app.test/'),
+        navigator: {},
+        globalThis: target,
+      }
+    );
+    const guard = new IsolatedGuard({
+      storage,
+      page: page({ witness: undefined, settleMs: 5000 }),
+    });
+    await guard.open([id]);
+    assert.equal(JSON.parse(storage.getItem('starts') ?? '{}').failed ?? 0, 1);
+    const waited = [];
+    target.dispatchEvent(
+      new CustomEvent('affine:app-leave', {
+        detail: { waitUntil: p => waited.push(p) },
+      })
+    );
+    await Promise.all(waited);
+    assert.equal(JSON.parse(storage.getItem('starts') ?? '{}').failed ?? 0, 0);
+  }
 });

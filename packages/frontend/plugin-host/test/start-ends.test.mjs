@@ -312,3 +312,203 @@ test('a start whose worker is late knows what the last one knew', async t => {
   const { guard } = await open(files, late, storage);
   assert.equal(guard.keepsOff(one, 'sha256:one'), 'accused');
 });
+
+test('two tabs preserve state.counted and keep left marks while an OPFS file is open', async () => {
+  // 1. state.counted is retained while an already-counted OPFS file is still present.
+  {
+    const files = disk();
+    const [one] = plugins;
+    const frozen = { ...start({ onStack: true }, [one]), frozen: 20 };
+    files.files.set('tab-a', { start: frozen, open: true });
+    // Tab B counts stuck tab-a; its OPFS file stays because open is true.
+    await open(files, { window: 'tab-b' });
+    assert.equal(files.saved.state.failed, 2);
+    assert.deepEqual(files.saved.state.counted, ['tab-a']);
+    // Tab C sees tab-a still open and not frozen (not in Tab C's done list).
+    files.files.set('tab-a', {
+      start: start({ onStack: true }, [one]),
+      open: true,
+    });
+    await open(files, { window: 'tab-c' });
+    assert.deepEqual(files.saved.state.counted, ['tab-a']);
+    // Tab A finally closes with frozen: 20; Tab D must not double-count or accuse it.
+    files.files.set('tab-a', { start: frozen, open: false });
+    const { guard } = await open(files, { window: 'tab-d' });
+    assert.equal(files.saved.state.failed, 2);
+    assert.equal(guard.keepsOff(one, 'sha256:one'), undefined);
+  }
+
+  // 2. left:<name> is kept while its OPFS handle is open and removed once closed.
+  {
+    const storage = memory();
+    const files = disk();
+    const [one] = plugins;
+    storage.setItem('left:tab-a', 'closed');
+    files.files.set('tab-a', { start: start({}, [one]), open: true });
+    // Tab B replaces tab-a while tab-a's worker still holds its OPFS file open.
+    await open(
+      files,
+      { window: 'tab-b', previous: 'tab-a', reloaded: true },
+      storage
+    );
+    assert.equal(files.saved.state.failed, 0);
+    assert.equal(storage.getItem('left:tab-a'), 'closed');
+    // Once tab-a closes its OPFS handle, the next start removes left:tab-a.
+    files.files.set('tab-a', { start: start({}, [one]), open: false });
+    await open(files, { window: 'tab-c' }, storage);
+    assert.equal(storage.getItem('left:tab-a'), null);
+  }
+
+  // 3. A concurrent tab writing left:tab1 during witness.change() is NOT swept as an orphan.
+  {
+    const storage = memory();
+    const files = disk();
+    storage.setItem('left:old-orphan', 'closed');
+    const baseWitness = files.witness('tab-b');
+    const racingWitness = () => {
+      const inner = baseWitness();
+      return {
+        ...inner,
+        async change(cb) {
+          // Concurrent tab closes and writes its mark while tab-b is inside change().
+          storage.setItem('left:tab1', 'closed');
+          return inner.change(cb);
+        },
+      };
+    };
+    await open(files, { window: 'tab-b', witness: racingWitness }, storage);
+    assert.equal(storage.getItem('left:old-orphan'), null);
+    assert.equal(storage.getItem('left:tab1'), 'closed');
+  }
+});
+
+test('a failing witness.change after judging does not double-increment failed', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const storage = memory();
+  const files = disk();
+  const [one] = plugins;
+  files.files.set('prev', {
+    start: { ...start({ onStack: true }, [one]), frozen: 20 },
+    open: false,
+  });
+  const failingWitness = () => ({
+    note() {},
+    written: async () => {},
+    async change(cb) {
+      // Runs judge() callback (which produces failed: 2), then fails flushing state.json.
+      cb(undefined, new Map(files.files));
+      throw new Error('disk flush failed');
+    },
+  });
+  await open(files, { window: 'w-fail', witness: failingWitness }, storage);
+  // Only blind +1 should be recorded, NOT judged +2 plus blind +1 (= 3).
+  assert.equal(JSON.parse(storage.getItem('starts')).failed, 1);
+});
+
+test('clock-free orphan left:* sweep removes stale marks without touching active or own marks', async () => {
+  const storage = memory();
+  const files = disk();
+  const [one] = plugins;
+  storage.setItem('left:orphan-closed', 'closed');
+  storage.setItem('left:orphan-host', 'host');
+  storage.setItem('left:still-open', 'closed');
+  storage.setItem('left:self', 'host');
+  storage.setItem(`enabled:${one}`, '1');
+  files.files.set('still-open', { start: start({}, [one]), open: true });
+  await open(files, { window: 'self' }, storage);
+  assert.equal(storage.getItem('left:orphan-closed'), null);
+  assert.equal(storage.getItem('left:orphan-host'), null);
+  assert.equal(storage.getItem('left:still-open'), 'closed');
+  assert.equal(storage.getItem('left:self'), 'host');
+  assert.equal(storage.getItem(`enabled:${one}`), '1');
+});
+
+test('sequential unconsumed dead starts progress suspect to accused via clock-free causality', async () => {
+  const [one] = plugins;
+
+  // 1. Same-tab sequential unconsumed dead starts (inserted out of order).
+  {
+    const files = disk();
+    const frozen = { ...start({ onStack: true }, [one]), frozen: 20 };
+    files.files.set('w2', {
+      start: { ...frozen, previous: 'w1' },
+      open: false,
+    });
+    files.files.set('w1', { start: frozen, open: false });
+    const { guard } = await open(files);
+    assert.equal(guard.keepsOff(one, 'sha256:one'), 'accused');
+    assert.equal(files.saved.state.failed, 0);
+  }
+
+  // 2. Cross-window sequential freezes linked by clock-free OPFS `after` causality,
+  // even when wall-clock time jumps backward by an hour.
+  {
+    const realNow = Date.now;
+    let fakeNow = 10_000_000;
+    Date.now = () => fakeNow;
+    try {
+      const files = disk();
+      files.files.set('boot2', {
+        start: {
+          ...start({ onStack: true }, [one]),
+          frozen: 20,
+          after: ['boot1'],
+        },
+        open: false,
+      });
+      fakeNow -= 3_600_000;
+      files.files.set('boot1', {
+        start: {
+          ...start({ onStack: true }, [one]),
+          frozen: 20,
+        },
+        open: false,
+      });
+      const { guard } = await open(files);
+      assert.equal(guard.keepsOff(one, 'sha256:one'), 'accused');
+      assert.equal(files.saved.state.failed, 0);
+    } finally {
+      Date.now = realNow;
+    }
+  }
+
+  // 3. Three sequential unconsumed dead starts do not re-suspect after accusing.
+  {
+    const files = disk();
+    const frozen = { ...start({ onStack: true }, [one]), frozen: 20 };
+    files.files.set('w1', { start: frozen, open: false });
+    files.files.set('w2', { start: { ...frozen, after: ['w1'] }, open: false });
+    files.files.set('w3', {
+      start: { ...frozen, after: ['w1', 'w2'] },
+      open: false,
+    });
+    const { guard } = await open(files);
+    assert.equal(guard.keepsOff(one, 'sha256:one'), 'accused');
+    assert.deepEqual(files.saved.state.suspects, {});
+    assert.equal(files.saved.state.failed, 0);
+  }
+
+  // 4. Concurrent frozen windows (no previous / after link) still count once even under forward clock jump.
+  {
+    const realNow = Date.now;
+    let fakeNow = 10_000_000;
+    Date.now = () => fakeNow;
+    try {
+      const files = disk();
+      files.files.set('win1', {
+        start: { ...start({ onStack: true }, [one]), frozen: 20 },
+        open: false,
+      });
+      fakeNow += 3_600_000;
+      files.files.set('win2', {
+        start: { ...start({ onStack: true }, [one]), frozen: 20 },
+        open: false,
+      });
+      const { guard } = await open(files);
+      assert.equal(guard.keepsOff(one, 'sha256:one'), undefined);
+      assert.equal(files.saved.state.failed, 2);
+    } finally {
+      Date.now = realNow;
+    }
+  }
+});

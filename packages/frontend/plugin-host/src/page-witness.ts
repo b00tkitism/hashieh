@@ -11,6 +11,10 @@ export type Start = {
   left?: 'closed' | 'hidden' | 'host';
   /** It has left this many questions in a row unanswered. */
   frozen?: number;
+  /** The page load that this one replaced in the same tab, if known. */
+  previous?: string;
+  /** Earlier dead or frozen page loads already on disk when this page began. */
+  after?: string[];
 };
 export type Phase = {
   /** Such as `load`, `configure`, `activate` or `views:page`. */
@@ -46,6 +50,10 @@ const tickMs = 500;
 export const frozenTicks = 8;
 /** After so many, the app itself was not only busy. */
 export const stuckTicks = 20;
+/** Cold desktop starts can take longer than a second to reach the lock. */
+const lockTimeoutMs = 2500;
+/** Release the lock if the page itself freezes before answering a change. */
+const answerTimeoutMs = frozenTicks * tickMs;
 
 /*
  * Files, because they are the only storage that survives the sudden end of a
@@ -60,7 +68,7 @@ export const stuckTicks = 20;
  */
 const script = `
 const stateFile = 'state.json';
-let own, timer, start = { plugins: {} }, missed = 0;
+let own, timer, start = { plugins: {} }, missed = 0, after = [];
 const answers = new Map();
 const put = (file, value) => {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -69,7 +77,16 @@ const put = (file, value) => {
 };
 const save = () => {
   try {
-    if (own) put(own, missed >= ${frozenTicks} ? { ...start, frozen: missed } : start);
+    if (!own) return;
+    const mergedAfter = after.length
+      ? [...new Set([...(start.after ?? []), ...after])]
+      : start.after;
+    const record = {
+      ...start,
+      ...(mergedAfter?.length ? { after: mergedAfter } : {}),
+      ...(missed >= ${frozenTicks} ? { frozen: missed } : {}),
+    };
+    put(own, record);
   } catch (error) {
     // Without space on the disk, the last note stays. It accuses nobody.
     console.warn(error);
@@ -79,7 +96,9 @@ const watch = () => {
   const active = !start.left && Object.keys(start.plugins).length > 0;
   if (active && !timer) {
     timer = setInterval(() => {
-      if (missed === ${frozenTicks} || missed === ${stuckTicks}) save();
+      if (missed === ${frozenTicks} || missed === ${stuckTicks}) {
+        save();
+      }
       missed++;
       postMessage({ alive: true });
     }, ${tickMs});
@@ -102,13 +121,35 @@ const opened = (async () => {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
+  const seen = [];
+  for await (const [key, file] of directory.entries()) {
+    if (key === name || key === stateFile) continue;
+    let open = false;
+    try {
+      (await file.createSyncAccessHandle()).close();
+    } catch {
+      open = true;
+    }
+    try {
+      const text = await file.getFile().then(f => f.text());
+      const prior = JSON.parse(text);
+      const hasPlugins =
+        !!prior?.plugins &&
+        typeof prior.plugins === 'object' &&
+        Object.keys(prior.plugins).length > 0;
+      if ((!open && hasPlugins) || (open && (prior?.frozen ?? 0) >= ${frozenTicks})) {
+        seen.push(key);
+      }
+    } catch {}
+  }
+  after = seen;
   save();
   return directory;
 })();
 opened.catch(() => {});
 const change = async id => {
   const directory = await opened;
-  const signal = AbortSignal.timeout(1000);
+  const signal = AbortSignal.timeout(${lockTimeoutMs});
   await navigator.locks.request('affine:plugin-starts', { signal }, async () => {
     const others = {};
     let saved;
@@ -124,7 +165,13 @@ const change = async id => {
       if (key === stateFile) saved = text;
       else others[key] = { text, open };
     }
-    const answer = new Promise(resolve => answers.set(id, resolve));
+    const answer = new Promise((resolve, reject) => {
+      const deadline = setTimeout(() => {
+        answers.delete(id);
+        reject(new Error('Page did not answer'));
+      }, ${answerTimeoutMs});
+      answers.set(id, { resolve, reject, deadline });
+    });
     postMessage({ id, saved, others });
     const { state, done = [] } = await answer;
     const file = await (
@@ -143,9 +190,14 @@ const change = async id => {
   });
 };
 onmessage = ({ data }) => {
-  if (data.answer) {
-    answers.get(data.id)?.(data.answer);
+  if ('answer' in data || 'error' in data) {
+    const pending = answers.get(data.id);
     answers.delete(data.id);
+    if (pending) {
+      clearTimeout(pending.deadline);
+      if ('error' in data) pending.reject(new Error(data.error || 'Change failed'));
+      else pending.resolve(data.answer);
+    }
   } else if (data.change) {
     change(data.id).then(
       () => postMessage({ id: data.id, done: true }),
@@ -232,10 +284,10 @@ export function watchPage(window: string): Witness | undefined {
     const request = requests.get(id);
     if (alive) {
       worker.postMessage({});
-    } else if (done || error) {
+    } else if (done || 'error' in data) {
       requests.delete(id);
-      if (error) {
-        request?.reject(new Error(error));
+      if ('error' in data) {
+        request?.reject(new Error(error || 'Witness failed'));
       } else {
         request?.resolve();
       }
@@ -247,8 +299,15 @@ export function watchPage(window: string): Witness | undefined {
           { open, start: isStart(start) ? start : undefined },
         ] as const;
       });
-      const answer = request.change(parse(saved), new Map(starts));
-      worker.postMessage({ id, answer });
+      try {
+        const answer = request.change(parse(saved), new Map(starts));
+        worker.postMessage({ id, answer });
+      } catch (error) {
+        worker.postMessage({
+          id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   };
   return {

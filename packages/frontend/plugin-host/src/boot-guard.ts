@@ -68,6 +68,8 @@ export type Page = {
   endsHidden: boolean;
   /** How long after a phase its plugin can be at fault for a failure. */
   settleMs: number;
+  /** How long a start waits for earlier records before moving on. */
+  patienceMs?: number;
 };
 
 /** Why the guard keeps a plugin off. */
@@ -81,13 +83,15 @@ export type KeptOff = 'accused' | 'held';
 export const maxFailed = 8;
 const brokenWeight = 2;
 /** Start without the earlier records if they take longer than this. */
-const patienceMs = 1500;
+const patienceMs = 3_000;
+const desktopPatienceMs = 4_000;
 /** Notes are made much faster, but nothing may hold up a reload. */
 const writeMs = 500;
 /** A page that is still there by then was not loaded again after all. */
 const reloadMs = 5_000;
 const stateKey = 'starts';
 const leftKey = 'left:';
+const appLeaveEvent = 'affine:app-leave';
 
 /** Settles with the job, or after this time without its result. */
 async function within(ms: number, job?: Promise<unknown>) {
@@ -127,6 +131,7 @@ function browserPage({
     seesReloads: 'navigation' in globalThis,
     endsHidden: platform !== 'desktop',
     settleMs: 10_000,
+    patienceMs: platform === 'desktop' ? desktopPatienceMs : patienceMs,
   };
 }
 
@@ -182,6 +187,39 @@ function findCulprits({ plugins }: Start): Culprit[] {
   }));
 }
 
+/** Whether `earlier` clearly ended or froze before `later` began. */
+function precedes(earlier: Ended, later: Ended) {
+  if (earlier.name === later.name) {
+    return false;
+  }
+  return (
+    later.start.previous === earlier.name ||
+    !!later.start.after?.includes(earlier.name)
+  );
+}
+
+/**
+ * Group uncounted dead starts into sequential waves so concurrent windows stay
+ * one failed start while sequential unconsumed starts advance step by step.
+ */
+function groupWaves(ended: Ended[]): Ended[][] {
+  const remaining = new Set(ended);
+  const waves: Ended[][] = [];
+  while (remaining.size) {
+    const wave = [...remaining].filter(
+      item => ![...remaining].some(other => precedes(other, item))
+    );
+    if (!wave.length) {
+      // Cyclic or clock-skewed records stay together rather than double-counting.
+      waves.push([...remaining]);
+      break;
+    }
+    wave.forEach(item => remaining.delete(item));
+    waves.push(wave);
+  }
+  return waves;
+}
+
 /**
  * Notices plugins that take the app down while they start. No exception
  * reaches the host if a plugin loops forever, uses up the memory or loads the
@@ -221,6 +259,8 @@ export class BootGuard {
   private stopWatching?: () => void;
   /** Nothing is written down here, so this start counts as failed for now. */
   private blind = false;
+  /** Blind failure credit was refunded while leaving or hidden, and returns if the page stays. */
+  private blindRefunded = false;
 
   private readonly storage: Options['storage'];
   private readonly page: Page;
@@ -236,20 +276,27 @@ export class BootGuard {
     this.page = page;
     this.managementOnly = managementOnly;
     this.state = this.complete(undefined);
-    if (
-      !managementOnly &&
-      storage.keys?.().some(key => key.startsWith('enabled:'))
-    ) {
-      // It is ready by the time the plugins are found.
-      this.callWitness();
+    try {
+      if (
+        !managementOnly &&
+        storage.keys?.().some(key => key.startsWith('enabled:'))
+      ) {
+        // It is ready by the time the plugins are found.
+        this.callWitness();
+      }
+    } catch {
+      // Refused storage must not block startup.
     }
     if (typeof document !== 'undefined') {
       this.shown = document.visibilityState !== 'hidden';
       if (!this.shown) {
         const show = () => {
-          this.shown = true;
+          if (document.visibilityState !== 'hidden') {
+            this.shown = true;
+            document.removeEventListener('visibilitychange', show);
+          }
         };
-        document.addEventListener('visibilitychange', show, { once: true });
+        document.addEventListener('visibilitychange', show);
       }
     }
   }
@@ -273,10 +320,12 @@ export class BootGuard {
     const read = this.managementOnly
       ? this.change(state => state)
       : this.look(enabled);
-    await within(patienceMs, read);
+    await within(this.page.patienceMs ?? patienceMs, read);
   }
 
   private async look(enabled: string[]) {
+    this.blind = false;
+    this.blindRefunded = false;
     const crashes = await this.page
       .crashes?.()
       .catch(error => void console.warn(error));
@@ -285,28 +334,52 @@ export class BootGuard {
       if (!witness) {
         throw new Error('This browser offers no place to write it down');
       }
-      let done: string[] = [];
+      let priorLeft: string[] = [];
+      try {
+        priorLeft = (this.storage.keys?.() ?? []).filter(key =>
+          key.startsWith(leftKey)
+        );
+      } catch (error) {
+        console.warn(error);
+      }
+      let next = this.state;
+      let closedDone: string[] = [];
+      let allOthers = new Set<string>();
       await witness.change((saved, others) => {
         for (const [name, { start }] of others) {
           if (start) {
             start.left ??= this.goodbye(name);
           }
         }
-        done = [...others]
+        const done = [...others]
           .filter(([name, other]) => !this.goesOn(name, other))
           .map(([name]) => name);
+        closedDone = done.filter(name => !others.get(name)?.open);
+        allOthers = new Set(others.keys());
         const starts = new Map(
           done.map(name => [name, others.get(name)?.start] as const)
         );
-        this.state = this.judge(
+        next = this.judge(
           this.complete(saved),
           starts,
+          allOthers,
           crashes ?? {},
           enabled
         );
-        return { state: this.state, done };
+        return { state: next, done };
       });
-      done.forEach(name => this.storage.removeItem(leftKey + name));
+      this.state = next;
+      try {
+        closedDone.forEach(name => this.storage.removeItem(leftKey + name));
+        for (const key of priorLeft) {
+          const name = key.slice(leftKey.length);
+          if (name !== this.page.window && !allOthers.has(name)) {
+            this.storage.removeItem(key);
+          }
+        }
+      } catch (error) {
+        console.warn(error);
+      }
     } catch (error) {
       console.warn('Starts of plugins are not watched', error);
       this.state = this.hold(this.state, enabled);
@@ -314,6 +387,7 @@ export class BootGuard {
       this.blind = enabled.some(id => !(id in accused) && !held.includes(id));
       if (this.blind) {
         this.state = { ...this.state, failed: failed + 1 };
+        this.watch();
       }
     }
     this.copy();
@@ -372,7 +446,7 @@ export class BootGuard {
     clearTimeout(this.leaving);
     this.leaving = setTimeout(() => {
       this.leaving = undefined;
-      this.leaveAs(undefined);
+      this.leaveAs(this.isHidden() ? 'hidden' : undefined);
     }, ms);
     this.leaveAs('host');
     const written = this.witness?.written().catch(console.warn);
@@ -451,6 +525,7 @@ export class BootGuard {
   private judge(
     state: State,
     starts: Map<string, Start | undefined>,
+    present: ReadonlySet<string>,
     crashes: PageCrashes,
     enabled: string[]
   ): State {
@@ -461,14 +536,41 @@ export class BootGuard {
         ended.push({ name, start, weight: this.weigh(name, start, crashes) });
       }
     }
-    const counted = [...starts.keys()];
+    const counted = [
+      ...new Set([
+        ...state.counted.filter(name => present.has(name)),
+        ...starts.keys(),
+      ]),
+    ];
+    let current: State = { ...state, counted };
+    for (const wave of groupWaves(ended)) {
+      current = this.judgeWave(current, wave, crashes, enabled);
+    }
+    return this.hold(current, enabled);
+  }
+
+  private judgeWave(
+    state: State,
+    wave: Ended[],
+    crashes: PageCrashes,
+    enabled: string[]
+  ): State {
+    const active = wave.filter(({ start, weight }) => {
+      if (weight < brokenWeight) {
+        return true;
+      }
+      const culprits = findCulprits(start);
+      return !culprits.some(
+        ({ id, approval }) => state.accused[id] === approval
+      );
+    });
     // Windows that went down together are one failed start.
-    const weight = Math.max(0, ...ended.map(({ weight }) => weight));
+    const weight = Math.max(0, ...active.map(({ weight }) => weight));
     let suspects = { ...state.suspects };
     const accused = { ...state.accused };
     let { failed, told } = state;
     let found = false;
-    for (const { name, start, weight } of ended) {
+    for (const { name, start, weight } of active) {
       if (weight < brokenWeight || crashes[name] === 'killed') {
         continue;
       }
@@ -498,10 +600,7 @@ export class BootGuard {
       }
     }
     failed = found ? 0 : failed + weight;
-    return this.hold(
-      { ...state, failed, suspects, accused, told, counted },
-      enabled
-    );
+    return this.hold({ ...state, failed, suspects, accused, told }, enabled);
   }
 
   private goesOn(name: string, { start, open }: OtherStart) {
@@ -562,8 +661,15 @@ export class BootGuard {
     const isCleared = ([id, { phase }]: [string, Suspect]) =>
       !!this.passed.get(id)?.has(phase);
     const { failed, suspects } = this.state;
+    if (isDone) {
+      this.blind = false;
+      this.blindRefunded = false;
+      if (!this.running.size) {
+        this.stopWatching?.();
+        this.stopWatching = undefined;
+      }
+    }
     if ((isDone && failed) || Object.entries(suspects).some(isCleared)) {
-      this.blind &&= !isDone;
       this.change(state => ({
         ...state,
         failed: isDone ? 0 : state.failed,
@@ -660,7 +766,7 @@ export class BootGuard {
     const { id, phase } = running;
     this.passed.set(id, (this.passed.get(id) ?? new Set()).add(phase.phase));
     this.save();
-    if (!this.running.size) {
+    if (!this.running.size && !this.blind && !this.blindRefunded) {
       this.stopWatching?.();
       this.stopWatching = undefined;
     }
@@ -676,7 +782,11 @@ export class BootGuard {
         plugins[id] = { ...phase, onStack: running === this.onStack };
       }
     }
-    this.witness?.note({ plugins, left: this.left });
+    this.witness?.note({
+      plugins,
+      left: this.left,
+      ...(this.page.previous ? { previous: this.page.previous } : {}),
+    });
     for (const check of this.checks) {
       check();
     }
@@ -692,9 +802,9 @@ export class BootGuard {
     const key = leftKey + this.page.window;
     const { left } = this;
     try {
-      if (!left) {
+      if (!left || left === 'hidden') {
         this.storage.removeItem(key);
-      } else if (left !== 'hidden' && this.witness && !this.blind) {
+      } else if (this.witness && !this.blind) {
         this.storage.setItem(key, left);
       }
     } catch (error) {
@@ -702,9 +812,32 @@ export class BootGuard {
     }
   }
 
-  private goodbye(name: string) {
-    const left = this.storage.getItem(leftKey + name);
-    return left ? (left as Start['left']) : undefined;
+  private goodbye(name: string): Start['left'] {
+    try {
+      const left = this.storage.getItem(leftKey + name);
+      return left === 'closed' || left === 'host' ? left : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private isHidden() {
+    return (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden' &&
+      this.shown &&
+      this.page.endsHidden
+    );
+  }
+
+  private restoreBlind() {
+    if (!this.blindRefunded) {
+      return;
+    }
+    this.blindRefunded = false;
+    this.blind = true;
+    this.state = { ...this.state, failed: this.state.failed + 1 };
+    this.copy();
   }
 
   private leaveAs(left: Start['left']) {
@@ -719,9 +852,12 @@ export class BootGuard {
       (left === 'closed' && !this.page.seesReloads);
     if (left && this.blind && !mayLoop) {
       this.blind = false;
+      this.blindRefunded = true;
       const failed = Math.max(0, this.state.failed - 1);
       this.state = { ...this.state, failed };
       this.copy();
+    } else if ((!left || mayLoop) && this.blindRefunded) {
+      this.restoreBlind();
     }
   }
 
@@ -747,6 +883,9 @@ export class BootGuard {
     const suspects = onStack ? [onStack] : byCode ? [...this.running] : [];
     // Only the last phase of each plugin, which its next start repeats.
     const last = new Map(suspects.map(running => [running.id, running]));
+    if (this.blindRefunded && last.size) {
+      this.restoreBlind();
+    }
     for (const running of last.values()) {
       running.phase.reloaded = true;
       setTimeout(() => {
@@ -766,21 +905,33 @@ export class BootGuard {
     if (this.stopWatching || typeof document === 'undefined') {
       return;
     }
+    if (this.left === 'closed' && !this.leaving) {
+      this.leaveAs(undefined);
+    }
     const controller = new AbortController();
     const { signal } = controller;
     const changed = () => {
       if (document.visibilityState !== 'hidden') {
         this.leaveAs(undefined);
-      } else if (this.shown && this.page.endsHidden && !this.left) {
+      } else if (this.isHidden() && !this.left) {
         // The system can end an app that was put away, and freeze it first.
         this.leaveAs('hidden');
       }
     };
     const close = () => this.leaveAs('closed');
-    const show = () => this.leaveAs(undefined);
+    const show = () => this.leaveAs(this.isHidden() ? 'hidden' : undefined);
+    const appLeave = (event: Event) => {
+      const done = this.leave();
+      (
+        event as CustomEvent<{
+          waitUntil?: (promise: Promise<unknown>) => void;
+        }>
+      )?.detail?.waitUntil?.(done);
+    };
     document.addEventListener('visibilitychange', changed, { signal });
     globalThis.addEventListener?.('pagehide', close, { signal });
     globalThis.addEventListener?.('pageshow', show, { signal });
+    globalThis.addEventListener?.(appLeaveEvent, appLeave, { signal });
     const { navigation } = globalThis as { navigation?: EventTarget };
     navigation?.addEventListener('navigate', this.navigated, { signal });
     this.stopWatching = () => controller.abort();
