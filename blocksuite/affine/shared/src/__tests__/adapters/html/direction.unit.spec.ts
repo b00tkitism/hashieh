@@ -47,4 +47,31 @@ describe('the direction of text in exported HTML', () => {
       children('padding-left', 'Hello')
     );
   });
+
+  test('code does not bleed into surrounding blocks', () => {
+    const html =
+      '<div class="affine-paragraph-block-container"><p>Hello <code>سلام</code></p><div class="affine-block-children-container" style="padding-left: 26px;"><pre><code>// سلام</code></pre></div></div>';
+    expect(mark(html)).toBe(html);
+    expect(mark('<li><pre><code>// سلام</code></pre></li>')).toBe(
+      '<li><pre><code>// سلام</code></pre></li>'
+    );
+  });
+
+  test('indented children inherit their parent block direction', () => {
+    const persianParent =
+      '<div class="affine-paragraph-block-container"><p>سلام</p><div class="affine-block-children-container" style="padding-left: 26px;"><p>123</p></div></div>';
+    expect(mark(persianParent)).toBe(
+      '<div class="affine-paragraph-block-container"><p dir="rtl">سلام</p><div class="affine-block-children-container" style="padding-right: 26px;" dir="rtl"><p>123</p></div></div>'
+    );
+
+    const englishInPersianList =
+      '<ul><li>یک<div class="affine-paragraph-block-container"><p>Two</p><div class="affine-block-children-container" style="padding-left: 26px;"><p>123</p></div></div></li></ul>';
+    expect(mark(englishInPersianList)).toBe(
+      '<ul dir="rtl"><li>یک<div class="affine-paragraph-block-container"><p dir="ltr">Two</p><div class="affine-block-children-container" style="padding-left: 26px;" dir="ltr"><p>123</p></div></div></li></ul>'
+    );
+
+    const englishParent =
+      '<div class="affine-paragraph-block-container"><p>One</p><div class="affine-block-children-container" style="padding-left: 26px;"><p>123</p></div></div>';
+    expect(mark(englishParent)).toBe(englishParent);
+  });
 });

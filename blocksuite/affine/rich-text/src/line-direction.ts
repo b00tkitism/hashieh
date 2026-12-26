@@ -15,6 +15,7 @@ export function followLine(line: RichText, follows: boolean) {
     followers.add(line);
   } else {
     followers.delete(line);
+    if (line.isAfterRtl) line.isAfterRtl = false;
   }
   if (followers.size) {
     frame ||= requestAnimationFrame(updateFollowers);
@@ -25,6 +26,10 @@ function updateFollowers() {
   frame = 0;
   const known = new Map<RichText, Direction>();
   for (const follower of followers) {
+    if (!follower.isConnected) {
+      followers.delete(follower);
+      continue;
+    }
     if (!isText(follower)) continue;
     const passed: RichText[] = [];
     let line: RichText | null = follower;
@@ -49,12 +54,19 @@ function getLineBefore(line: RichText) {
   const root = area ?? host;
   if (!root) return null;
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
+    acceptNode(node) {
+      const tag = (node as Element).localName;
+      if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
+      return tag === 'rich-text'
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP;
+    },
+  });
   walker.currentNode = line;
   let node: Node | null;
   while ((node = walker.previousNode())) {
     if (
-      (node as Element).localName === 'rich-text' &&
       isText(node as RichText) &&
       (node as Element).closest('editor-host') === host
     ) {
@@ -67,6 +79,13 @@ function getLineBefore(line: RichText) {
   return title && title !== line ? title : null;
 }
 
+const SKIP_TAGS = new Set(['affine-code', 'svg', 'v-line']);
+
 /** Not code or a formula, which always run from left to right. */
-const isText = (line: RichText) =>
-  line.closest<HTMLElement>('[dir]')?.dir === 'auto';
+const isText = (line: RichText) => {
+  if (line.closest('affine-code')) return false;
+  const dirEl = line.closest<HTMLElement>('[dir]');
+  if (dirEl?.dir !== 'auto') return false;
+  const block = line.closest('[data-block-id]');
+  return !block || dirEl.closest('[data-block-id]') === block;
+};

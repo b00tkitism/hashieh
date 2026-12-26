@@ -407,3 +407,113 @@ test('the first letter of a composition decides', async ({
   await selectAllByKeyboard(page);
   expect((await read(page))[1][2]).toBe('سلام');
 });
+
+test('an indented code block stays LTR and does not flip parent or next empty line', async ({
+  page,
+}) => {
+  await fill(page, [
+    text('Hello'),
+    [
+      'paragraph',
+      { type: 'text', text: '123' },
+      [['code', { text: '// توضیح', language: 'javascript' }]],
+    ],
+    text(''),
+  ]);
+  const codeContainer = page.locator('.affine-code-block-container').first();
+  await expect(codeContainer).toHaveAttribute('dir', 'ltr');
+  await expect(page.locator('affine-code v-line').first()).toHaveCSS(
+    'direction',
+    'ltr'
+  );
+  expect((await place(page, '123')).left).toBeLessThan(5);
+  const lastParagraph = page.locator('affine-paragraph').last();
+  await expect(lastParagraph.locator('rich-text > span[hidden]')).toHaveCount(
+    0
+  );
+  await expect(
+    lastParagraph.locator('.affine-paragraph-block-container')
+  ).toHaveCSS('direction', 'ltr');
+});
+
+test('typing a letter clears the hidden RLM marker on a following empty line', async ({
+  page,
+}) => {
+  await fill(page, [text('سلام')]);
+  await goTo(page, 'سلام');
+  await press(page, 'Enter');
+  const second = page.locator('affine-paragraph').nth(1);
+  await expect(second.locator('rich-text > span[hidden]')).toHaveCount(1);
+  await page.keyboard.type('English');
+  await expect(second.locator('rich-text > span[hidden]')).toHaveCount(0);
+  expect((await place(page, 'English')).left).toBeLessThan(5);
+});
+
+test('hovering a depth-3 RTL list item hits that item for the drag handle', async ({
+  page,
+}) => {
+  await fill(page, [item('یک', [item('دو', [item('سوم')])])]);
+  await goTo(page, 'سوم');
+  const third = await place(page, 'سوم');
+  await page.mouse.move(third.x + third.width / 2, third.y + third.height / 2, {
+    steps: 3,
+  });
+  const grabber = page.locator('.affine-drag-handle-grabber').first();
+  await expect(grabber).toBeVisible();
+  const box = (await grabber.boundingBox())!;
+  expect(
+    Math.abs(box.y + box.height / 2 - (third.y + third.height / 2))
+  ).toBeLessThan(15);
+  const ids = await page.evaluate(() => {
+    const lists = [
+      ...document.querySelectorAll<HTMLElement>('affine-list'),
+    ].map(el => ({
+      id: el.dataset.blockId,
+      right: el.getBoundingClientRect().right,
+    }));
+    const widget = document.querySelector('affine-drag-handle-widget') as any;
+    return { lists, anchor: widget?.anchorBlockId?.value };
+  });
+  expect(ids.anchor).toBe(ids.lists[2].id);
+  // Hovering the parent right gutter at the child row hits the parent.
+  const gutterX = (ids.lists[2].right + ids.lists[1].right) / 2;
+  await page.mouse.move(gutterX, third.y + third.height / 2, { steps: 3 });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (document.querySelector('affine-drag-handle-widget') as any)
+            ?.anchorBlockId?.value
+      )
+    )
+    .toBe(ids.lists[1].id);
+});
+
+test('sensitive inputs do not get unicode-bidi: plaintext', async ({
+  page,
+}) => {
+  const result = await page.evaluate(() => {
+    const types = ['text', 'password', 'url', 'email', 'tel', 'number'];
+    const host = document.createElement('div');
+    document.body.append(host);
+    try {
+      const entries = types.map(type => {
+        const input = document.createElement('input');
+        input.type = type;
+        host.append(input);
+        return [type, getComputedStyle(input).unicodeBidi];
+      });
+      const textarea = document.createElement('textarea');
+      host.append(textarea);
+      entries.push(['textarea', getComputedStyle(textarea).unicodeBidi]);
+      return Object.fromEntries(entries);
+    } finally {
+      host.remove();
+    }
+  });
+  expect(result.text).toBe('plaintext');
+  expect(result.textarea).toBe('plaintext');
+  for (const type of ['password', 'url', 'email', 'tel', 'number']) {
+    expect(result[type], type).not.toBe('plaintext');
+  }
+});

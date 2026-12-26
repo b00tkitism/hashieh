@@ -462,6 +462,7 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
 
     return html`
       <div
+        dir="ltr"
         class=${classMap({
           'affine-code-block-container': true,
           'highlight-comment': this.isCommentHighlighted,

@@ -60,7 +60,13 @@ details {
 }
 
 /* What a person types runs the way of its first letter, line by line. */
-input,
+input:not(
+  [type='password'],
+  [type='url'],
+  [type='email'],
+  [type='tel'],
+  [type='number']
+),
 textarea {
   unicode-bidi: plaintext;
 }

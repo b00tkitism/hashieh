@@ -219,11 +219,11 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     return this.direction ?? (this.isAfterRtl ? 'rtl' : 'ltr');
   }
 
-  private _direction: Direction | null = null;
+  private _direction: Direction | null | undefined = undefined;
 
   private readonly _updateDirection = () => {
     const direction = getTextDirection(this._yText.toString());
-    if (direction !== this._direction || !direction) {
+    if (direction !== this._direction) {
       this._direction = direction;
       followLine(this, !direction);
       this.dispatchEvent(new Event('line-direction', { bubbles: true }));
@@ -412,6 +412,8 @@ export class RichText extends WithDisposable(ShadowlessElement) {
   }
 
   private _unmount() {
+    followLine(this, false);
+    this._direction = undefined;
     if (this.inlineEditor?.mounted) {
       this.inlineEditor.unmount();
     }
@@ -459,6 +461,7 @@ export class RichText extends WithDisposable(ShadowlessElement) {
 
     this.updateComplete
       .then(() => {
+        if (!this.isConnected) return;
         this._unmount();
         this._init();
 
