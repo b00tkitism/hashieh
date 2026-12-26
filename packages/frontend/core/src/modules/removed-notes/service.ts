@@ -8,6 +8,7 @@ import type { ResourceController } from '@blocksuite/affine/components/resource'
 import type { BlockComponent } from '@blocksuite/affine/std';
 import { LiveData, OnEvent, Service } from '@toeverything/infra';
 
+import { reloadApp } from '../../bootstrap/app-leave';
 import { ApplicationStarted } from '../lifecycle';
 import type { Workspace } from '../workspace';
 import type { WorkspaceListService } from '../workspace/services/list';
@@ -108,7 +109,7 @@ export class RemovedNotesService extends Service {
 
   answer(answer: 'keep' | 'reload') {
     // Without other unsaved work, the page is gone before a second click.
-    if (this.state$.value === 'reload') location.reload();
+    if (this.state$.value === 'reload') reloadApp();
     else {
       RemovedDataClient.current
         ?.answer(answer)
@@ -139,7 +140,7 @@ export class RemovedNotesService extends Service {
       this.list();
       this.workspaceList.list.revalidate();
     }
-    if (state === 'reload') location.reload();
+    if (state === 'reload') reloadApp();
   }
 
   private readonly warn = (event: BeforeUnloadEvent) => {

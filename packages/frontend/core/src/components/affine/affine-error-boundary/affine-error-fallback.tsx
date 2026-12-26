@@ -6,6 +6,7 @@ import type { FC } from 'react';
 import { useCallback, useMemo } from 'react';
 import { useRouteError } from 'react-router-dom';
 
+import { reloadApp } from '../../../bootstrap/app-leave';
 import * as styles from './affine-error-fallback.css';
 import { ErrorDetail } from './error-basic/error-detail';
 import type { FallbackProps } from './error-basic/fallback-creator';
@@ -57,7 +58,7 @@ export const AffineErrorComponent = ({ height }: { height?: string }) => {
   const t = useI18n();
 
   const reloadPage = useCallback(() => {
-    document.location.reload();
+    reloadApp();
   }, []);
 
   const detail = (

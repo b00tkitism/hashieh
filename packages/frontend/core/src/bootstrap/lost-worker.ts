@@ -1,3 +1,5 @@
+import { notifyAppLeave } from './app-leave';
+
 const RELOADED_AT = 'worker-lost-at';
 
 /**
@@ -22,7 +24,8 @@ export function reloadWithoutWorker(
 
 async function loadAgain(url: string) {
   const reloadedAt = Number(sessionStorage.getItem(RELOADED_AT));
-  if (Date.now() - reloadedAt < 60_000) {
+  const elapsed = Date.now() - reloadedAt;
+  if (reloadedAt > 0 && elapsed >= 0 && elapsed < 60_000) {
     throw new Error('The worker is lost again');
   }
   await new Promise(resolve => setTimeout(resolve, 1000));
@@ -30,5 +33,6 @@ async function loadAgain(url: string) {
   if (!response.ok) throw new Error(response.statusText);
   await response.blob();
   sessionStorage.setItem(RELOADED_AT, String(Date.now()));
+  await notifyAppLeave();
   location.reload();
 }

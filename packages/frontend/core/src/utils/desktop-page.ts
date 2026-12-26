@@ -1,3 +1,5 @@
+import { navigateApp } from '../bootstrap/app-leave';
+
 /** The server reads it to choose between its pages. Nothing else does. */
 const COOKIE = 'affine_desktop_page';
 
@@ -10,5 +12,5 @@ export function chooseDesktopPage(desktop: boolean) {
   const age = desktop ? 365 * 24 * 60 * 60 : 0;
   document.cookie = `${COOKIE}=1; path=${path}; max-age=${age}; samesite=lax`;
   // Not every address of one page is known to the other.
-  location.assign(path);
+  navigateApp(() => location.assign(path));
 }
