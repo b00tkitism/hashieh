@@ -507,9 +507,13 @@ await check('a list of suggestions follows what is typed', async page => {
   assert(box.y >= text.y + text.height - 2 && box.y < text.y + 60);
   await page.keyboard.type('mi');
   await page.waitForFunction(
-    () => document.querySelectorAll('[role=option]').length === 2
+    () =>
+      asked.some(([query]) => query === 'smi') &&
+      document.querySelectorAll('[role=option]').length === 2 &&
+      !document.querySelector('.affine-ext-completions[aria-busy]')
   );
   await page.keyboard.press('ArrowDown');
+  await describes('smirk');
   await page.keyboard.press('Enter');
   await waitForText(page, 0, 'first line <smirk>');
   assert.equal(await list(page).count(), 0);
@@ -526,6 +530,7 @@ await check('a list of suggestions follows what is typed', async page => {
   await page.keyboard.type('l');
   await page.waitForFunction(
     () =>
+      asked.some(([query]) => query === 'smil') &&
       document.querySelectorAll('[role=option]').length === 1 &&
       !document.querySelector('.affine-ext-completions[aria-busy]')
   );

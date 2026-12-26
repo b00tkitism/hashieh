@@ -127,6 +127,29 @@ const shown = page =>
           el.textContent.replaceAll(/[\u200b\u200c\ufeff]/g, '').trim()
       )
   );
+const waitForShown = async (page, expected, label) => {
+  const target = JSON.stringify(expected);
+  await page
+    .waitForFunction(
+      target =>
+        JSON.stringify(
+          [
+            ...document.querySelectorAll(
+              ':is(affine-note, affine-edgeless-note) v-line'
+            ),
+          ]
+            .filter(el => el.checkVisibility())
+            .map(
+              el =>
+                (el.closest('.box') ? '|' : '') +
+                el.textContent.replaceAll(/[\u200b\u200c\ufeff]/g, '').trim()
+            )
+        ) === target,
+      target
+    )
+    .catch(() => {});
+  assert.deepEqual(await shown(page), expected, label);
+};
 const selection = page =>
   page.evaluate(() =>
     std.selection.value
@@ -478,16 +501,16 @@ await check(
         await open(page, name, name === 'title' ? { lines: [] } : {});
         const before = await tree(page);
         await selectText(page, ...selected);
+        assert.equal((await selection(page)).length, 1, label);
         await (key === 'compose' ? compose(page) : press(page, key));
         const typed = key === 'z' || key === 'compose' ? 'z' : '';
         const lines = wanted.map(line => line.replace('<>', typed));
-        assert.deepEqual(await shown(page), ['above', ...lines], label);
+        await waitForShown(page, ['above', ...lines], label);
         assert.equal(await page.locator('.box').count(), 1, label);
         // The caret is where the selection began.
         await page.keyboard.type('+');
-        await settle(page);
         const next = wanted.map(line => line.replace('<>', `${typed}+`));
-        assert.deepEqual(await shown(page), ['above', ...next], label);
+        await waitForShown(page, ['above', ...next], label);
         await undo(page);
         if ((await tree(page)).join() !== before.join()) {
           await undo(page);
@@ -495,6 +518,40 @@ await check(
         assert.deepEqual(await tree(page), before, label);
       }
     }
+  }
+);
+
+await check(
+  'a selection across two slots of a framed view stays in the note',
+  async page => {
+    await open(page, 'callout');
+    await selectText(page, 'head', 2, 'one', 1);
+    const details = await page.evaluate(() => {
+      document.dispatchEvent(new Event('selectionchange'));
+      const range = getSelection().getRangeAt(0);
+      const common = range.commonAncestorContainer;
+      return {
+        commonClass:
+          common instanceof Element
+            ? common.className
+            : common.parentElement?.className,
+        noteSelection: std.selection.getGroup('note').length,
+      };
+    });
+    assert.equal(details.commonClass, 'box');
+    assert.equal(details.noteSelection, 1);
+    await page.keyboard.press(`${mod}+x`);
+    await waitForShown(page, ['above', '|hene', '|two', 'below']);
+
+    // Selecting chrome in the frame still drops the note selection.
+    await selectText(page, 'head', 0, 'two', 3);
+    const afterChrome = await page.evaluate(() => {
+      const tip = document.querySelector('.box b').firstChild;
+      getSelection().setBaseAndExtent(tip, 0, tip, 3);
+      document.dispatchEvent(new Event('selectionchange'));
+      return std.selection.getGroup('note').length;
+    });
+    assert.equal(afterChrome, 0);
   }
 );
 
@@ -679,8 +736,8 @@ await check(
               isUp && from !== 'above'
                 ? typed + from.slice(at)
                 : from.slice(0, at) + typed;
-            assert.deepEqual(
-              await shown(page),
+            await waitForShown(
+              page,
               before.map(line =>
                 line.replace('|', '') === from ? line.replace(from, left) : line
               ),

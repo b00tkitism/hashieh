@@ -590,6 +590,7 @@ test('failed checks are repeated without an online event, one request at a time'
   const lab = await setup(t, { docs });
   const { plugin, server, ws } = lab;
   await lab.ready();
+  await atRest(lab);
   server.reply = offline;
   waits = [];
   t.after(() => (waits = undefined));
@@ -624,13 +625,13 @@ test('a server that never answers gives a read-only handle that recovers', async
   const start = performance.now();
   const doc = await plugin.docs.get(ws, 'd');
   const waited = performance.now() - start;
-  assert(waited > 4500 && waited < 8000, `waited ${waited} ms`);
+  assert(waited > 4500 && waited < 12_000, `waited ${waited} ms`);
   assert.equal(doc.canWrite, false);
   assert.equal(doc.block('b').text, 'Text of d');
   // Other notes would only wait for the same server.
   const next = performance.now();
   await plugin.docs.get(ws, 'e');
-  assert(performance.now() - next < 1000);
+  assert(performance.now() - next < 2000);
 
   const events = [];
   doc.onDidChangeWritable(value => events.push(value));

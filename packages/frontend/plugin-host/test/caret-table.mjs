@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 
-import { check, finish, isWebKit, mod } from './editor-page.mjs';
+import { check, finish, isWebKit, mod, origin } from './editor-page.mjs';
 
 const option = name =>
   process.argv
@@ -1105,7 +1105,7 @@ const count = Math.min(rows.length, Number(process.env.BA_PAGES ?? 10));
 const start = async page => {
   // Many pages load at the same time.
   page.setDefaultTimeout(30_000);
-  await page.goto('http://localhost/');
+  await page.goto(origin, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.ready);
   await page.evaluate(async () => {
     addNote('first');

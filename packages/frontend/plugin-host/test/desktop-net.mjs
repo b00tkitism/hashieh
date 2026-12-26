@@ -45,9 +45,21 @@ async function launch() {
     execFileSync(
       'openssl',
       [
-        ...['req', '-x509', '-nodes', '-newkey', 'rsa:2048', '-days', '2'],
-        ...['-subj', '/CN=127.0.0.1', '-keyout', 'key.pem', '-out', 'cert.pem'],
-        ...['-addext', 'subjectAltName=IP:127.0.0.1,DNS:*.plugin.localhost'],
+        'req',
+        '-x509',
+        '-nodes',
+        '-newkey',
+        'rsa:2048',
+        '-days',
+        '2',
+        '-subj',
+        '/CN=127.0.0.1',
+        '-keyout',
+        'key.pem',
+        '-out',
+        'cert.pem',
+        '-addext',
+        'subjectAltName=IP:127.0.0.1,DNS:*.plugin.localhost',
       ],
       { cwd: root, stdio: 'ignore' }
     );

@@ -29,7 +29,10 @@ async function onceArrived<T>(ask: () => Promise<T>) {
     try {
       return await ask();
     } catch (error) {
-      const { name } = Object(error) as { name?: unknown };
+      const name =
+        error && typeof error === 'object'
+          ? (error as { name?: unknown }).name
+          : undefined;
       if (name !== 'DOC_NOT_FOUND' || Date.now() + wait >= end) {
         throw error;
       }

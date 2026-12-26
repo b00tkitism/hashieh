@@ -1107,7 +1107,8 @@ test('a closed panel gives the keys back to the canvas that was in use', async t
   assert.deepEqual(active(), [true, false]);
   // The user went on in a field, which keeps the keys.
   const panel = open();
-  const field = document.body.appendChild(document.createElement('input'));
+  const field = document.createElement('input');
+  document.body.append(field);
   field.focus();
   panel.close();
   assert.equal(document.activeElement, field);

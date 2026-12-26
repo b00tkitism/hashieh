@@ -59,6 +59,8 @@ const chromiumOnly = [
 ];
 const withSdk = ['mounts', 'updates-browser', 'workers-browser'];
 const withSdkInChromium = ['developer-mode-browser'];
+/** Tests that intentionally burn CPU run alone so they do not starve others. */
+const exclusive = new Set(['recovery-browser']);
 /** The tests in one file that takes long, by editor-page.mjs, in this many. */
 const splits = { 'editor-input': 3 };
 /** About how many seconds the longer tests take, all parts together. */
@@ -272,13 +274,18 @@ function run(test) {
 }
 
 const failed = [];
+const alone = queue.filter(test => exclusive.has(test.name));
+const shared = queue.filter(test => !exclusive.has(test.name));
 await Promise.all(
   Array.from({ length: jobs }, async () => {
-    while (queue.length) {
-      await run(queue.shift());
+    while (shared.length) {
+      await run(shared.shift());
     }
   })
 );
+for (const test of alone) {
+  await run(test);
+}
 console.log(`${total - failed.length} of ${total} passed`);
 if (failed.length) {
   console.log('Failed:', failed.join(', '));

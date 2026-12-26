@@ -4,6 +4,8 @@
 // BA_PART=2/3 runs every third check, from the second one on. browsers.mjs
 // compares what the parts print at the end.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -18,6 +20,8 @@ const { outputFiles } = await build({
   format: 'esm',
   // Browsers do not have the accessor keyword of BlockSuite's decorators.
   target: 'es2022',
+  minifyWhitespace: true,
+  minifySyntax: true,
   write: false,
   logLevel: 'error',
   define: { 'process.env.NODE_ENV': '"production"', BUILD_CONFIG: '{}' },
@@ -34,6 +38,21 @@ const { outputFiles } = await build({
     },
   ],
 });
+const bundle = Buffer.from(outputFiles[0].contents);
+const html =
+  '<!doctype html><meta charset="utf-8"><body><script type="module" src="/app.js"></script>';
+const server = createServer((request, response) => {
+  const { pathname } = new URL(request.url ?? '/', 'http://127.0.0.1');
+  const js = pathname.endsWith('.js');
+  response.writeHead(200, {
+    'content-type': js ? 'text/javascript' : 'text/html; charset=utf-8',
+  });
+  response.end(js ? bundle : html);
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+server.unref();
+export const origin = `http://127.0.0.1:${server.address().port}/`;
 const browser = await (isWebKit ? webkit : chromium).launch();
 const only = process.env.BA_ONLY ?? '';
 const { BA_PART: part = '1/1' } = process.env;
@@ -85,16 +104,7 @@ export async function check(name, run, { platform } = {}) {
     }, platform);
   }
   try {
-    await page.route(/^https?:/, route => {
-      const js = route.request().url().endsWith('.js');
-      return route.fulfill({
-        contentType: js ? 'text/javascript' : 'text/html; charset=utf-8',
-        body: js
-          ? outputFiles[0].text
-          : '<!doctype html><meta charset="utf-8"><body><script type="module" src="/app.js"></script>',
-      });
-    });
-    await page.goto('http://localhost/');
+    await page.goto(origin, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.ready);
     await run(page);
     assert.deepEqual(errors, []);
@@ -168,7 +178,12 @@ export const pressRaw = (page, init) =>
   );
 
 export async function finish() {
-  await browser.close();
+  try {
+    await browser.close();
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
   if (parts > 1) {
     console.log(`Part ${part}: ${ran} of ${count} checks`);
   }

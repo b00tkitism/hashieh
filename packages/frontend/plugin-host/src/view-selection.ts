@@ -165,13 +165,26 @@ const textEvents = [
 // bring a selection back. So check again before the editor sees any input.
 const inputEvents = ['focusin', 'keydown', ...textEvents, ...clipboardEvents];
 
-function nativeSelection() {
+const elementAt = (node: Node) =>
+  node instanceof Element ? node : node.parentElement;
+
+function nativeSelection(viewTag: string) {
   const selection = document.getSelection();
   if (!selection?.rangeCount) {
     return null;
   }
-  const node = selection.getRangeAt(0).commonAncestorContainer;
-  return node instanceof Element ? node : node.parentElement;
+  const range = selection.getRangeAt(0);
+  const common = elementAt(range.commonAncestorContainer);
+  if (
+    viewAround(common, viewTag) &&
+    !viewAround(elementAt(range.startContainer), viewTag) &&
+    !viewAround(elementAt(range.endContainer), viewTag)
+  ) {
+    // A range across two slots of one view has its common ancestor in the
+    // view's frame, not in a slot.
+    return elementAt(range.startContainer);
+  }
+  return common;
 }
 
 function focusedElement() {
@@ -188,7 +201,7 @@ function viewInUse(viewTag: string) {
     viewAround(document.activeElement, viewTag) ??
     (document.getSelection()?.isCollapsed
       ? undefined
-      : viewAround(nativeSelection(), viewTag))
+      : viewAround(nativeSelection(viewTag), viewTag))
   );
 }
 
@@ -259,7 +272,7 @@ export function watchEditor(viewElement: HTMLElement) {
     if (inView(document.activeElement) && focused && !isButton(focused)) {
       focused.blur();
     }
-    if (inView(nativeSelection())) {
+    if (inView(nativeSelection(viewTag))) {
       document.getSelection()?.removeAllRanges();
     }
   });
@@ -290,9 +303,6 @@ function selectAllIn(view: HTMLElement, target: EventTarget | undefined) {
     document.getSelection()?.selectAllChildren(field);
   }
 }
-
-const elementAt = (node: Node) =>
-  node instanceof Element ? node : node.parentElement;
 
 function fieldAt(node: Node, viewTag: string) {
   const element = elementAt(node);
@@ -499,7 +509,7 @@ export function separateInput(view: HTMLElement) {
       drop(host, selection => selection.setGroup('note', []));
       // The browser moves its own selection to a field, but not to a canvas or
       // a link. Left in the note, it would still take the clipboard events there.
-      if (!isField(target) && !view.contains(nativeSelection())) {
+      if (!isField(target) && !view.contains(nativeSelection(view.localName))) {
         document.getSelection()?.removeAllRanges();
       }
     }
@@ -574,7 +584,7 @@ export function separateSelection(viewTag: string) {
     if (!pressed) {
       keepSelectionApart(viewTag);
     }
-    const element = nativeSelection();
+    const element = nativeSelection(viewTag);
     if (document.getSelection()?.isCollapsed && element?.closest(buttons)) {
       return;
     }
@@ -647,7 +657,7 @@ export function separateSelection(viewTag: string) {
       return;
     }
     release();
-    const selected = nativeSelection();
+    const selected = nativeSelection(viewTag);
     // An arrow key can move the caret out of the view, into the text of a note
     // that is not open.
     if (inNote(selected) && !inView(selected)) {
