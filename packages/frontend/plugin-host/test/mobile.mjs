@@ -655,9 +655,9 @@ try {
   const rtlBox = await box(rtlNote);
   const rtlTapX = Math.max(
     rtlBox.x + 24,
-    Math.min(rtlBox.x + rtlBox.width - 40, viewWidth - 40)
+    Math.min(rtlBox.right - 40, viewWidth - 40)
   );
-  const rtlTapY = rtlBox.y + rtlBox.height / 2;
+  const rtlTapY = (rtlBox.y + rtlBox.bottom) / 2;
   await page.touchscreen.tap(rtlTapX, rtlTapY);
   await page.touchscreen.tap(rtlTapX, rtlTapY);
   await page.waitForFunction(id => {
