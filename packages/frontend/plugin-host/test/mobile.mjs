@@ -636,7 +636,7 @@ try {
     ),
     true
   );
-  const [rtlId, rtlTapX, rtlTapY] = await page.evaluate(() => {
+  const [rtlId, viewWidth] = await page.evaluate(() => {
     const { gfx, store } = document.querySelector('affine-edgeless-root');
     const { viewport } = gfx;
     viewport.setViewport(1, [9000, 9000]);
@@ -646,15 +646,27 @@ try {
     const xywh = `[${viewport.toModelCoord(left, y)},${width},92]`;
     const id = store.addBlock('affine:note', { xywh }, store.root.id);
     store.addBlock('affine:paragraph', {}, id);
-    return [id, viewport.width - 80, y + 46];
+    return [id, viewport.width];
   });
   const rtlNote = page.locator(`[data-block-id="${rtlId}"]`);
   await rtlNote.waitFor();
   await rtlNote.evaluate(el => el.setAttribute('dir', 'rtl'));
   await page.waitForTimeout(300);
+  const rtlBox = await box(rtlNote);
+  const rtlTapX = Math.max(
+    rtlBox.x + 24,
+    Math.min(rtlBox.x + rtlBox.width - 40, viewWidth - 40)
+  );
+  const rtlTapY = rtlBox.y + rtlBox.height / 2;
   await page.touchscreen.tap(rtlTapX, rtlTapY);
   await page.touchscreen.tap(rtlTapX, rtlTapY);
-  await page.waitForFunction(() => document.activeElement?.isContentEditable);
+  await page.waitForFunction(id => {
+    const note = document.querySelector(`[data-block-id="${id}"]`);
+    return Boolean(
+      document.activeElement?.isContentEditable &&
+      note?.contains(document.activeElement)
+    );
+  }, rtlId);
   await page.waitForTimeout(700);
   const rtlHeader = await box(
     page.getByTestId('mobile-page-header').filter({ visible: true }).first()

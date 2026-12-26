@@ -84,7 +84,7 @@ export function useChatPreviewOpen(
     // Notes side by side have a chat each.
     const subscription = AIAppEvents.previewPanelOpenChange.subscribe(
       changed => {
-        if (changed === chatContent) update();
+        if ((changed as unknown) === chatContent) update();
       }
     );
     return () => subscription.unsubscribe();

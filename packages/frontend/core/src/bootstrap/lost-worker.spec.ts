@@ -10,12 +10,12 @@ import {
 import { reloadWithoutWorker } from './lost-worker';
 
 describe('reloadWithoutWorker & app-leave', () => {
-  let reloadSpy: ReturnType<typeof vi.fn>;
+  let reloadSpy: ReturnType<typeof vi.fn<() => void>>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     sessionStorage.clear();
-    reloadSpy = vi.fn();
+    reloadSpy = vi.fn<() => void>();
     vi.spyOn(location, 'reload').mockImplementation(reloadSpy);
     vi.stubGlobal(
       'fetch',
