@@ -307,6 +307,103 @@ describe('CopilotClient action streams', () => {
     await client.stopAnswer('session-1', 'answer-1');
     failWith(502);
     await expect(client.stopAnswer('session-1', 'answer-1')).rejects.toThrow();
+
+    // Without a fetch transport, markStopped returns false cleanly.
+    const noFetch = new CopilotClient(vi.fn(), vi.fn());
+    await expect(noFetch.stopAnswer('session-1', 'answer-1')).resolves.toBe(
+      undefined
+    );
+  });
+
+  describe('a question that was stopped before its chat had it', () => {
+    const message = { sessionId: 'session-1', messageId: 'message-1' };
+    const chat = '/api/copilot/chat/session-1';
+    const failure = (status: number, causeStatus?: number) => {
+      const error = new UserFriendlyError({
+        status,
+        code: 'any',
+        type: 'INTERNAL_SERVER_ERROR',
+        name: 'INTERNAL_SERVER_ERROR',
+        message: 'any',
+      });
+      if (causeStatus !== undefined) error.cause = { status: causeStatus };
+      return error;
+    };
+    const keep = (reply: object | Response | Error) => {
+      const fetch = vi.fn(
+        async (_url: string, _init?: RequestInit & { timeout?: number }) => {
+          if (reply instanceof Error) throw reply;
+          if (reply instanceof Response) return reply;
+          return Response.json(reply);
+        }
+      );
+      const client = new CopilotClient(vi.fn(), vi.fn(), undefined, fetch);
+      return {
+        kept: client.keepMessage(message),
+        fetch,
+        urls: () => fetch.mock.calls.map(([url]) => url),
+      };
+    };
+
+    test('calls the dedicated keep endpoint and never stream-object', async () => {
+      const { kept, fetch, urls } = keep({ status: 'kept' });
+      await expect(kept).resolves.toBe('kept');
+      expect(urls()).toEqual([`${chat}/keep?messageId=message-1`]);
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(
+        `${chat}/keep?messageId=message-1`,
+        expect.objectContaining({
+          method: 'POST',
+          timeout: 20_000,
+          signal: expect.any(AbortSignal),
+        })
+      );
+    });
+
+    test('reports missing and gone statuses from the server', async () => {
+      await expect(keep({ status: 'missing' }).kept).resolves.toBe('missing');
+      await expect(keep({ status: 'gone' }).kept).resolves.toBe('gone');
+      for (const status of [400, 402, 403, 413, 422]) {
+        await expect(keep(failure(status)).kept).resolves.toBe('gone');
+      }
+    });
+
+    test('treats HTTP 404 as unsupported for older servers without /keep', async () => {
+      const direct = keep(failure(404));
+      await expect(direct.kept).resolves.toBe('unsupported');
+      expect(direct.urls()).toEqual([`${chat}/keep?messageId=message-1`]);
+
+      // FetchService wraps plain-text or NestJS 404s with cause.status = 404.
+      const proxied = keep(failure(500, 404));
+      await expect(proxied.kept).resolves.toBe('unsupported');
+
+      const noFetch = new CopilotClient(vi.fn(), vi.fn());
+      await expect(noFetch.keepMessage(message)).resolves.toBe('unsupported');
+    });
+
+    test('getAnswer treats FetchService-wrapped 404s as undefined', async () => {
+      const fetch = vi.fn().mockRejectedValueOnce(failure(500, 404));
+      const client = new CopilotClient(vi.fn(), vi.fn(), undefined, fetch);
+      await expect(client.getAnswer('session-1', 'message-1')).resolves.toBe(
+        undefined
+      );
+    });
+
+    test('rejects on transient failures and lost connections so callers retry', async () => {
+      await expect(keep(failure(502)).kept).rejects.toThrow();
+      await expect(keep(failure(429)).kept).rejects.toThrow();
+      await expect(
+        keep(
+          new UserFriendlyError({
+            status: 504,
+            code: 'NETWORK_ERROR',
+            type: 'NETWORK_ERROR',
+            name: 'NETWORK_ERROR',
+            message: 'offline',
+          })
+        ).kept
+      ).rejects.toMatchObject({ disconnected: true });
+      await expect(keep({}).kept).rejects.toThrow();
+    });
   });
 
   test('loads embedding status through realtime request', async () => {

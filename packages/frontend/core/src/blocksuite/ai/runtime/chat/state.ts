@@ -194,6 +194,15 @@ export type AIChatSnapshot = {
    * The next question must not get it, unless this answer fails.
    */
   sentItems?: readonly AIChatScopeSelector[];
+  /**
+   * Text of a stopped question that could not be kept in chat (older server or
+   * expired/refused submission) and must be restored back into the composer.
+   */
+  restoredInput?: {
+    readonly id: string;
+    readonly text: string;
+    readonly docId?: string;
+  };
   uiPolicy: {
     showDraftTab: boolean;
     canCreateNewSession: boolean;

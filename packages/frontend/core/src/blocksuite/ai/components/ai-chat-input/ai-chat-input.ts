@@ -473,6 +473,7 @@ export class AIChatInput extends SignalWatcher(
   private connectionVersion = 0;
   private boundDraft: AIDraft | undefined;
   private draftRestored: Promise<void> = Promise.resolve();
+  private pendingRestoredInputId?: string;
   private readonly pendingRequests = new PendingRequestsController(this, () =>
     this.getPendingBinding()
   );
@@ -892,6 +893,13 @@ export class AIChatInput extends SignalWatcher(
     if (changedProperties.has('workspaceId')) {
       this.aiModelService.setScope(this.workspaceId, 'Chat With AFFiNE AI');
     }
+    if (
+      changedProperties.has('runtimeSnapshot') ||
+      changedProperties.has('runtime') ||
+      changedProperties.has('aiDraftService')
+    ) {
+      this.applyRestoredInput();
+    }
   }
 
   protected override willUpdate(changedProperties: PropertyValues<this>) {
@@ -908,6 +916,56 @@ export class AIChatInput extends SignalWatcher(
 
   protected override firstUpdated() {
     this.restoreDraftOwnership();
+    this.applyRestoredInput();
+  }
+
+  private applyRestoredInput() {
+    const restored = this.runtimeSnapshot?.restoredInput;
+    const runtime = this.runtime;
+    if (!restored || !runtime || !this.isConnected) return;
+    if (restored.docId && this.docId && restored.docId !== this.docId) return;
+    if (this.pendingRestoredInputId === restored.id) return;
+    this.pendingRestoredInputId = restored.id;
+    const {
+      connectionVersion,
+      workspaceId,
+      docId,
+      aiDraftService: draft,
+    } = this;
+    this.draftRestored
+      .then(async () => {
+        if (
+          !this.isConnected ||
+          this.connectionVersion !== connectionVersion ||
+          this.runtime !== runtime ||
+          this.workspaceId !== workspaceId ||
+          this.docId !== docId ||
+          this.aiDraftService !== draft ||
+          (draft && !draft.isCurrent())
+        ) {
+          if (this.pendingRestoredInputId === restored.id) {
+            this.pendingRestoredInputId = undefined;
+          }
+          return;
+        }
+        if (!runtime.consumeRestoredInput(restored.id)) return;
+        const typed = this.exportInput;
+        const next =
+          typed.trim() && typed.trim() !== restored.text.trim()
+            ? `${typed}\n\n${restored.text}`
+            : restored.text;
+        this._inputVersion++;
+        this.cancelDraftAction();
+        this.restoreInput(next);
+        await draft?.setDraft({ input: next }).catch(() => {
+          console.warn('AI draft could not be saved.');
+        });
+      })
+      .catch(() => {
+        if (this.pendingRestoredInputId === restored.id) {
+          this.pendingRestoredInputId = undefined;
+        }
+      });
   }
 
   private restoreDraftOwnership() {
@@ -955,6 +1013,7 @@ export class AIChatInput extends SignalWatcher(
     for (const controller of this.deferredChatRequests.keys())
       controller.abort();
     this.boundDraft = undefined;
+    this.pendingRestoredInputId = undefined;
     if (this.textarea) this.textarea.value = '';
     this.restoredInput = undefined;
     this.cancelPreparation();

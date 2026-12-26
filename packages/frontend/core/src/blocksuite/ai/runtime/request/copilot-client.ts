@@ -74,6 +74,13 @@ const PROVIDER_FAILURES: AIProviderFailure[] = [
 
 /** A Stop is asked again soon, instead of waiting as long as other requests. */
 const STOP_TIMEOUT = 5_000;
+/** For a question that is only added to its chat. */
+const KEEP_TIMEOUT = 20_000;
+
+function responseStatus(error: UserFriendlyError) {
+  const cause = error.cause as { status?: unknown } | undefined;
+  return typeof cause?.status === 'number' ? cause.status : error.status;
+}
 
 function codeToError(error: UserFriendlyError) {
   if (error.name === 'COPILOT_SELECTED_SOURCES_PROCESSING') {
@@ -139,6 +146,16 @@ export type AIWithdrawOutcome =
   | 'unsupported'
   /** The chat does not exist any more. */
   | 'missing';
+
+/** What became of a question that was stopped before its chat had it. */
+export type AIKeepOutcome =
+  | 'kept'
+  /** It was withdrawn or is too old, or the server refuses it for good. */
+  | 'gone'
+  /** The chat does not exist, or belongs to somebody else. */
+  | 'missing'
+  /** The server is too old: it would answer the question. */
+  | 'unsupported';
 
 /** What the server knows about the last answer of a chat. */
 export type AIAnswerState = {
@@ -321,15 +338,74 @@ export class CopilotClient {
    * is too old to know of it is left alone.
    */
   async stopAnswer(sessionId: string, answerId: string) {
+    await this.markStopped(sessionId, answerId);
+  }
+
+  /** False if the server does not know of Stop. */
+  private async markStopped(sessionId: string, answerId: string) {
+    if (!this.fetch) return false;
     const query = this.paramsToQueryString({ answerId });
     try {
-      await this.fetch?.(`/api/copilot/chat/${sessionId}/stop?${query}`, {
+      await this.fetch(`/api/copilot/chat/${sessionId}/stop?${query}`, {
         method: 'POST',
         timeout: STOP_TIMEOUT,
       });
+      return true;
     } catch (err) {
       const error = toUserFriendlyError(err);
-      if (error.status !== 404) throw resolveError(error);
+      if (responseStatus(error) !== 404) throw resolveError(error);
+      return false;
+    }
+  }
+
+  /**
+   * Adds a question to its chat without starting an answer. Older servers
+   * without `/keep` return HTTP 404 and are reported as `unsupported`.
+   */
+  async keepMessage({
+    sessionId,
+    messageId,
+  }: AICreatedMessage): Promise<AIKeepOutcome> {
+    if (!this.fetch) return 'unsupported';
+    const query = this.paramsToQueryString({ messageId });
+    try {
+      const response = await this.fetch(
+        `/api/copilot/chat/${sessionId}/keep?${query}`,
+        {
+          method: 'POST',
+          timeout: KEEP_TIMEOUT,
+          signal: AbortSignal.timeout(KEEP_TIMEOUT),
+        }
+      );
+      if (!response.ok) {
+        if (response.status === 404) return 'unsupported';
+        if ([400, 402, 403, 413, 422].includes(response.status)) return 'gone';
+        throw resolveError({
+          status: response.status,
+          code: 'INTERNAL_SERVER_ERROR',
+          type: 'INTERNAL_SERVER_ERROR',
+          name: 'INTERNAL_SERVER_ERROR',
+          message: 'AI message could not be saved.',
+        });
+      }
+      const body = (await response.json().catch(() => null)) as {
+        status?: unknown;
+      } | null;
+      if (
+        body?.status === 'kept' ||
+        body?.status === 'missing' ||
+        body?.status === 'gone'
+      ) {
+        return body.status;
+      }
+      throw new GeneralNetworkError('AI message could not be saved.');
+    } catch (err) {
+      if (err instanceof GeneralNetworkError) throw err;
+      const error = toUserFriendlyError(err);
+      const status = responseStatus(error);
+      if (status === 404) return 'unsupported';
+      if ([400, 402, 403, 413, 422].includes(status)) return 'gone';
+      throw resolveError(error);
     }
   }
 
@@ -350,7 +426,7 @@ export class CopilotClient {
       return error ? { ...answer, error: resolveError(error) } : answer;
     } catch (err) {
       const error = toUserFriendlyError(err);
-      if (error.status === 404) return;
+      if (responseStatus(error) === 404) return;
       throw resolveError(error);
     }
   }

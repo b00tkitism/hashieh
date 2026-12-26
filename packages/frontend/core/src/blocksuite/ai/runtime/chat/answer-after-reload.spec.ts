@@ -38,6 +38,7 @@ function open(...states: (AIAnswerState | undefined | Error)[]) {
       return state;
     }),
     stopAnswer: vi.fn().mockResolvedValue(undefined),
+    keepMessage: vi.fn().mockResolvedValue('kept'),
     executeAction:
       vi.fn<
         (
@@ -61,8 +62,14 @@ function open(...states: (AIAnswerState | undefined | Error)[]) {
   return { runtime, request, messages, load };
 }
 
-beforeEach(() => void vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  localStorage.clear();
+});
 
 test('the chat shows that the server still answers, and then the answer', async () => {
   const { runtime, request, messages, load } = open(

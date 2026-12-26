@@ -507,6 +507,10 @@ export class AIRequestService {
     return this.client.stopAnswer(sessionId, answerId);
   }
 
+  keepMessage(message: AICreatedMessage) {
+    return this.client.keepMessage(message);
+  }
+
   reportLastAction(event: ActionEventType, host?: unknown) {
     const lastAction = host
       ? this.actionHistory.findLast(item => item.options.host === host)

@@ -105,6 +105,8 @@ async function setup() {
     }),
     histories: { ids: vi.fn().mockResolvedValue([]) },
     getAnswer: vi.fn().mockResolvedValue(undefined),
+    stopAnswer: vi.fn().mockResolvedValue(undefined),
+    keepMessage: vi.fn().mockResolvedValue('kept'),
   } as unknown as AIRequestService;
   setAIRequestService(request, 'workspace-a');
   AIAppEvents.userInfo.next({
@@ -288,6 +290,7 @@ const unloadIsBlocked = () =>
 
 afterEach(async () => {
   vi.useRealTimers();
+  localStorage.clear();
   document.body.replaceChildren();
   for (const cleanup of cleanups.splice(0)) cleanup();
   AIAppEvents.requestSendWithChat.next(null);

@@ -24,6 +24,7 @@ import {
 import { GlobalStateService } from '../../../../modules/storage/services/global';
 import { AIProviderFailedError } from '../../provider/error';
 import { AIChatRuntime, DocAIChatSessionStrategy } from '../../runtime/chat';
+import { stoppedQuestions } from '../../runtime/chat/stopped-questions';
 import type { AIRequestService } from '../../runtime/request';
 import { AIChatAddContext } from '../ai-chat-add-context/ai-chat-add-context';
 import { ChatPanelChips } from '../ai-chat-chips/chat-panel-chips';
@@ -198,6 +199,8 @@ async function createInput() {
     getActiveEditorContext: vi.fn(),
     waitForSelectedSources: vi.fn().mockResolvedValue(undefined),
     cancelActiveEditorWork: vi.fn(),
+    stopAnswer: vi.fn().mockResolvedValue(undefined),
+    keepMessage: vi.fn().mockResolvedValue('kept'),
     histories: { ids: vi.fn().mockResolvedValue([]) },
   } as unknown as AIRequestService;
   input.runtime = new AIChatRuntime({
@@ -223,6 +226,8 @@ async function createInput() {
 }
 
 afterEach(async () => {
+  stoppedQuestions.clear();
+  localStorage.clear();
   for (const service of services) service.dispose();
   services.clear();
   await Promise.all([...databases].map(name => deleteDB(name)));
@@ -1397,4 +1402,79 @@ test('a document that was sent leaves the saved draft although another one was r
   expect(content.chatContextValue.docs).toEqual([]);
   expect((await input.aiDraftService!.getDraft()).docs ?? []).toEqual([]);
   input.runtime?.dispose();
+});
+
+test('stopped question on older server or gone submission restores back into composer textarea and draft across reload', async () => {
+  const { input, textarea, request, settleDrafts } = await createInput();
+  input.workspaceId = 'workspace-1';
+  input.docId = 'doc-1';
+  input.aiModelService = {
+    setScope: vi.fn(),
+    modelId: signal('test-model'),
+    models: signal([]),
+  } as unknown as AIChatInput['aiModelService'];
+  input.searchMenuConfig = {
+    addContextAvailable: false,
+  } as AIChatInput['searchMenuConfig'];
+  await input.aiDraftService!.setDraft({ input: '' });
+  await settleDrafts();
+
+  // Simulate reload: a stopped question from an earlier page is waiting in stoppedQuestions,
+  // and runtime initializes BEFORE <ai-chat-input> mounts.
+  stoppedQuestions.add({
+    workspaceId: 'workspace-1',
+    docId: 'doc-1',
+    sessionId: 'session-1',
+    messageId: 'm-old-server',
+    answerId: 'a-old-server',
+    input: 'recovered after reload',
+  });
+  Object.assign(request, {
+    getSessions: vi.fn().mockResolvedValue([]),
+    getRecentSessions: vi.fn().mockResolvedValue([]),
+    getSession: vi.fn().mockResolvedValue(null),
+    keepMessage: vi.fn().mockResolvedValue('unsupported'),
+    withdrawMessage: vi.fn().mockResolvedValue('withdrawn'),
+  });
+  const runtime = input.runtime!;
+  await runtime.dispatch({ type: 'initialize' });
+  expect(runtime.getSnapshot().restoredInput?.text).toBe(
+    'recovered after reload'
+  );
+
+  // Mount <ai-chat-input> after initialize() already finished.
+  input.runtimeSnapshot = runtime.getSnapshot();
+  document.body.append(input);
+  await input.updateComplete;
+  await vi.waitFor(() => expect(textarea.value).toBe('recovered after reload'));
+  expect(runtime.getSnapshot().restoredInput).toBeUndefined();
+  expect((await input.aiDraftService!.getDraft()).input).toBe(
+    'recovered after reload'
+  );
+
+  // If the user already typed something new, restoring another gone question appends instead of overwriting.
+  textarea.value = 'new user text';
+  await input['_handleInput']();
+  stoppedQuestions.add({
+    workspaceId: 'workspace-1',
+    docId: 'doc-1',
+    sessionId: 'session-1',
+    messageId: 'm-gone',
+    input: 'recovered gone text',
+  });
+  Object.assign(request, {
+    keepMessage: vi.fn().mockResolvedValue('gone'),
+  });
+  await runtime.dispatch({ type: 'openSession', sessionId: 'session-1' });
+  input.runtimeSnapshot = runtime.getSnapshot();
+  await input.updateComplete;
+  await vi.waitFor(() =>
+    expect(textarea.value).toBe('new user text\n\nrecovered gone text')
+  );
+  expect((await input.aiDraftService!.getDraft()).input).toBe(
+    'new user text\n\nrecovered gone text'
+  );
+
+  input.remove();
+  runtime.dispose();
 });

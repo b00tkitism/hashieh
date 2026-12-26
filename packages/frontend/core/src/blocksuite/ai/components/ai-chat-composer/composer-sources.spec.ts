@@ -162,6 +162,8 @@ function device() {
         cancelActiveEditorWork: vi.fn(),
         histories: { ids: vi.fn().mockResolvedValue([]) },
         executeAction,
+        stopAnswer: vi.fn().mockResolvedValue(undefined),
+        keepMessage: vi.fn().mockResolvedValue('kept'),
         waitForSelectedSources,
       } as unknown as AIRequestService,
     });
@@ -335,6 +337,7 @@ const send = (page: Page) =>
 
 afterEach(async () => {
   document.body.replaceChildren();
+  localStorage.clear();
   for (const cleanup of cleanups) cleanup();
   cleanups.clear();
   SourceInput.complete = false;

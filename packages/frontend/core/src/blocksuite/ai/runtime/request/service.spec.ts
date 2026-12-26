@@ -373,6 +373,16 @@ describe('runtime request transport preparation and cancellation', () => {
     expect(stopAnswer).toHaveBeenCalledExactlyOnceWith('session-1', 'answer-1');
   });
 
+  test('keepMessage delegates to the copilot client', async () => {
+    const client = createClient();
+    const keepMessage = vi.fn().mockResolvedValue('kept');
+    Object.assign(client, { keepMessage });
+    const service = new AIRequestService(client);
+    const message = { sessionId: 'session-1', messageId: 'message-1' };
+    await expect(service.keepMessage(message)).resolves.toBe('kept');
+    expect(keepMessage).toHaveBeenCalledExactlyOnceWith(message);
+  });
+
   test('message creation is acknowledged before generation and never on failed persistence', async () => {
     const client = createClient();
     const service = new AIRequestService(client);

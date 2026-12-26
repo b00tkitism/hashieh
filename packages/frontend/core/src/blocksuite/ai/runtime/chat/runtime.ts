@@ -28,12 +28,15 @@ import {
   createInitialComposerState,
   sessionToTab,
 } from './state';
+import { stoppedQuestions } from './stopped-questions';
 
 const ANSWER_POLL = 2_000;
 /** For half an hour, which is how long the server can take for an answer. */
 const STOP_ATTEMPTS = 900;
 /** Before a Stop that the server or a proxy did not take is sent again. */
 const STOP_PAUSES = [1_000, 2_000, 4_000, 8_000, 16_000];
+/** A chat is not shown later than this for a question that it does not have. */
+const KEEP_WAIT = 10_000;
 
 type RuntimeOptions = {
   request: AIRequestService;
@@ -76,6 +79,7 @@ export class AIChatRuntime {
   /** The answer that this chat waits for, which Stop also ends at the server. */
   private answer?: { sessionId: string; answerId: string };
   private scopeRevision = 0;
+  private disposeAbortController = new AbortController();
   private scopeAbortController = new AbortController();
   private historyRequestSeq = 0;
   private initialSessionController: AbortController | null = null;
@@ -112,6 +116,7 @@ export class AIChatRuntime {
   attach() {
     if (!this.disposed) return;
     this.disposed = false;
+    this.disposeAbortController = new AbortController();
     this.scopeAbortController = new AbortController();
   }
 
@@ -223,6 +228,9 @@ export class AIChatRuntime {
     const promise = (async () => {
       try {
         controller.signal.throwIfAborted();
+        const earlier = this.keepEarlier(scope.workspaceId, controller.signal);
+        if (earlier) await earlier;
+        controller.signal.throwIfAborted();
         const session = await this.options.strategy.loadInitialSession(
           scope,
           this.options.request,
@@ -241,11 +249,26 @@ export class AIChatRuntime {
     return { promise, signal: controller.signal };
   }
 
+  private preserveUnconsumedRestoredInput() {
+    const restored = this.snapshot.restoredInput;
+    if (!restored) return;
+    stoppedQuestions.markPendingRestore({
+      workspaceId: this.snapshot.scope.workspaceId,
+      docId: restored.docId ?? this.currentDocId(),
+      sessionId: '',
+      messageId: restored.id,
+      input: restored.text,
+      stoppedAt: Date.now(),
+    });
+  }
+
   dispose() {
     if (this.disposed) return;
+    this.preserveUnconsumedRestoredInput();
     this.disposed = true;
     this.retrySend = undefined;
     this.scopeRevision++;
+    this.disposeAbortController.abort();
     this.scopeAbortController.abort();
     this.cancelRequest();
     this.historyRequestSeq++;
@@ -458,6 +481,7 @@ export class AIChatRuntime {
   }
 
   private async initialize(scope: AIChatScope) {
+    this.preserveUnconsumedRestoredInput();
     this.retrySend = undefined;
     const revision = ++this.scopeRevision;
     const previousScope = this.scopeAbortController;
@@ -987,6 +1011,23 @@ export class AIChatRuntime {
         await resolveSources();
       }
       sourceCheck?.assertPresent();
+      // The order of a chat is the one in which the server adds the questions.
+      for (const stopped of stoppedQuestions.list({
+        sessionId: session.sessionId,
+      })) {
+        const outcome = await stoppedQuestions.keep(
+          this.options.request,
+          stopped
+        );
+        if (outcome === 'gone' || outcome === 'unsupported') {
+          this.restoreUnsentQuestion({
+            input: stopped.input,
+            docId: stopped.docId,
+            messageId: stopped.messageId,
+          });
+        }
+      }
+      signal.throwIfAborted();
       isRequested = true;
       // The same message is answered, so nothing reports that it was created.
       if (message) this.markQuestionSaved(seq);
@@ -1008,7 +1049,8 @@ export class AIChatRuntime {
         messageId: message?.messageId,
         onBeforeStream: prepared.onBeforeStream,
         onMessageCreated: (messageId: string) => {
-          if (this.getRetrySend() !== retryState) return;
+          // Stopped while the server replied: the input still has the question.
+          if (signal.aborted || this.getRetrySend() !== retryState) return;
           retryState.message = {
             sessionId: session.sessionId,
             messageId,
@@ -1107,10 +1149,9 @@ export class AIChatRuntime {
     try {
       signal.throwIfAborted();
       const { sessionId, messageId } = message;
-      const outcome = await this.withdrawMessage(
-        { sessionId, messageId },
-        signal
-      );
+      const outcome =
+        (await this.keepStopped(messageId)) ??
+        (await this.withdrawMessage({ sessionId, messageId }, signal));
       if (seq !== this.requestSeq || this.getRetrySend() !== retained) return;
       if (outcome === 'missing')
         throw new GeneralNetworkError('This chat no longer exists.');
@@ -1263,17 +1304,17 @@ export class AIChatRuntime {
     }
   }
 
-  /** Tells the server once the connection is back, if it is broken now. */
-  private async stopAtServer({
-    sessionId,
-    answerId,
-  }: NonNullable<typeof this.answer>) {
+  /** Asks the server again once the connection is back, if it is broken now. */
+  private async repeatAtServer<Result>(ask: () => Promise<Result>) {
+    const { signal } = this.disposeAbortController;
     let failures = 0;
     for (let asked = 1; ; asked++) {
+      signal.throwIfAborted();
       let pause = ANSWER_POLL;
       try {
-        return await this.options.request.stopAnswer(sessionId, answerId);
+        return await ask();
       } catch (error) {
+        if (signal.aborted) throw signal.reason;
         const isOffline =
           error instanceof GeneralNetworkError && error.disconnected;
         if (!isOffline) pause = STOP_PAUSES[failures++];
@@ -1284,8 +1325,254 @@ export class AIChatRuntime {
         )
           throw error;
       }
-      await new Promise(resolve => setTimeout(resolve, pause));
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        };
+        const timer = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, pause);
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
     }
+  }
+
+  private currentDocId() {
+    return 'docId' in this.snapshot.scope
+      ? this.snapshot.scope.docId
+      : undefined;
+  }
+
+  private mergeRestoredText(existing: string, text: string) {
+    const trimmed = text.trim();
+    if (!trimmed) return existing;
+    if (!existing.trim()) return text;
+    if (existing.trim() === trimmed) return existing;
+    return `${existing}\n\n${text}`;
+  }
+
+  consumeRestoredInput(id: string) {
+    if (this.snapshot.restoredInput?.id !== id) return false;
+    this.commit({ restoredInput: undefined });
+    return true;
+  }
+
+  /**
+   * Restores a stopped question that could not be persisted in chat (older
+   * server without `/keep`, or expired/withdrawn/invalid submission) back into
+   * the composer and removes its dead unsent bubble from the chat list.
+   */
+  private restoreUnsentQuestion(question: {
+    input?: string;
+    docId?: string;
+    userMessage?: AIChatMessage;
+    messageId?: string;
+    sessionId?: string;
+  }) {
+    if (this.disposed) return;
+    let messages = this.snapshot.messages;
+    const targetUser =
+      question.userMessage ??
+      (question.messageId &&
+      this.retrySend?.message?.messageId === question.messageId
+        ? this.retrySend.userMessage
+        : undefined);
+    let removedBubble = false;
+    if (targetUser) {
+      const index = messages.lastIndexOf(targetUser);
+      if (index !== -1) {
+        const next = messages[index + 1];
+        const removeCount =
+          next?.role === 'assistant' &&
+          !next.content &&
+          !next.streamObjects?.length
+            ? 2
+            : 1;
+        messages = [
+          ...messages.slice(0, index),
+          ...messages.slice(index + removeCount),
+        ];
+        removedBubble = true;
+      }
+      if (this.retrySend?.userMessage === targetUser) {
+        this.retrySend = undefined;
+      }
+    } else if (
+      question.input?.trim() &&
+      (!question.sessionId ||
+        question.sessionId === this.snapshot.activeSessionId)
+    ) {
+      // Find an unsent placeholder pair matching this stopped question's text.
+      const index = messages.findLastIndex(
+        (msg, idx) =>
+          msg.role === 'user' &&
+          !msg.id &&
+          msg.content === question.input &&
+          messages[idx + 1]?.role === 'assistant' &&
+          !messages[idx + 1].content &&
+          !messages[idx + 1].streamObjects?.length
+      );
+      if (index !== -1) {
+        messages = [...messages.slice(0, index), ...messages.slice(index + 2)];
+        removedBubble = true;
+      }
+    }
+
+    const patch: Partial<AIChatSnapshot> = {};
+    if (removedBubble) {
+      patch.messages = messages;
+      if (this.snapshot.status === 'success') patch.status = 'idle';
+    }
+
+    const text = question.input;
+    if (text?.trim()) {
+      const currentDoc = this.currentDocId();
+      if (question.docId && currentDoc && question.docId !== currentDoc) {
+        stoppedQuestions.markPendingRestore({
+          workspaceId: this.snapshot.scope.workspaceId,
+          docId: question.docId,
+          sessionId: question.sessionId ?? '',
+          messageId: question.messageId ?? crypto.randomUUID(),
+          input: text,
+          stoppedAt: Date.now(),
+        });
+      } else {
+        const mergedPending = this.mergeRestoredText(
+          this.snapshot.restoredInput?.text ?? '',
+          text
+        );
+        const mergedComposer = this.mergeRestoredText(
+          this.snapshot.composer.text,
+          text
+        );
+        if (mergedComposer !== this.snapshot.composer.text) {
+          this.composerTextRevision++;
+          patch.composer = {
+            ...this.snapshot.composer,
+            text: mergedComposer,
+          };
+        }
+        patch.restoredInput = {
+          id: crypto.randomUUID(),
+          text: mergedPending,
+          docId: question.docId ?? currentDoc,
+        };
+      }
+    }
+
+    if (Object.keys(patch).length) this.commit(patch);
+  }
+
+  /** One attempt for a question that Stop has not added to its chat yet. */
+  private async keepStopped(messageId: string) {
+    const stopped = stoppedQuestions.find(messageId);
+    if (!stopped) return;
+    const outcome = await stoppedQuestions.keep(this.options.request, stopped);
+    if (outcome === 'kept') return 'accepted';
+    if (outcome === 'gone') return 'withdrawn';
+    return outcome === 'missing' ? outcome : undefined;
+  }
+
+  /** What an earlier page could not finish after Stop, before a chat is read. */
+  private keepEarlier(workspaceId: string, signal?: AbortSignal) {
+    for (const text of stoppedQuestions.consumePendingRestores(
+      workspaceId,
+      this.currentDocId()
+    )) {
+      this.restoreUnsentQuestion({ input: text, docId: this.currentDocId() });
+    }
+    const stopped = stoppedQuestions.list({ workspaceId });
+    if (!stopped.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    return Promise.race([
+      Promise.allSettled(
+        stopped.map(question =>
+          stoppedQuestions
+            .keep(this.options.request, question, { stopFirst: true })
+            .then(outcome => {
+              if (outcome === 'gone' || outcome === 'unsupported') {
+                if (this.disposed) {
+                  stoppedQuestions.markPendingRestore(question);
+                } else {
+                  this.restoreUnsentQuestion({
+                    input: question.input,
+                    docId: question.docId,
+                    messageId: question.messageId,
+                    sessionId: question.sessionId,
+                  });
+                }
+              }
+            })
+        )
+      ),
+      new Promise<void>(resolve => {
+        if (signal?.aborted) {
+          resolve();
+          return;
+        }
+        timer = setTimeout(resolve, KEEP_WAIT);
+        onAbort = () => resolve();
+        signal?.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+    });
+  }
+
+  /**
+   * The input gave the question away when the server got it, but its chat only
+   * has it once an answer was asked for. Stop can come between the two, so the
+   * question is added to the chat then, without an answer.
+   */
+  private async keepQuestion(
+    question: NonNullable<typeof this.retrySend>,
+    { sessionId, messageId }: AICreatedMessage,
+    answerId: string | undefined,
+    heard: Promise<void>
+  ) {
+    const docId = this.currentDocId();
+    stoppedQuestions.add({
+      workspaceId: this.snapshot.scope.workspaceId,
+      docId,
+      sessionId,
+      messageId,
+      answerId,
+      input: question.prepared.content,
+    });
+    await heard;
+    await this.repeatAtServer(async () => {
+      const stopped = stoppedQuestions.find(messageId);
+      if (!stopped) return;
+      const outcome = await stoppedQuestions.keep(
+        this.options.request,
+        stopped
+      );
+      // Retry decided it meanwhile, if it is another message.
+      const { message } = question;
+      if (message?.messageId !== messageId || message.isAccepted) return;
+      if (outcome === 'gone' || outcome === 'unsupported') {
+        question.message = undefined;
+        this.restoreUnsentQuestion({
+          input: question.prepared.content,
+          docId,
+          userMessage: question.userMessage,
+          messageId,
+          sessionId,
+        });
+      }
+      if (outcome === 'kept') {
+        question.message = { ...message, isAccepted: true };
+        this.reportDelivered(question.prepared);
+      }
+    });
   }
 
   /** The answer goes on although the page shows that it was stopped. */
@@ -1325,10 +1612,35 @@ export class AIChatRuntime {
     const question = this.getRetrySend();
     if (question && isAnswering) question.isStopped = true;
     const seq = this.cancelRequest();
-    if (answer && isAnswering)
-      this.stopAtServer(answer).catch(error =>
-        this.reportUnheardStop(error, seq, stopped)
-      );
+    const heard =
+      answer && isAnswering
+        ? this.repeatAtServer(() =>
+            this.options.request.stopAnswer(answer.sessionId, answer.answerId)
+          )
+        : Promise.resolve();
+    heard.catch(error => {
+      if (!this.disposed) this.reportUnheardStop(error, seq, stopped);
+    });
+    // Keep in chat (or restore to composer on gone/unsupported) whether Stop
+    // hit during send(), during checkDelivery()'s withdrawMessage, or during
+    // pre-stream retry setup.
+    if (
+      question?.message &&
+      isAnswering &&
+      !question.isDelivered &&
+      !question.message.isAccepted &&
+      !question.prepared.isolated
+    )
+      this.keepQuestion(
+        question,
+        question.message,
+        answer?.answerId,
+        heard
+      ).catch(() => {
+        if (!this.disposed)
+          // It stays listed, and is added before the chat is used again.
+          console.warn('A stopped AI question could not be added to its chat.');
+      });
     if (this.disposed || seq !== this.requestSeq) return;
     if (
       this.snapshot.readiness === 'initializing' ||
@@ -1535,6 +1847,8 @@ export class AIChatRuntime {
     this.pendingSessionId = sessionId;
     this.commit({ readiness: 'ready', status: 'loading', error: null });
     try {
+      const earlier = this.keepEarlier(this.snapshot.scope.workspaceId, signal);
+      if (earlier) await earlier;
       signal.throwIfAborted();
       const session = await this.options.request.getSession(
         this.snapshot.scope.workspaceId,
@@ -1666,6 +1980,8 @@ export class AIChatRuntime {
     });
     if (fallback.kind !== 'session') return;
     try {
+      const earlier = this.keepEarlier(this.snapshot.scope.workspaceId, signal);
+      if (earlier) await earlier;
       signal.throwIfAborted();
       const session = await this.options.request.getSession(
         this.snapshot.scope.workspaceId,

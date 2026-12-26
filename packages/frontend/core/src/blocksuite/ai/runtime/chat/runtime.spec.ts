@@ -2,7 +2,7 @@
  * @vitest-environment happy-dom
  */
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
-import { describe, expect, test, vi } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import { SelectedSourcesProcessingError } from '../../provider/error';
 import type { AIRequestService } from '../request';
@@ -67,6 +67,8 @@ function createRequest(
     createSessionWithHistory: vi.fn().mockResolvedValue(session()),
     updateSession: vi.fn().mockResolvedValue(undefined),
     cleanupSessions: vi.fn().mockResolvedValue(undefined),
+    stopAnswer: vi.fn().mockResolvedValue(undefined),
+    keepMessage: vi.fn().mockResolvedValue('kept'),
     getActiveEditorContext: vi.fn().mockReturnValue(undefined),
     cancelActiveEditorWork: vi.fn(),
     executeAction: vi.fn().mockResolvedValue(stream(['hello'])),
@@ -87,6 +89,8 @@ function createRuntime(request = createRequest()) {
 }
 
 describe('AIChatRuntime', () => {
+  beforeEach(() => localStorage.clear());
+
   test('isolated requests send only their reviewed sources and leave the current composer unchanged', async () => {
     const request = createRequest({
       activateEditor: vi.fn(),
