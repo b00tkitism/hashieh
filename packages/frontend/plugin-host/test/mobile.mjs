@@ -650,7 +650,6 @@ try {
   });
   const rtlNote = page.locator(`[data-block-id="${rtlId}"]`);
   await rtlNote.waitFor();
-  await rtlNote.evaluate(el => el.setAttribute('dir', 'rtl'));
   await page.waitForTimeout(300);
   const rtlBox = await box(rtlNote);
   const rtlTapX = Math.max(
@@ -667,6 +666,15 @@ try {
       note?.contains(document.activeElement)
     );
   }, rtlId);
+  await page.keyboard.type('سلام');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => {
+    const { focusNode } = getSelection();
+    const element =
+      focusNode instanceof Element ? focusNode : focusNode?.parentElement;
+    const vLine = element?.closest('v-line');
+    return Boolean(vLine && getComputedStyle(vLine).direction === 'rtl');
+  });
   await page.waitForTimeout(700);
   const rtlHeader = await box(
     page.getByTestId('mobile-page-header').filter({ visible: true }).first()
