@@ -795,7 +795,10 @@ try {
   await page.waitForTimeout(300);
   await setKeyboard(true, 0);
   await expect(pageParagraph).toContainText('In page mode');
-  await page.evaluate(() => document.activeElement?.blur());
+  await page.evaluate(() => {
+    document.activeElement?.blur();
+    window.scrollTo(0, 0);
+  });
   assert.deepEqual(editorErrors, []);
   console.log('Board: drawn, a shape with text, selected and deleted');
   // With no markers, mounting the root can be the last DOM notification
