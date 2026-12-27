@@ -487,7 +487,7 @@ try {
   const [underBarId, underBarTapX, underBarTapY] = await page.evaluate(() => {
     const { gfx, store } = document.querySelector('affine-edgeless-root');
     const { viewport } = gfx;
-    viewport.setViewport(1, [9000, 9000]);
+    viewport.setViewport(1, [15000, 9000]);
     const y = 200;
     const xywh = `[${viewport.toModelCoord(100, y)},220,92]`;
     const id = store.addBlock('affine:note', { xywh }, store.root.id);
@@ -540,7 +540,7 @@ try {
   const [centeredId, centeredTapX, centeredTapY] = await page.evaluate(() => {
     const { gfx } = document.querySelector('affine-edgeless-root');
     const { viewport } = gfx;
-    viewport.setViewport(1, [9000, 9000]);
+    viewport.setViewport(1, [20000, 9000]);
     const y = 200;
     const width = viewport.width * 2 + 120;
     const left = (viewport.width - width) / 2;
@@ -639,7 +639,7 @@ try {
   const [rtlId, viewWidth] = await page.evaluate(() => {
     const { gfx, store } = document.querySelector('affine-edgeless-root');
     const { viewport } = gfx;
-    viewport.setViewport(1, [9000, 9000]);
+    viewport.setViewport(1, [25000, 9000]);
     const y = 200;
     const width = viewport.width + 240;
     const left = viewport.width - 40 - width;
