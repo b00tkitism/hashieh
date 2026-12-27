@@ -324,7 +324,22 @@ jobs:
       # One failure below is not to hide the others.
       - name: Check the browser profiles of the test kit
         if: "!cancelled() && env.EXTENSIONS_REPO != ''"
-        run: npm --prefix extensions run --if-present test:kit:browser -- ..
+        shell: bash
+        run: |
+          if ! npm --prefix extensions run --if-present test:kit:browser -- .. 2>&1 | tee "$RUNNER_TEMP/kit-browser.log"; then
+            node -e '
+              const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+              const at = lines.findIndex(line => /^not ok\b|^\s*err:|\bAssertionError\b|\b[1-9]\d* differences\b/.test(line));
+              const text = (at < 0 ? lines.slice(-40) : lines.slice(Math.max(0, at - 2), at + 40))
+                .join("\n")
+                .slice(0, 3500)
+                .replaceAll("%", "%25")
+                .replaceAll("\r", "%0D")
+                .replaceAll("\n", "%0A");
+              console.log(`::error title=test:kit:browser::${text}`);
+            ' "$RUNNER_TEMP/kit-browser.log"
+            exit 1
+          fi
       - name: Build and test the examples
         if: "!cancelled() && env.EXTENSIONS_REPO != ''"
         run: npm --prefix extensions run --if-present test:examples -- ..
@@ -461,15 +476,20 @@ jobs:
           TARGET: ${{ needs.upstream.outputs.target }}
         run: |
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
-          cd packages/backend/server
-          git diff --relative --name-only --diff-filter=d "$TARGET" HEAD -- src/__tests__ | grep -E '\.(spec|e2e)\.ts$' > "$RUNNER_TEMP/tests"
+          { git diff --relative=packages/backend/server --name-only --diff-filter=d "$TARGET" HEAD -- packages/backend/server/src/__tests__ | grep -E '\.(spec|e2e)\.ts$' || true; } > "$RUNNER_TEMP/tests"
           # ava runs the folder e2e only in this mode, and nothing else in it.
-          mapfile -t requests < <(grep '^src/__tests__/e2e/' "$RUNNER_TEMP/tests")
-          mapfile -t others < <(grep -v '^src/__tests__/e2e/' "$RUNNER_TEMP/tests")
-          printf '%s\n' "${requests[@]}" "${others[@]}"
+          mapfile -t requests < <(grep '^src/__tests__/e2e/' "$RUNNER_TEMP/tests" || true)
+          mapfile -t others < <(grep -v '^src/__tests__/e2e/' "$RUNNER_TEMP/tests" || true)
+          if ((${#requests[@]} + ${#others[@]})); then
+            printf '%s\n' "${requests[@]}" "${others[@]}"
+          fi
           failed=0
-          TEST_MODE=e2e yarn ava --serial --timeout=5m "${requests[@]}" || failed=1
-          yarn ava --concurrency 1 --serial --timeout=5m "${others[@]}" || failed=1
+          if ((${#requests[@]})); then
+            yarn affine @affine/server e2e --timeout=5m "${requests[@]}" || failed=1
+          fi
+          if ((${#others[@]})); then
+            yarn affine @affine/server test --timeout=5m "${others[@]}" || failed=1
+          fi
           exit "$failed"
       # One failure is not to hide the other.
       - name: Run the Rust tests of the server
