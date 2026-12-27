@@ -346,7 +346,12 @@ const enterOnScreen = page =>
 /** Undefined if the page does what the model says. */
 async function run(page, program, android) {
   await page.evaluate(() => newNote());
-  await page.waitForTimeout(40);
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('affine-paragraph rich-text')
+        ?.inlineEditor?.getInlineRange()?.index === 3
+  );
   const model = new Model();
   const isAsked = async () => {
     await page.waitForTimeout(android ? 150 : 25);

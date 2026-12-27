@@ -210,16 +210,64 @@ await check(
 await check('a card in a note on the canvas works as in a page', async page => {
   await page.evaluate(() => openCard({ mode: 'edgeless' }));
   await page.locator('.card').waitFor();
-  const { x, y } = await page.locator('.card').boundingBox();
-  // The first click selects the note, the second one opens it.
-  for (let i = 0; i < 3; i++) {
+  // Wait for the note mask to cover the card before the first click; clicking
+  // the card before the mask sizes selects the block while editing is still
+  // false, and Backspace in edgeless mode then clears selection without
+  // deleting the card.
+  await page.waitForFunction(() => {
+    const mask = document.querySelector('.affine-note-mask');
+    const cardEl = document.querySelector('.card');
+    if (!mask || !cardEl) return false;
+    const m = mask.getBoundingClientRect();
+    const c = cardEl.getBoundingClientRect();
+    return (
+      m.width > 0 &&
+      m.height > 0 &&
+      c.left >= m.left &&
+      c.top >= m.top &&
+      c.right <= m.right &&
+      c.bottom <= m.bottom
+    );
+  });
+  const clickCard = async () => {
+    const { x, y } = await page.locator('.card').boundingBox();
     await page.mouse.click(x + 4, y + 4);
-    await page.waitForTimeout(600);
-  }
+  };
+  // The first click selects the note, the second one opens it, the third
+  // selects the card inside the open note.
+  await clickCard();
+  await page.waitForFunction(() => {
+    const sel = document.querySelector('affine-edgeless-root')?.service
+      ?.selection;
+    return sel?.selectedIds.includes(note) && !sel.editing;
+  });
+  await page.waitForTimeout(600);
+  await clickCard();
+  await page.waitForFunction(() => {
+    const sel = document.querySelector('affine-edgeless-root')?.service
+      ?.selection;
+    const mask = document.querySelector('.affine-note-mask');
+    return (
+      sel?.editing === true &&
+      mask !== null &&
+      getComputedStyle(mask).pointerEvents === 'none'
+    );
+  });
+  await page.waitForTimeout(600);
+  await clickCard();
+  await page.waitForFunction(() => selectedBlocks().join() === card);
   await settle(page);
   assert.equal(
     await page.evaluate(() => selectedBlocks().join()),
     await page.evaluate(() => card)
+  );
+  assert.equal(
+    await page.evaluate(
+      () =>
+        document.querySelector('affine-edgeless-root')?.service?.selection
+          ?.editing === true && std.event.active === true
+    ),
+    true
   );
   await page.keyboard.press('Backspace');
   await settle(page);
