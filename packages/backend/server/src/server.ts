@@ -4,7 +4,13 @@ import type { RawBodyRequest } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
-import { raw } from 'express';
+import {
+  json,
+  type NextFunction,
+  raw,
+  type Request,
+  type Response,
+} from 'express';
 import graphqlUploadExpress from 'graphql-upload/graphqlUploadExpress.mjs';
 
 import {
@@ -46,6 +52,15 @@ export function configureBodyParsers(
         req.rawBody = buffer;
       },
     })
+  );
+  // 10 MB of files as base64, and the text.
+  const pluginFiles = json({ limit: 16 * OneMB });
+  app.use(
+    `${serverPrefix ? `/${serverPrefix}` : ''}/api/copilot/plugins/generate`,
+    // Nest leaves out its own JSON parser when it finds one by its function
+    // name, and then no other request has a body.
+    (req: Request, res: Response, next: NextFunction) =>
+      pluginFiles(req, res, next)
   );
   app.useBodyParser('raw', { limit: 100 * OneMB });
 }

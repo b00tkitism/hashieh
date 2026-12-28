@@ -6,9 +6,10 @@ import {
 } from '@blocksuite/affine-model';
 import { focusTextModel } from '@blocksuite/affine-rich-text';
 import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
-import { matchModels } from '@blocksuite/affine-shared/utils';
+import { getChildrenFor, matchModels } from '@blocksuite/affine-shared/utils';
 import type { BlockComponent } from '@blocksuite/std';
 import { InlineMarkdownExtension } from '@blocksuite/std/inline';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 export const ParagraphMarkdownExtension =
   InlineMarkdownExtension<AffineTextAttributes>({
@@ -45,17 +46,17 @@ export const ParagraphMarkdownExtension =
           index: 0,
           length: inlineRange.index,
         });
-        store.deleteBlock(model, { deleteChildren: false });
         const id = store.addBlock<ParagraphBlockModel>(
           ParagraphBlockSchema.model.flavour,
           {
             type: type,
             text: model.text?.clone(),
-            children: model.children,
+            children: getChildrenFor(model, ParagraphBlockSchema.model.flavour),
           },
           parent,
           index
         );
+        deleteReplacedBlocks(model, id, { deleteChildren: false });
 
         focusTextModel(std, id);
       } else if (

@@ -9,8 +9,10 @@ import { AwarenessFrontend } from '../frontend/awareness';
 import { DocFrontend } from '../frontend/doc';
 import { BroadcastChannelAwarenessStorage } from '../impls/broadcast-channel/awareness';
 import { IndexedDBDocStorage } from '../impls/idb';
+import type { DocStorage } from '../storage';
 import { AwarenessSyncImpl } from '../sync/awareness';
 import { DocSyncImpl } from '../sync/doc';
+import { StoreManagerClient } from '../worker/client';
 import { expectYjsEqual } from './utils';
 
 test.each([false, true])(
@@ -349,4 +351,210 @@ test('doc priority requests accumulate and deletion discards a late load', async
   await frontend.waitForUpdated('low');
   expect((await firstValueFrom(frontend.docState$('low'))).loaded).toBe(false);
   frontend.stop();
+});
+
+test('a doc that this device cannot load or save is kept and tried again, while others go on', async () => {
+  const options = {
+    id: 'ws-held',
+    flavour: 'held',
+    type: 'workspace' as const,
+  };
+  const storage = new IndexedDBDocStorage(options);
+  storage.connection.connect();
+  await storage.connection.waitForConnected();
+  const stored = new YDoc();
+  stored.getMap('test').set('stored', 1);
+  await storage.pushDocUpdate({
+    docId: 'held',
+    bin: encodeStateAsUpdate(stored),
+  });
+  const full = Object.assign(new Error('Disk full'), {
+    name: 'QuotaExceededError',
+  });
+  let broken: string | undefined = 'load';
+  const getDoc = storage.getDoc.bind(storage);
+  vitest.spyOn(storage, 'getDoc').mockImplementation(async docId => {
+    if (docId === 'held' && broken === 'load') throw full;
+    return getDoc(docId);
+  });
+  const push = storage.pushDocUpdate.bind(storage);
+  const pushes = vitest
+    .spyOn(storage, 'pushDocUpdate')
+    .mockImplementation(async (update, origin) => {
+      if (update.docId === 'held' && broken === 'save') throw full;
+      return push(update, origin);
+    });
+  const logged = vitest.spyOn(console, 'error').mockImplementation(() => {});
+  const frontend = new DocFrontend(storage, DocSyncImpl.dummy);
+  const state = () => firstValueFrom(frontend.docState$('held'));
+  const held = new YDoc({ guid: 'held' });
+  const other = new YDoc({ guid: 'other' });
+  try {
+    frontend.start();
+    frontend.connectDoc(held);
+    await vitest.waitFor(async () =>
+      expect((await state()).localError?.name).toBe('QuotaExceededError')
+    );
+    // An edit before the content is there must not get lost.
+    held.getMap('test').set('early', 2);
+    frontend.connectDoc(other);
+    other.getMap('test').set('hello', 'world');
+    await frontend.waitForUpdated('other');
+    expectYjsEqual((await getDoc('other'))!.bin, { test: { hello: 'world' } });
+    expect(await state()).toMatchObject({ loaded: false, updating: true });
+    broken = undefined;
+    await frontend.waitForUpdated('held');
+    expect(await state()).toMatchObject({
+      loaded: true,
+      updating: false,
+      localError: null,
+    });
+    expectYjsEqual(held, { test: { stored: 1, early: 2 } });
+
+    broken = 'save';
+    held.getMap('test').set('late', 3);
+    await vitest.waitFor(async () =>
+      expect((await state()).localError).toEqual({
+        name: 'QuotaExceededError',
+        message: 'Disk full',
+      })
+    );
+    const attempts = pushes.mock.calls.length;
+    // Typing on does not try a full disk with every key.
+    for (let i = 0; i < 5; i++) {
+      held.getMap('test').set('late', i);
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(pushes.mock.calls.length).toBe(attempts);
+    expect(logged).toHaveBeenCalledTimes(2);
+    broken = undefined;
+    await frontend.waitForUpdated('held');
+    expectYjsEqual((await getDoc('held'))!.bin, {
+      test: { stored: 1, early: 2, late: 4 },
+    });
+
+    broken = 'save';
+    held.getMap('test').set('late', 5);
+    await vitest.waitFor(async () =>
+      expect((await state()).localError).not.toBeNull()
+    );
+    held.destroy();
+    expect(await state()).toMatchObject({ updating: false, localError: null });
+  } finally {
+    logged.mockRestore();
+    frontend.stop();
+    held.destroy();
+    other.destroy();
+    storage.connection.disconnect();
+  }
+});
+
+test('changes that this device refuses or does not answer are reported, slow ones are not', async () => {
+  vitest.useFakeTimers();
+  const logged = vitest.spyOn(console, 'error').mockImplementation(() => {});
+  let store: () => Promise<unknown> = async () => {};
+  const storage = {
+    connection: { waitForConnected: async () => {} },
+    subscribeDocUpdate: () => () => {},
+    getDoc: async () => null,
+    pushDocUpdate: () => store(),
+  } as unknown as DocStorage;
+  const frontend = new DocFrontend(storage, DocSyncImpl.dummy);
+  const other = new DocFrontend(storage, DocSyncImpl.dummy);
+  const unstored = () => [...DocFrontend.unstored$.value];
+  const seen: boolean[] = [];
+  const watching = DocFrontend.unstored$.subscribe(all =>
+    seen.push(all.has(frontend))
+  );
+  const doc = new YDoc({ guid: 'typed' });
+  let count = 0;
+  const type = () => doc.getMap('test').set('typed', count++);
+  const pass = (seconds: number) =>
+    vitest.advanceTimersByTimeAsync(seconds * 1000);
+  const slow = (seconds: number) => () =>
+    new Promise(resolve => setTimeout(resolve, seconds * 1000));
+  const refuse = async () => {
+    throw Object.assign(new Error(), { name: 'QuotaExceededError' });
+  };
+  try {
+    frontend.start();
+    other.start();
+    frontend.connectDoc(doc);
+    await pass(1);
+
+    // Much is waiting for a long time, but the answers come.
+    store = slow(12);
+    for (let i = 0; i < 60; i++) {
+      type();
+      await pass(1);
+    }
+    await pass(30);
+    // One failure is no refusal.
+    store = refuse;
+    type();
+    await pass(0.5);
+    store = async () => {};
+    await pass(5);
+    expect(frontend.updating).toBe(false);
+    expect(seen).toEqual([false]);
+
+    store = refuse;
+    type();
+    await pass(5);
+    expect(unstored()).toEqual([frontend]);
+    // It stays during each new attempt.
+    store = slow(3);
+    await pass(4);
+    expect(seen).toEqual([false, true]);
+    await pass(20);
+    expect(unstored()).toEqual([]);
+
+    let answer = () => {};
+    store = () => new Promise<void>(resolve => (answer = resolve));
+    type();
+    // The computer sleeps, which is no time without an answer.
+    vitest.setSystemTime(Date.now() + 3_600_000);
+    await pass(13);
+    expect(unstored()).toEqual([]);
+    await pass(5);
+    expect(unstored()).toEqual([frontend]);
+    store = async () => {};
+    answer();
+    await pass(0);
+    expect(unstored()).toEqual([]);
+
+    store = refuse;
+    type();
+    await pass(5);
+    expect(unstored()).toEqual([frontend]);
+    frontend.stop();
+    expect(unstored()).toEqual([]);
+    other.stop();
+    expect(vitest.getTimerCount()).toBe(0);
+  } finally {
+    frontend.stop();
+    other.stop();
+    doc.destroy();
+    watching.unsubscribe();
+    logged.mockRestore();
+    vitest.useRealTimers();
+  }
+});
+
+test('storing goes on after "Stay" and in a page that the browser keeps', () => {
+  const call = vitest.fn(async (_op: string, ..._args: unknown[]) => {});
+  const manager = new StoreManagerClient({
+    call,
+  } as unknown as ConstructorParameters<typeof StoreManagerClient>[0]);
+  manager.open('store', {} as Parameters<StoreManagerClient['open']>[1]);
+  const page = new EventTarget();
+  const closed = () => call.mock.calls.filter(([op]) => op === 'close').length;
+  manager.disposeWithPage(page);
+  page.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  page.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+  expect(closed()).toBe(0);
+  page.dispatchEvent(
+    Object.assign(new Event('pagehide'), { persisted: false })
+  );
+  expect(closed()).toBe(1);
 });

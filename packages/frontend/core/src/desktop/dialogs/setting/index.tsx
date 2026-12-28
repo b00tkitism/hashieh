@@ -15,7 +15,7 @@ import type {
 import { GlobalContextService } from '@affine/core/modules/global-context';
 import { createIsland, type Island } from '@affine/core/utils/island';
 import { ServerDeploymentType } from '@affine/graphql';
-import { Trans, useTranslation } from '@affine/i18n';
+import { Trans, useI18n, useTranslation } from '@affine/i18n';
 import { ContactWithUsIcon } from '@blocksuite/icons/rc';
 import { FrameworkScope, useLiveData, useService } from '@toeverything/infra';
 import { debounce } from 'lodash-es';
@@ -33,6 +33,7 @@ import { flushSync } from 'react-dom';
 import { AccountSetting } from './account-setting';
 import { GeneralSetting } from './general-setting';
 import { IssueFeedbackModal } from './issue-feedback-modal';
+import { useReturnFocus } from './return-focus';
 import { SettingSidebar } from './setting-sidebar';
 import { StarAFFiNEModal } from './star-affine-modal';
 import * as style from './style.css';
@@ -276,12 +277,19 @@ export const SettingDialog = ({
   activeTab,
   scrollAnchor,
 }: DialogComponentProps<WORKSPACE_DIALOG_SCHEMA['setting']>) => {
+  const t = useI18n();
+  const returnFocus = useReturnFocus();
   return (
     <Modal
       width={1280}
       height={920}
       contentOptions={{
         ['data-testid' as string]: 'setting-modal',
+        ['data-yields-to-page' as string]: '',
+        'aria-label': t['com.affine.settingSidebar.title'](),
+        onCloseAutoFocus: returnFocus,
+        // The modal has no title to be named by.
+        'aria-labelledby': undefined,
         style: {
           maxHeight: '85vh',
           maxWidth: 'calc(100dvw - 100px)',
@@ -293,7 +301,7 @@ export const SettingDialog = ({
       open
       onOpenChange={() => close()}
       closeButtonOptions={{
-        style: { right: 14, top: 14 },
+        style: { insetInlineEnd: 14, top: 14 },
       }}
     >
       <Suspense fallback={<CenteredLoading />}>

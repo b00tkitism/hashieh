@@ -153,8 +153,9 @@ export class DatabaseTitle extends SignalWatcher(
       data-title-focus="${this.isFocus$.value}"
     >
       <div class="text" style="${untitledStyle}">Untitled</div>
-      <div class="text">${this.text$.value}</div>
+      <div class="text" dir="auto">${this.text$.value}</div>
       <textarea
+        dir="auto"
         .disabled="${this.readonly$.value}"
         @input="${this.onInput}"
         @keydown="${this.onKeyDown}"

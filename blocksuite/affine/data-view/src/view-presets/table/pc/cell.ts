@@ -68,28 +68,14 @@ export class TableViewCellContainer extends SignalWatcher(
     }
     const selectionView = this.selectionController;
     if (selectionView) {
-      const selection = selectionView.selection;
-      const shouldEnterEditMode =
-        editing && this.cell?.beforeEnterEditMode() !== false;
-      if (selection && this.isSelected(selection) && shouldEnterEditMode) {
-        selectionView.selection = TableViewAreaSelection.create({
-          groupKey: this.groupKey,
-          focus: {
-            rowIndex: this.rowIndex,
-            columnIndex: this.columnIndex,
-          },
-          isEditing: true,
-        });
-      } else {
-        selectionView.selection = TableViewAreaSelection.create({
-          groupKey: this.groupKey,
-          focus: {
-            rowIndex: this.rowIndex,
-            columnIndex: this.columnIndex,
-          },
-          isEditing: false,
-        });
-      }
+      selectionView.selection = TableViewAreaSelection.create({
+        groupKey: this.groupKey,
+        focus: {
+          rowIndex: this.rowIndex,
+          columnIndex: this.columnIndex,
+        },
+        isEditing: editing,
+      });
     }
   };
 
@@ -109,7 +95,15 @@ export class TableViewCellContainer extends SignalWatcher(
     super.connectedCallback();
     this._disposables.addFromEvent(this, 'click', () => {
       if (!this.isEditing$.value) {
-        this.selectCurrentCell(!this.column.readonly$.value);
+        // The first click selects the cell, the second one edits it.
+        const selection = this.selectionController?.selection;
+        const isSelected = !!selection && this.isSelected(selection);
+        const isEditing =
+          !this.view.readonly$.value &&
+          !this.column.readonly$.value &&
+          // A checkbox changes here, with the first click.
+          this.cell?.beforeEnterEditMode() !== false;
+        this.selectCurrentCell(isSelected && isEditing);
       }
     });
   }
@@ -119,10 +113,10 @@ export class TableViewCellContainer extends SignalWatcher(
       return false;
     }
     if (selection.groupKey !== this.groupKey) {
-      return;
+      return false;
     }
     if (selection.focus.columnIndex !== this.columnIndex) {
-      return;
+      return false;
     }
     return selection.focus.rowIndex === this.rowIndex;
   }

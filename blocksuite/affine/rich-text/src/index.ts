@@ -1,4 +1,5 @@
 export { type TextAlignConfig, textAlignConfigs } from './align';
+export { finishText, watchCanvasText } from './canvas-text';
 export { type TextConversionConfig, textConversionConfigs } from './conversion';
 export {
   asyncGetRichText,
@@ -11,5 +12,6 @@ export {
   onModelTextUpdated,
   selectTextModel,
 } from './dom';
+export { focusPage } from './field-history';
 export { RichText } from './rich-text';
 export * from './utils';

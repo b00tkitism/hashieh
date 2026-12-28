@@ -262,6 +262,7 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
       ? this._readonlyCollapsed.value
       : this.model.props.collapsed;
     const collapsedSiblings = this.collapsedSiblings;
+    const canCollapse = collapsedSiblings.some(sibling => !sibling.isUnknown);
 
     let style = html``;
     if (this.model.props.type$.value.startsWith('h') && collapsed) {
@@ -290,7 +291,7 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
       id=${childrenId}
       class="affine-block-children-container"
       style=${styleMap({
-        paddingLeft: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
+        paddingInlineStart: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
         display: collapsed ? 'none' : undefined,
       })}
     >
@@ -307,12 +308,13 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
         }
       </style>
       <div
+        dir="auto"
         class=${classMap({
           'affine-paragraph-block-container': true,
           'highlight-comment': this.isCommentHighlighted,
         })}
         style="${textAlignStyle}"
-        data-has-collapsed-siblings="${collapsedSiblings.length > 0}"
+        data-has-collapsed-siblings="${canCollapse}"
       >
         <div
           class=${classMap({
@@ -331,8 +333,7 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
               : nothing
           }
           ${
-            this.model.props.type$.value.startsWith('h') &&
-            collapsedSiblings.length > 0
+            this.model.props.type$.value.startsWith('h') && canCollapse
               ? html`
                   <blocksuite-toggle-button
                     .collapsed=${collapsed}
@@ -384,7 +385,7 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
                       visible: this._displayPlaceholder.value,
                     })}
                   >
-                    ${this._placeholder}
+                    <bdi>${this._placeholder}</bdi>
                   </div>
                 `
           }

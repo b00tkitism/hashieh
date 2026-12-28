@@ -5,7 +5,7 @@ use affine_schema::{
   import_validation::{V2_IMPORT_SCHEMA_RULES, validate_import_schema, validate_required_schema},
 };
 use sqlx::{
-  Pool, Row,
+  Connection, Pool, Row,
   migrate::{MigrateDatabase, Migration, Migrator},
   sqlite::{Sqlite, SqliteConnectOptions, SqlitePoolOptions},
 };
@@ -42,6 +42,15 @@ impl SqliteDocStorage {
       Self {
         pool: pool_options
           .max_connections(4)
+          // When a disk is full, SQLite ends the transaction itself, sqlx cannot
+          // roll it back, and later writes on this connection would seem to work
+          // without ever being stored.
+          .after_release(|conn, _| {
+            Box::pin(async move {
+              conn.ping().await?;
+              Ok(!conn.is_in_transaction())
+            })
+          })
           .connect_lazy_with(sqlite_options.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)),
         path,
         indexes,
@@ -235,6 +244,41 @@ mod tests {
       .unwrap();
 
     assert_eq!(record.space_id, "test");
+  }
+
+  #[tokio::test]
+  async fn nothing_counts_as_stored_after_a_failed_commit() {
+    let dir = std::env::temp_dir().join(format!("affine-nbstore-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("storage.db");
+    let storage = SqliteDocStorage::new(path.to_string_lossy().into_owned());
+    storage.connect().await.unwrap();
+    let break_commits = async || {
+      let mut connections = Vec::new();
+      for _ in 0..4 {
+        let mut conn = storage.pool.acquire().await.unwrap();
+        // SQLite ends the transaction as it does when the disk is full.
+        conn.lock_handle().await.unwrap().set_commit_hook(|| false);
+        connections.push(conn);
+      }
+    };
+    let stored = async || {
+      let other = SqliteDocStorage::new(path.to_string_lossy().into_owned());
+      let updates = other.get_doc_updates("doc".to_string()).await.unwrap();
+      other.pool.close().await;
+      updates.len()
+    };
+
+    storage.push_update("doc".to_string(), [0, 0]).await.unwrap();
+    for count in 2..5 {
+      break_commits().await;
+      // It may say that this failed, but not that it is stored when it is not.
+      while storage.push_update("doc".to_string(), [0, 0]).await.is_err() {}
+      assert_eq!(stored().await, count);
+    }
+
+    storage.pool.close().await;
+    fs::remove_dir_all(dir).unwrap();
   }
 
   #[tokio::test]

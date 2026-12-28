@@ -1,9 +1,8 @@
+import { I18n } from '@affine/i18n';
 import { scrollbarStyle } from '@blocksuite/affine/shared/styles';
 import { CloseIcon } from '@blocksuite/icons/lit';
-import { css, html, LitElement } from 'lit';
+import { css, html, LitElement, nothing } from 'lit';
 import { property } from 'lit/decorators.js';
-import { repeat } from 'lit/directives/repeat.js';
-import { styleMap } from 'lit/directives/style-map.js';
 
 export class ImagePreviewGrid extends LitElement {
   static override styles = css`
@@ -13,7 +12,6 @@ export class ImagePreviewGrid extends LitElement {
       max-height: 80px;
       white-space: nowrap;
 
-      /* to prevent the close button from being clipped */
       padding-top: 8px;
       margin-top: -8px;
     }
@@ -32,114 +30,86 @@ export class ImagePreviewGrid extends LitElement {
       width: 68px;
       height: 68px;
       border-radius: 4px;
-      cursor: pointer;
       position: relative;
       display: flex;
       justify-content: center;
       align-items: center;
       flex: 0 0 auto;
       border: 1px solid var(--affine-v2-layer-insideBorder-border);
-      background-size: cover;
-      background-position: center;
-      background-repeat: no-repeat;
+    }
+
+    .image-container img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      border-radius: inherit;
     }
 
     .close-wrapper {
-      width: 16px;
-      height: 16px;
+      width: 44px;
+      height: 44px;
+      padding: 14px;
       border-radius: 4px;
-      border: 0.5px solid var(--affine-v2-layer-insideBorder-border);
+      border: 0;
       justify-content: center;
       align-items: center;
-      display: none;
+      display: flex;
       position: absolute;
-      background-color: var(--affine-v2-layer-background-primary);
+      background: transparent;
       color: var(--affine-v2-icon-primary);
       z-index: 1;
       cursor: pointer;
-      top: -6px;
-      right: -6px;
+      top: 0;
+      inset-inline-end: 0;
     }
 
-    .image-container:hover .close-wrapper {
-      display: flex;
+    .close-wrapper svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      background-color: var(--affine-v2-layer-background-primary);
+      border-radius: 4px;
     }
 
-    .close-wrapper:hover {
+    .close-wrapper:hover,
+    .close-wrapper:focus-visible {
       background-color: var(--affine-v2-layer-background-error);
-      border: 0.5px solid var(--affine-v2-button-error);
       color: var(--affine-v2-button-error);
     }
   `;
 
-  private readonly _urlMap = new Map<string, string>();
-  private readonly _urlRefCount = new Map<string, number>();
-
-  private _getFileKey(file: File) {
-    return `${file.name}-${file.size}-${file.lastModified}`;
-  }
+  private readonly _urlMap = new Map<File, string>();
 
   private _disposeUrls() {
-    for (const [_, url] of this._urlMap.entries()) {
+    for (const url of this._urlMap.values()) {
       URL.revokeObjectURL(url);
     }
-    this._urlRefCount.clear();
     this._urlMap.clear();
   }
 
-  /**
-   * get the object url of the file
-   * @param file - the file to get the url
-   * @returns the object url
-   */
   private _getObjectUrl(file: File) {
-    const key = this._getFileKey(file);
-    let url = this._urlMap.get(key);
-
+    let url = this._urlMap.get(file);
     if (!url) {
-      // if the url is not in the map, create a new one
-      // and set the ref count to 0
       url = URL.createObjectURL(file);
-      this._urlMap.set(key, url);
-      this._urlRefCount.set(url, 0);
+      this._urlMap.set(file, url);
     }
-
-    // if the url is in the map, increment the ref count
-    const refCount = this._urlRefCount.get(url) || 0;
-    this._urlRefCount.set(url, refCount + 1);
     return url;
   }
 
-  /**
-   * decrement the reference count of the url
-   * when the reference count is 0, revoke the url
-   * @param url - the url to release
-   */
-  private readonly _releaseObjectUrl = (url: string) => {
-    const count = this._urlRefCount.get(url) || 0;
-    if (count <= 1) {
-      // when the last reference is released, revoke the url
-      URL.revokeObjectURL(url);
-      this._urlRefCount.delete(url);
-      // also delete the url from the map
-      for (const [key, value] of this._urlMap.entries()) {
-        if (value === url) {
-          this._urlMap.delete(key);
-          break;
-        }
+  protected override willUpdate() {
+    const retained = new Set(this.images);
+    for (const [file, url] of this._urlMap) {
+      if (!retained.has(file)) {
+        URL.revokeObjectURL(url);
+        this._urlMap.delete(file);
       }
-    } else {
-      // when the reference count is greater than 1, decrement the count
-      this._urlRefCount.set(url, count - 1);
     }
-  };
+  }
 
-  private readonly _handleDelete = (index: number) => {
-    const file = this.images[index];
-    const url = this._getObjectUrl(file);
-    this._releaseObjectUrl(url);
-    this.onImageRemove?.(index);
-  };
+  override connectedCallback() {
+    super.connectedCallback();
+    this.requestUpdate();
+  }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
@@ -147,31 +117,24 @@ export class ImagePreviewGrid extends LitElement {
   }
 
   override render() {
+    if (!this.isConnected) return nothing;
     return html`
       <div class="image-preview-wrapper">
         <div class="images-container">
-          ${repeat(
-            this.images,
-            image => this._getFileKey(image),
-            (image, index) => {
-              const url = this._getObjectUrl(image);
-              return html`
-                <div
-                  class="image-container"
-                  @error=${() => this._releaseObjectUrl(url)}
-                  style=${styleMap({
-                    backgroundImage: `url(${url})`,
-                  })}
+          ${this.images.map(
+            (image, index) => html`
+              <div class="image-container">
+                <img src=${this._getObjectUrl(image)} alt=${image.name} />
+                <button
+                  type="button"
+                  class="close-wrapper"
+                  aria-label=${I18n['com.affine.ai.chat-panel.remove-image']({ name: image.name })}
+                  @click=${() => this.onImageRemove?.(index)}
                 >
-                  <div
-                    class="close-wrapper"
-                    @click=${() => this._handleDelete(index)}
-                  >
-                    ${CloseIcon()}
-                  </div>
-                </div>
-              `;
-            }
+                  ${CloseIcon()}
+                </button>
+              </div>
+            `
           )}
         </div>
       </div>

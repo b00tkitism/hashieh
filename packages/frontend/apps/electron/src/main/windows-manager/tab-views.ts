@@ -41,6 +41,11 @@ import {
 import { globalStateStorage } from '../shared-storage/storage';
 import { buildWebPreferences } from '../web-preferences';
 import { getMainWindow, MainWindowManager } from './main-window';
+import {
+  confirmDiscardUnsavedWork,
+  flushPluginWork,
+  guardUnsavedWork,
+} from './unsaved-work';
 
 async function getAdditionalArguments() {
   const { getExposedMeta } = await import('../exposed');
@@ -359,8 +364,18 @@ export class WebContentViewsManager {
       return;
     }
 
+    const contents = this.tabViewsMap.get(id)?.webContents;
+    if (contents) {
+      await flushPluginWork([contents]);
+    }
+
     const index = this.tabViewsMeta.workbenches.findIndex(w => w.id === id);
     if (index === -1 || this.tabViewsMeta.workbenches.length === 1) {
+      return;
+    }
+    // Ask before changing any tab state, so keeping the tab changes nothing.
+    const closing = this.tabViewsMap.get(id);
+    if (closing && !confirmDiscardUnsavedWork([closing.webContents])) {
       return;
     }
     const targetWorkbench = this.tabViewsMeta.workbenches[index];
@@ -891,6 +906,7 @@ export class WebContentViewsManager {
       }),
     });
 
+    guardUnsavedWork(view.webContents);
     view.webContents.on('context-menu', (_event, params) => {
       const menu = Menu.buildFromTemplate([
         {

@@ -41,7 +41,7 @@ export declare class BackendRuntime {
   getCopilotRouteOptions(name: string): BuiltInRouteOptions | null
   executeCopilotStream(input: CopilotExecuteInput, maxSteps: number, callback: ((err: Error | null, arg: string) => void), toolCallback: ((err: Error | null, arg: string) => Promise<string>)): Promise<CopilotStreamHandle>
   executeCopilot(input: CopilotExecuteInput): Promise<string>
-  assertCopilotRoute(input: CopilotRouteCheckInput): Promise<void>
+  assertCopilotRoute(input: CopilotRouteCheckInput): Promise<CopilotRouteCheckOutput>
   /**
    * Merge pending doc updates with y-octo and persist the merged snapshot.
    *
@@ -542,6 +542,18 @@ export interface ContentPolicyScanResult {
   flags: Array<string>
 }
 
+/**
+ * Version of streams whose caller runs the tools. Since version 1 a stream with
+ * `max_steps` 0 ends after one round: with every tool call, then `done`.
+ */
+export const COPILOT_CLIENT_TOOLS_VERSION: number
+
+/**
+ * Version of the finish reasons in copilot streams. Since version 1 a `done`
+ * event names a reason only if the provider gave one.
+ */
+export const COPILOT_FINISH_REASON_VERSION: number
+
 export interface CopilotAccessProjection {
   routeAllowed: boolean
   managedTier: CopilotManagedTier
@@ -575,6 +587,11 @@ export interface CopilotRouteCheckInput {
   access: CopilotAccessProjection
   managedTargetId?: string
   targetOverride?: CopilotTargetOverrideInput
+}
+
+export interface CopilotRouteCheckOutput {
+  source: 'server' | 'local' | 'affine_cloud'
+  provider: string
 }
 
 export interface CopilotTargetOverrideInput {

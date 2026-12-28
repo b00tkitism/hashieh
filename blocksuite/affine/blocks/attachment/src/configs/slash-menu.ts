@@ -1,6 +1,7 @@
 import { openSingleFileWith } from '@blocksuite/affine-shared/utils';
 import { type SlashMenuConfig } from '@blocksuite/affine-widget-slash-menu';
 import { ExportToPdfIcon, FileIcon } from '@blocksuite/icons/lit';
+import { deleteBlankLine } from '@blocksuite/store';
 
 import { addSiblingAttachmentBlocks } from '../utils';
 import { AttachmentTooltip, PDFTooltip } from './tooltips';
@@ -24,10 +25,8 @@ export const attachmentSlashMenuConfig: SlashMenuConfig = {
           const file = await openSingleFileWith();
           if (!file) return;
 
-          await addSiblingAttachmentBlocks(std, [file], model);
-          if (model.text?.length === 0) {
-            std.store.deleteBlock(model);
-          }
+          const [id] = await addSiblingAttachmentBlocks(std, [file], model);
+          deleteBlankLine(model, id);
         })().catch(console.error);
       },
     },
@@ -47,10 +46,8 @@ export const attachmentSlashMenuConfig: SlashMenuConfig = {
           const file = await openSingleFileWith();
           if (!file) return;
 
-          await addSiblingAttachmentBlocks(std, [file], model);
-          if (model.text?.length === 0) {
-            std.store.deleteBlock(model);
-          }
+          const [id] = await addSiblingAttachmentBlocks(std, [file], model);
+          deleteBlankLine(model, id);
         })().catch(console.error);
       },
     },

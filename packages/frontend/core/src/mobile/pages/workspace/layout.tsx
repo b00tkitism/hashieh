@@ -1,6 +1,7 @@
 import { uniReactRoot } from '@affine/component';
 import { AffineErrorBoundary } from '@affine/core/components/affine/affine-error-boundary';
 import { AiLoginRequiredModal } from '@affine/core/components/affine/auth/ai-login-required';
+import { PluginViewLinks } from '@affine/core/components/plugin-view';
 import { SWRConfigProvider } from '@affine/core/components/providers/swr-config-provider';
 import { WorkspaceSideEffects } from '@affine/core/components/providers/workspace-side-effects';
 import {
@@ -14,6 +15,7 @@ import type {
   WorkspaceMetadata,
 } from '@affine/core/modules/workspace';
 import { WorkspacesService } from '@affine/core/modules/workspace';
+import { usePluginWorkspace } from '@affine-ext/host';
 import {
   FrameworkScope,
   LiveData,
@@ -32,6 +34,7 @@ import { map } from 'rxjs';
 
 import { AppFallback } from '../../components/app-fallback';
 import { MobileShellHost } from '../../components/mobile-shell-host';
+import { PluginSheet } from '../../components/plugin-sheet';
 import { WorkspaceDialogs } from '../../dialogs';
 import { MobileBackCoordinator } from '../../modules/back-coordinator';
 
@@ -65,6 +68,7 @@ export const WorkspaceLayout = ({
 
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const workspaceServer = workspace?.scope.get(WorkspaceServerService)?.server;
+  usePluginWorkspace(workspace);
 
   useLayoutEffect(() => {
     const ref = workspacesService.open({ metadata: meta });
@@ -146,10 +150,12 @@ export const WorkspaceLayout = ({
 
               {/* ---- some side-effect components ---- */}
               <PeekViewManagerModal />
+              <PluginViewLinks />
               <AiLoginRequiredModal />
               <uniReactRoot.Root />
               <WorkspaceSideEffects />
               {children}
+              {BUILD_CONFIG.enablePlugins && <PluginSheet />}
             </MobileShellHost>
           </SWRConfigProvider>
         </AffineErrorBoundary>

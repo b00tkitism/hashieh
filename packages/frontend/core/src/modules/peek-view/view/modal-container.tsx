@@ -22,6 +22,7 @@ type WAAPIAnimationParams = Parameters<typeof waapi.animate>[1];
 
 const contentOptions: Dialog.DialogContentProps = {
   ['data-testid' as string]: 'peek-view-modal',
+  ['data-yields-to-page' as string]: '',
   onPointerDownOutside: e => {
     const el = e.target as HTMLElement;
     if (

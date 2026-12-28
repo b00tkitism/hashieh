@@ -288,6 +288,11 @@ export class SocketConnection extends AutoReconnectConnection<{
     )?.reset();
   }
 
+  /** An open socket stays signed in although the browser has no sign-in now. */
+  static resetAllConnections() {
+    SOCKET_MANAGER_CACHE.forEach(manager => manager.reset());
+  }
+
   manager = getSocketManager(this.endpoint, this.isSelfHosted);
 
   constructor(

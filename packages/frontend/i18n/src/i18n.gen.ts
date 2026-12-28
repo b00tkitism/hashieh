@@ -872,6 +872,490 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.loading-history"](): string;
     /**
+      * `Chat history is unavailable. Check your connection and account, then try again.`
+      */
+    ["com.affine.ai.chat-panel.history-unavailable"](): string;
+    /**
+      * `Loading model options…`
+      */
+    ["com.affine.ai.chat-panel.model-options-loading"](): string;
+    /**
+      * `Some saved attachments are unavailable. Reload to check again or explicitly remove them before sending.`
+      */
+    ["com.affine.ai.chat-panel.draft-missing"](): string;
+    /**
+      * `The saved draft changed in another view. Your edits are still here; copy any unsaved text before reloading.`
+      */
+    ["com.affine.ai.chat-panel.draft-conflict"](): string;
+    /**
+      * `The draft could not be saved or restored. Keep this view open and copy any unsaved text before retrying.`
+      */
+    ["com.affine.ai.chat-panel.draft-failed"](): string;
+    /**
+      * `The selected sources could not be saved on this device, usually because its storage is full. You can still send this message. They are lost if you close this view first.`
+      */
+    ["com.affine.ai.chat-panel.draft-sources-unsaved"](): string;
+    /**
+      * `Try saving again`
+      */
+    ["com.affine.ai.chat-panel.draft-save-again"](): string;
+    /**
+      * `Reload saved draft`
+      */
+    ["com.affine.ai.chat-panel.draft-reload"](): string;
+    /**
+      * `Remove unavailable attachments`
+      */
+    ["com.affine.ai.chat-panel.draft-remove-missing"](): string;
+    /**
+      * `An older, unassigned draft remains on this device. It is not loaded into this conversation or sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-legacy"](): string;
+    /**
+      * `Export older draft`
+      */
+    ["com.affine.ai.chat-panel.draft-export"](): string;
+    /**
+      * `This older draft has no account or workspace ownership information. Export it only if you own it. The download may contain private text and attachments. The original stays untouched and nothing is sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-export-confirm"](): string;
+    /**
+      * `Replace the unsaved draft in this view with its saved copy? Copy any unsaved text or attachments you want to keep first.`
+      */
+    ["com.affine.ai.chat-panel.draft-reload-confirm"](): string;
+    /**
+      * `Remove unavailable attachments from this saved draft? Other text and available attachments will be kept. This does not recover the missing bytes.`
+      */
+    ["com.affine.ai.chat-panel.draft-remove-confirm"](): string;
+    /**
+      * `Continue`
+      */
+    ["com.affine.ai.chat-panel.draft-confirm"](): string;
+    /**
+      * `Cancel`
+      */
+    ["com.affine.ai.chat-panel.draft-cancel"](): string;
+    /**
+      * `Send again`
+      */
+    ["com.affine.ai.chat-panel.pending-send"](): string;
+    /**
+      * `Delete`
+      */
+    ["com.affine.ai.chat-panel.pending-discard"](): string;
+    /**
+      * `Delete this question?`
+      */
+    ["com.affine.ai.chat-panel.pending-discard-title"](): string;
+    /**
+      * `You cannot get it back. Your docs do not change.`
+      */
+    ["com.affine.ai.chat-panel.pending-discard-message"](): string;
+    /**
+      * `This question will be sent after the current answer.`
+      */
+    ["com.affine.ai.chat-panel.pending-waiting"](): string;
+    /**
+      * `What you selected is being prepared. Your question is sent after that.`
+      */
+    ["com.affine.ai.chat-panel.pending-preparing"](): string;
+    /**
+      * `This question was not sent yet. If you send it now, only the text of what you selected goes with it.`
+      */
+    ["com.affine.ai.chat-panel.pending-partial"](): string;
+    /**
+      * `This question did not get an answer.`
+      */
+    ["com.affine.ai.chat-panel.pending-unanswered"](): string;
+    /**
+      * `This question can no longer be sent. Copy its text if you still need it.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsendable"](): string;
+    /**
+      * `This question was not sent, because a picture in it could not be read. Copy its text and ask again.`
+      */
+    ["com.affine.ai.chat-panel.pending-picture"](): string;
+    /**
+      * `Details`
+      */
+    ["com.affine.ai.chat-panel.pending-details"](): string;
+    /**
+      * `Asked about this text:`
+      */
+    ["com.affine.ai.chat-panel.pending-selection"](): string;
+    /**
+      * `Docs: {{docs}}. Files and pictures: {{files}}.`
+      */
+    ["com.affine.ai.chat-panel.pending-sources"](options: Readonly<{
+        docs: string;
+        files: string;
+    }>): string;
+    /**
+      * `Save as a file`
+      */
+    ["com.affine.ai.chat-panel.pending-save-file"](): string;
+    /**
+      * `Unsent message`
+      */
+    ["com.affine.ai.chat-panel.draft-file"](): string;
+    /**
+      * `Try again`
+      */
+    ["com.affine.ai.chat-panel.pending-retry"](): string;
+    /**
+      * `This question may already have been answered. Look in the chat before you send it again.`
+      */
+    ["com.affine.ai.chat-panel.pending-uncertain"](): string;
+    /**
+      * `This question had already arrived. You find it in the chat.`
+      */
+    ["com.affine.ai.chat-panel.pending-delivered"](): string;
+    /**
+      * `It is not known whether this question arrived. Look in the chat. If it is not there, ask it again.`
+      */
+    ["com.affine.ai.chat-panel.pending-unverifiable"](): string;
+    /**
+      * `That did not work. Nothing was lost. Try again in a moment.`
+      */
+    ["com.affine.ai.chat-panel.pending-operation-failed"](): string;
+    /**
+      * `Your question was not sent. Copy your text from here, then try again.`
+      */
+    ["com.affine.ai.chat-panel.pending-refused"](): string;
+    /**
+      * `It is not saved on this device. Do not close this page before it is sent.`
+      */
+    ["com.affine.ai.chat-panel.pending-unsaved"](): string;
+    /**
+      * `Questions in other docs that were not sent: {{count}}. Open those docs before you close this page.`
+      */
+    ["com.affine.ai.chat-panel.pending-elsewhere"](options: {
+        readonly count: string;
+    }): string;
+    /**
+      * `This AI model cannot look at pictures, so it answered from the text alone.`
+      */
+    ["com.affine.ai.chat-panel.pictures-left-out"](): string;
+    /**
+      * `The server could not be told that you stopped this answer. It may still finish it.`
+      */
+    ["com.affine.ai.chat-panel.stop-unheard"](): string;
+    /**
+      * `Discard unsaved AI requests?`
+      */
+    ["com.affine.ai.unsaved-requests.title"](): string;
+    /**
+      * `Some AI requests could not be saved and exist only in this tab. If you continue, they will be lost. To keep them, open AI chat and save or export them first.`
+      */
+    ["com.affine.ai.unsaved-requests.message"](): string;
+    /**
+      * `Keep open`
+      */
+    ["com.affine.ai.unsaved-requests.keep"](): string;
+    /**
+      * `Discard and continue`
+      */
+    ["com.affine.ai.unsaved-requests.discard"](): string;
+    /**
+      * `Save as a file`
+      */
+    ["com.affine.ai.chat-panel.draft-export-current"](): string;
+    /**
+      * `Download the draft currently visible here, including unsaved text, available images, selected sources with their files and known missing attachments? The file may contain private content. Nothing is changed or sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-export-current-confirm"](): string;
+    /**
+      * `The draft was exported without the contents of these images or files, because a recovery file holds at most 32 MiB of images and files: {{names}}. Everything else is included.`
+      */
+    ["com.affine.ai.chat-panel.draft-export-omitted"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Open from a file`
+      */
+    ["com.affine.ai.chat-panel.draft-import"](): string;
+    /**
+      * `Review recovered draft`
+      */
+    ["com.affine.ai.chat-panel.draft-import-review"](): string;
+    /**
+      * `Import replaces both the saved draft and the draft visible in the account and conversation shown below. Export unsaved changes first if you want to keep them. Missing attachments remain marked unavailable. Nothing is sent to AI.`
+      */
+    ["com.affine.ai.chat-panel.draft-import-explanation"](): string;
+    /**
+      * `Import reviewed draft`
+      */
+    ["com.affine.ai.chat-panel.draft-import-apply"](): string;
+    /**
+      * `Currently saved`
+      */
+    ["com.affine.ai.chat-panel.draft-review-before"](): string;
+    /**
+      * `Currently visible`
+      */
+    ["com.affine.ai.chat-panel.draft-review-visible"](): string;
+    /**
+      * `Remove image: {{name}}`
+      */
+    ["com.affine.ai.chat-panel.remove-image"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Recovered draft`
+      */
+    ["com.affine.ai.chat-panel.draft-review-after"](): string;
+    /**
+      * `Message`
+      */
+    ["com.affine.ai.chat-panel.draft-field-input"](): string;
+    /**
+      * `Quoted selection`
+      */
+    ["com.affine.ai.chat-panel.draft-field-quote"](): string;
+    /**
+      * `Selected Markdown`
+      */
+    ["com.affine.ai.chat-panel.draft-field-markdown"](): string;
+    /**
+      * `Selection snapshot`
+      */
+    ["com.affine.ai.chat-panel.draft-field-snapshot"](): string;
+    /**
+      * `Selected elements Markdown`
+      */
+    ["com.affine.ai.chat-panel.draft-field-elements"](): string;
+    /**
+      * `Selected HTML (text only)`
+      */
+    ["com.affine.ai.chat-panel.draft-field-html"](): string;
+    /**
+      * `Document references`
+      */
+    ["com.affine.ai.chat-panel.draft-field-docs"](): string;
+    /**
+      * `Attachment references (not file contents)`
+      */
+    ["com.affine.ai.chat-panel.draft-field-references"](): string;
+    /**
+      * `Attachments`
+      */
+    ["com.affine.ai.chat-panel.draft-field-images"](): string;
+    /**
+      * `Selected sources`
+      */
+    ["com.affine.ai.chat-panel.draft-field-sources"](): string;
+    /**
+      * `Document`
+      */
+    ["com.affine.ai.chat-panel.draft-source-doc"](): string;
+    /**
+      * `Tag`
+      */
+    ["com.affine.ai.chat-panel.draft-source-tag"](): string;
+    /**
+      * `Collection`
+      */
+    ["com.affine.ai.chat-panel.draft-source-collection"](): string;
+    /**
+      * `File`
+      */
+    ["com.affine.ai.chat-panel.draft-source-file"](): string;
+    /**
+      * `saved as “{{name}}”`
+      */
+    ["com.affine.ai.chat-panel.draft-source-saved-name"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Could not be checked`
+      */
+    ["com.affine.ai.chat-panel.draft-source-unchecked"](): string;
+    /**
+      * `Some selected sources no longer exist or you can no longer read them. Remove them or check again before sending.`
+      */
+    ["com.affine.ai.chat-panel.sources-unavailable"](): string;
+    /**
+      * `Check again`
+      */
+    ["com.affine.ai.chat-panel.sources-check"](): string;
+    /**
+      * `Checking the selected sources…`
+      */
+    ["com.affine.ai.chat-panel.sources-checking"](): string;
+    /**
+      * `Checked again. Some selected sources are still unavailable.`
+      */
+    ["com.affine.ai.chat-panel.sources-still-unavailable"](): string;
+    /**
+      * `The selected sources are available again.`
+      */
+    ["com.affine.ai.chat-panel.sources-available"](): string;
+    /**
+      * `Remove unavailable sources`
+      */
+    ["com.affine.ai.chat-panel.sources-remove"](): string;
+    /**
+      * `Remove {{name}}`
+      */
+    ["com.affine.ai.chat-panel.source-remove"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.ai.chat-panel.source-remove-short"](): string;
+    /**
+      * `Retry sends the unanswered question with these sources`
+      */
+    ["com.affine.ai.chat-panel.retry-sources"](): string;
+    /**
+      * `Remove {{name}} from the unanswered question`
+      */
+    ["com.affine.ai.chat-panel.retry-source-remove"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Unavailable. Remove it or check again before sending.`
+      */
+    ["com.affine.ai.chat-panel.source-unavailable"](): string;
+    /**
+      * `These sources could not be checked: {{names}}. Nothing was sent and your message is still here. Check your connection and try again.`
+      */
+    ["com.affine.ai.chat-panel.sources-check-failed"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Nothing was sent. These sources no longer exist or you can no longer read them: {{names}}.`
+      */
+    ["com.affine.ai.chat-panel.sources-request-unavailable"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `{{names}} and {{count}} more`
+      */
+    ["com.affine.ai.chat-panel.sources-more"](options: Readonly<{
+        names: string;
+        count: string;
+    }>): string;
+    /**
+      * `Unavailable`
+      */
+    ["com.affine.ai.chat-panel.draft-image-unavailable"](): string;
+    /**
+      * `Signed out`
+      */
+    ["com.affine.ai.chat-panel.draft-signed-out"](): string;
+    /**
+      * `Workspace chat`
+      */
+    ["com.affine.ai.chat-panel.draft-workspace-chat"](): string;
+    /**
+      * `Preparing draft recovery…`
+      */
+    ["com.affine.ai.chat-panel.draft-recovery-pending"](): string;
+    /**
+      * `Cancel recovery`
+      */
+    ["com.affine.ai.chat-panel.draft-recovery-cancel"](): string;
+    /**
+      * `The saved draft changed while you were reviewing. Nothing was imported. Review the recovery file again.`
+      */
+    ["com.affine.ai.chat-panel.draft-import-stale"](): string;
+    /**
+      * `The recovery operation could not complete. The saved draft was not replaced. Use a valid recovery file up to 64 MiB with at most 64 images, 32 MiB of image and file data and 8 million text characters, then review it again.`
+      */
+    ["com.affine.ai.chat-panel.draft-recovery-failed"](): string;
+    /**
+      * `Model options unavailable. Retry`
+      */
+    ["com.affine.ai.chat-panel.model-options-retry"](): string;
+    /**
+      * `New chat`
+      */
+    ["com.affine.ai.chat-panel.new-chat"](): string;
+    /**
+      * `Pin this chat`
+      */
+    ["com.affine.ai.chat-panel.pin"](): string;
+    /**
+      * `Unpin this chat`
+      */
+    ["com.affine.ai.chat-panel.unpin"](): string;
+    /**
+      * `Chat history`
+      */
+    ["com.affine.ai.chat-panel.history"](): string;
+    /**
+      * `Close chat history`
+      */
+    ["com.affine.ai.chat-panel.close-history"](): string;
+    /**
+      * `Empty history`
+      */
+    ["com.affine.ai.chat-panel.empty-history"](): string;
+    /**
+      * `Current document`
+      */
+    ["com.affine.ai.chat-panel.current-document"](): string;
+    /**
+      * `Last 7 days`
+      */
+    ["com.affine.ai.chat-panel.last-7-days"](): string;
+    /**
+      * `Last 30 days`
+      */
+    ["com.affine.ai.chat-panel.last-30-days"](): string;
+    /**
+      * `Older`
+      */
+    ["com.affine.ai.chat-panel.older"](): string;
+    /**
+      * `Delete chat: {{title}}`
+      */
+    ["com.affine.ai.chat-panel.delete-chat"](options: {
+        readonly title: string;
+    }): string;
+    /**
+      * `Open document: {{title}}`
+      */
+    ["com.affine.ai.chat-panel.open-doc"](options: {
+        readonly title: string;
+    }): string;
+    /**
+      * `Close chat tab: {{title}}`
+      */
+    ["com.affine.ai.chat-panel.close-tab"](options: {
+        readonly title: string;
+    }): string;
+    /**
+      * `Message to AI`
+      */
+    ["com.affine.ai.chat-panel.message"](): string;
+    /**
+      * `What are your thoughts?`
+      */
+    ["com.affine.ai.chat-panel.input-placeholder"](): string;
+    /**
+      * `Send message`
+      */
+    ["com.affine.ai.chat-panel.send"](): string;
+    /**
+      * `Stop generating`
+      */
+    ["com.affine.ai.chat-panel.stop"](): string;
+    /**
+      * `Remove quoted selection`
+      */
+    ["com.affine.ai.chat-panel.remove-quote"](): string;
+    /**
+      * `Add context`
+      */
+    ["com.affine.ai.chat-panel.add-context"](): string;
+    /**
+      * `AI preferences`
+      */
+    ["com.affine.ai.chat-panel.preferences"](): string;
+    /**
       * `Embedding {{done}}/{{total}}`
       */
     ["com.affine.ai.chat-panel.embedding-progress"](options: Readonly<{
@@ -983,6 +1467,279 @@ export function useAFFiNEI18N(): {
         readonly count: string;
     }): string;
     /**
+      * `Looking up what your plugins can do`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.discovering"](): string;
+    /**
+      * `Looked up what your plugins can do ({{count}})`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.discovered"](options: {
+        readonly count: string;
+    }): string;
+    /**
+      * `Using a plugin`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.running"](): string;
+    /**
+      * `Used a plugin`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.returned"](): string;
+    /**
+      * `Looked up your plugins`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.listed"](): string;
+    /**
+      * `The plugin could not do this`
+      */
+    ["com.affine.ai.chat-panel.tool.plugin.failed"](): string;
+    /**
+      * `Review changes`
+      */
+    ["com.affine.plugins.ai.review"](): string;
+    /**
+      * `Suggested by {{name}}`
+      */
+    ["com.affine.plugins.ai.owner"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Picture of the drawing`
+      */
+    ["com.affine.plugins.ai.diagram"](): string;
+    /**
+      * `Shapes with a dashed outline are already there.`
+      */
+    ["com.affine.plugins.ai.diagram-note"](): string;
+    /**
+      * `Before`
+      */
+    ["com.affine.plugins.ai.before"](): string;
+    /**
+      * `After`
+      */
+    ["com.affine.plugins.ai.after"](): string;
+    /**
+      * `Apply changes`
+      */
+    ["com.affine.plugins.ai.apply"](): string;
+    /**
+      * `Do not change anything`
+      */
+    ["com.affine.plugins.ai.reject"](): string;
+    /**
+      * `Review action`
+      */
+    ["com.affine.plugins.ai.review-action"](): string;
+    /**
+      * `Do it`
+      */
+    ["com.affine.plugins.ai.confirm"](): string;
+    /**
+      * `Do not do this`
+      */
+    ["com.affine.plugins.ai.reject-action"](): string;
+    /**
+      * `Undo changes`
+      */
+    ["com.affine.plugins.ai.undo"](): string;
+    /**
+      * `Add`
+      */
+    ["com.affine.plugins.ai.add"](): string;
+    /**
+      * `Change`
+      */
+    ["com.affine.plugins.ai.change"](): string;
+    /**
+      * `Move`
+      */
+    ["com.affine.plugins.ai.move"](): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.plugins.ai.remove"](): string;
+    /**
+      * `Details`
+      */
+    ["com.affine.plugins.ai.details"](): string;
+    /**
+      * `See "Details" for the exact values.`
+      */
+    ["com.affine.plugins.ai.more"](): string;
+    /**
+      * `Empty`
+      */
+    ["com.affine.plugins.ai.empty"](): string;
+    /**
+      * `Yes`
+      */
+    ["com.affine.plugins.ai.yes"](): string;
+    /**
+      * `No`
+      */
+    ["com.affine.plugins.ai.no"](): string;
+    /**
+      * `Shape`
+      */
+    ["com.affine.plugins.ai.shape"](): string;
+    /**
+      * `Arrow from “{{from}}” to “{{to}}”`
+      */
+    ["com.affine.plugins.ai.arrow"](options: Readonly<{
+        from: string;
+        to: string;
+    }>): string;
+    /**
+      * `Goes before “{{text}}”`
+      */
+    ["com.affine.plugins.ai.place.before"](options: {
+        readonly text: string;
+    }): string;
+    /**
+      * `Goes after “{{text}}”`
+      */
+    ["com.affine.plugins.ai.place.after"](options: {
+        readonly text: string;
+    }): string;
+    /**
+      * `Goes into “{{text}}”`
+      */
+    ["com.affine.plugins.ai.place.parent"](options: {
+        readonly text: string;
+    }): string;
+    /**
+      * `Goes to another place in this note`
+      */
+    ["com.affine.plugins.ai.place.other"](): string;
+    /**
+      * `Text`
+      */
+    ["com.affine.plugins.ai.field.text"](): string;
+    /**
+      * `Title`
+      */
+    ["com.affine.plugins.ai.field.title"](): string;
+    /**
+      * `Position and size`
+      */
+    ["com.affine.plugins.ai.field.bounds"](): string;
+    /**
+      * `Look`
+      */
+    ["com.affine.plugins.ai.field.style"](): string;
+    /**
+      * `Done`
+      */
+    ["com.affine.plugins.ai.field.checked"](): string;
+    /**
+      * `Favorite`
+      */
+    ["com.affine.plugins.ai.field.favorite"](): string;
+    /**
+      * `Tags`
+      */
+    ["com.affine.plugins.ai.field.tags"](): string;
+    /**
+      * `Link`
+      */
+    ["com.affine.plugins.ai.field.url"](): string;
+    /**
+      * `The server could not be reached, so nothing has been changed. Try again when you are online.`
+      */
+    ["com.affine.plugins.ai.notice.offline"](): string;
+    /**
+      * `The server took too long to answer, so nothing has been changed. Try again.`
+      */
+    ["com.affine.plugins.ai.notice.timeout"](): string;
+    /**
+      * `The changes could not be undone. Nothing else has been changed.`
+      */
+    ["com.affine.plugins.ai.notice.undo-failed"](): string;
+    /**
+      * `The changes in your notes were applied, but then an error stopped the rest.`
+      */
+    ["com.affine.plugins.ai.notice.incomplete"](): string;
+    /**
+      * `Nothing has been done yet.`
+      */
+    ["com.affine.plugins.ai.action.pending"](): string;
+    /**
+      * `Nothing has been done yet. Read what the plugin will do.`
+      */
+    ["com.affine.plugins.ai.action.reviewing"](): string;
+    /**
+      * `The plugin is working…`
+      */
+    ["com.affine.plugins.ai.action.applying"](): string;
+    /**
+      * `Done.`
+      */
+    ["com.affine.plugins.ai.action.applied"](): string;
+    /**
+      * `Undone.`
+      */
+    ["com.affine.plugins.ai.action.undone"](): string;
+    /**
+      * `Nothing was done.`
+      */
+    ["com.affine.plugins.ai.action.rejected"](): string;
+    /**
+      * `The plugin or your account changed meanwhile, so nothing was done. Ask again.`
+      */
+    ["com.affine.plugins.ai.action.stale"](): string;
+    /**
+      * `Nothing was done. This suggestion is no longer open. Ask again.`
+      */
+    ["com.affine.plugins.ai.action.expired"](): string;
+    /**
+      * `The plugin could not finish this action.`
+      */
+    ["com.affine.plugins.ai.action.failed"](): string;
+    /**
+      * `It is not certain whether the changes were made. Check the note.`
+      */
+    ["com.affine.plugins.ai.status.unknown"](): string;
+    /**
+      * `The changes were taken back.`
+      */
+    ["com.affine.plugins.ai.status.undone"](): string;
+    /**
+      * `Nothing has changed yet. Look at the changes first.`
+      */
+    ["com.affine.plugins.ai.status.pending"](): string;
+    /**
+      * `Nothing has changed yet.`
+      */
+    ["com.affine.plugins.ai.status.reviewing"](): string;
+    /**
+      * `Making the changes…`
+      */
+    ["com.affine.plugins.ai.status.applying"](): string;
+    /**
+      * `The changes were made.`
+      */
+    ["com.affine.plugins.ai.status.applied"](): string;
+    /**
+      * `Done. You can undo the changes.`
+      */
+    ["com.affine.plugins.ai.status.applied-undo"](): string;
+    /**
+      * `Nothing was changed.`
+      */
+    ["com.affine.plugins.ai.status.rejected"](): string;
+    /**
+      * `The note or your rights changed meanwhile, so nothing was done. Ask again.`
+      */
+    ["com.affine.plugins.ai.status.stale"](): string;
+    /**
+      * `Nothing was changed. This suggestion is no longer open. Ask again.`
+      */
+    ["com.affine.plugins.ai.status.expired"](): string;
+    /**
+      * `The changes could not be made.`
+      */
+    ["com.affine.plugins.ai.status.failed"](): string;
+    /**
       * `Document`
       */
     ["com.affine.ai.chat-panel.scope.document"](): string;
@@ -1021,9 +1778,113 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.error.selectedSourcesUnavailable"](): string;
     /**
+      * `The server already has this question with its original sources and cannot take it back, so Retry cannot change them. Send it as a new message to use only the sources that are left. The chat can then show the question twice.`
+      */
+    ["com.affine.ai.error.sentSourcesChanged"](): string;
+    /**
+      * `Send as new message`
+      */
+    ["com.affine.ai.error.sendAsNew"](): string;
+    /**
       * `Too many sources or too much content was selected. Select fewer sources and send a new message.`
       */
     ["com.affine.ai.error.selectedSourcesLimitExceeded"](): string;
+    /**
+      * `AI is turned off on this server. The person who runs the server can turn it on.`
+      */
+    ["com.affine.ai.error.off"](): string;
+    /**
+      * `AI needs a key from an AI provider that works. Add or check one in Settings, under Integrations: AI BYOK.`
+      */
+    ["com.affine.ai.error.noProvider"](): string;
+    /**
+      * `AI is not ready in this workspace yet. Ask the owner of the workspace to set it up.`
+      */
+    ["com.affine.ai.error.noProvider.member"](): string;
+    /**
+      * `AI is not set up for a workspace that is only on this device.`
+      */
+    ["com.affine.ai.error.noProvider.local"](): string;
+    /**
+      * `The AI provider does not accept the key. Check the key in Settings, under Integrations: AI BYOK.`
+      */
+    ["com.affine.ai.error.key"](): string;
+    /**
+      * `AI does not work right now, because its key is not accepted. Ask the owner of the workspace to check it.`
+      */
+    ["com.affine.ai.error.key.member"](): string;
+    /**
+      * `The credit at the AI provider is used up. Add credit to your account there, then try again.`
+      */
+    ["com.affine.ai.error.credit"](): string;
+    /**
+      * `AI does not work right now, because its credit is used up. Ask the owner of the workspace to add more.`
+      */
+    ["com.affine.ai.error.credit.member"](): string;
+    /**
+      * `The AI provider gets too many questions at the moment. Wait a minute, then try again.`
+      */
+    ["com.affine.ai.error.limit"](): string;
+    /**
+      * `The AI provider has a problem right now. Wait a few minutes, then try again.`
+      */
+    ["com.affine.ai.error.unavailable"](): string;
+    /**
+      * `The AI provider does not have this AI model. Check the name of the model in Settings, under Integrations: AI BYOK.`
+      */
+    ["com.affine.ai.error.model"](): string;
+    /**
+      * `AI does not work right now, because the AI provider does not have the model that is set. Ask the owner of the workspace to check it.`
+      */
+    ["com.affine.ai.error.model.member"](): string;
+    /**
+      * `The AI provider did not accept this question. Try a shorter one, or ask it in a new chat.`
+      */
+    ["com.affine.ai.error.request"](): string;
+    /**
+      * `The AI provider did not accept this question. Try a shorter one. If this goes on, tell the owner of the workspace.`
+      */
+    ["com.affine.ai.error.request.member"](): string;
+    /**
+      * `This AI model cannot look at pictures. Remove the picture and send your question again, or choose another AI model.`
+      */
+    ["com.affine.ai.error.pictures"](): string;
+    /**
+      * `The server cannot reach the AI provider. Try again. If this goes on, check the server's internet connection and the provider in Settings, under Integrations: AI BYOK.`
+      */
+    ["com.affine.ai.error.unreachable"](): string;
+    /**
+      * `AI cannot be reached right now. Wait a few minutes, then try again. If this goes on, tell the owner of the workspace.`
+      */
+    ["com.affine.ai.error.unreachable.member"](): string;
+    /**
+      * `The connection to the server was lost. Check your internet connection, then try again.`
+      */
+    ["com.affine.ai.error.connection"](): string;
+    /**
+      * `No answer came. Try again.`
+      */
+    ["com.affine.ai.error.timeout"](): string;
+    /**
+      * `There is no answer, because you did not have access at that moment. Try again. If this goes on, ask the owner of the workspace.`
+      */
+    ["com.affine.ai.error.noAccess"](): string;
+    /**
+      * `This question has no answer yet. Try again.`
+      */
+    ["com.affine.ai.error.noAnswer"](): string;
+    /**
+      * `This question was sent or deleted in another tab.`
+      */
+    ["com.affine.ai.error.moved"](): string;
+    /**
+      * `Open AI settings`
+      */
+    ["com.affine.ai.error.openSettings"](): string;
+    /**
+      * `Ask the administrator of this server to turn on AI.`
+      */
+    ["com.affine.ai.error.askAdmin"](): string;
     /**
       * `Retry`
       */
@@ -3148,6 +4009,18 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.mobile.setting.appearance.title"](): string;
     /**
+      * `Open the desktop page`
+      */
+    ["com.affine.mobile.setting.desktop-page"](): string;
+    /**
+      * `It has all settings, import, history and new workspaces.`
+      */
+    ["com.affine.mobile.setting.desktop-page.hint"](): string;
+    /**
+      * `Back to the phone page`
+      */
+    ["com.affine.mobile.setting.desktop-page.back"](): string;
+    /**
       * `Experimental features`
       */
     ["com.affine.mobile.setting.experimental.features"](): string;
@@ -5087,6 +5960,1614 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.peek-view-controls.copy-link"](): string;
     /**
+      * `Plugins`
+      */
+    ["com.affine.plugins.title"](): string;
+    /**
+      * `Plugin data was not imported`
+      */
+    ["com.affine.plugins.archive-title"](): string;
+    /**
+      * `This version of AFFiNE cannot restore plugin data on blocks. Keep the original ZIP and import it again in a version that supports plugin data. Updating AFFiNE alone will not restore the missing data.`
+      */
+    ["com.affine.plugins.archive-recovery"](): string;
+    /**
+      * `Your unsaved text is back.`
+      */
+    ["com.affine.plugins.draft.restored"](): string;
+    /**
+      * `Your unsaved text is back, but what was saved here has changed since. Compare before you save.`
+      */
+    ["com.affine.plugins.draft.changed"](): string;
+    /**
+      * `Start over`
+      */
+    ["com.affine.plugins.draft.discard"](): string;
+    /**
+      * `Discard unsaved work?`
+      */
+    ["com.affine.plugins.unsaved.title"](): string;
+    /**
+      * `These plugins have work that is not saved. If you continue, it will be lost.`
+      */
+    ["com.affine.plugins.unsaved.message"](): string;
+    /**
+      * `{{name}} could not save its last changes on this device.`
+      */
+    ["com.affine.plugins.unsaved.failed"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `changes that could not be saved on this device`
+      */
+    ["com.affine.plugins.unsaved.changes"](): string;
+    /**
+      * `Options`
+      */
+    ["com.affine.plugins.unsaved.options"](): string;
+    /**
+      * `The changes stay in memory until this page closes. Free some storage space and try again, or save them as a file, check it and then choose Discard.`
+      */
+    ["com.affine.plugins.unsaved.help"](): string;
+    /**
+      * `Try again`
+      */
+    ["com.affine.plugins.unsaved.retry"](): string;
+    /**
+      * `Save as file`
+      */
+    ["com.affine.plugins.unsaved.file"](): string;
+    /**
+      * `Discard`
+      */
+    ["com.affine.plugins.unsaved.discard"](): string;
+    /**
+      * `The last file does not have the newest changes. Save as file again to include them.`
+      */
+    ["com.affine.plugins.unsaved.newer"](): string;
+    /**
+      * `Some plugin data could not be copied to the new workspace. The local workspace was kept, so nothing is lost.`
+      */
+    ["com.affine.plugins.unsaved.not-moved"](): string;
+    /**
+      * `Include plugin data for the whole workspace?`
+      */
+    ["com.affine.plugins.workspace-data.export-title"](): string;
+    /**
+      * `The ZIP always contains this page with its plugin data and files. Plugins also keep data for the whole workspace, such as study schedules, and it can mention other pages. Include it in a backup. Leave it out if you want to share the ZIP.`
+      */
+    ["com.affine.plugins.workspace-data.export-message"](): string;
+    /**
+      * `Include`
+      */
+    ["com.affine.plugins.workspace-data.include"](): string;
+    /**
+      * `This page only`
+      */
+    ["com.affine.plugins.workspace-data.page-only"](): string;
+    /**
+      * `Add plugin data for the whole workspace?`
+      */
+    ["com.affine.plugins.workspace-data.import-title"](): string;
+    /**
+      * `This ZIP also contains data that plugins keep for a whole workspace. Everyone in this workspace will receive it. Values that the workspace already has stay as they are. Add it only if you trust the source of the ZIP.`
+      */
+    ["com.affine.plugins.workspace-data.import-message"](): string;
+    /**
+      * `Add`
+      */
+    ["com.affine.plugins.workspace-data.add"](): string;
+    /**
+      * `Skip`
+      */
+    ["com.affine.plugins.workspace-data.skip"](): string;
+    /**
+      * `Plugin host disabled`
+      */
+    ["com.affine.plugins.off"](): string;
+    /**
+      * `Plugin unavailable`
+      */
+    ["com.affine.plugins.unavailable"](): string;
+    /**
+      * `Add plugin`
+      */
+    ["com.affine.plugins.add"](): string;
+    /**
+      * `Server`
+      */
+    ["com.affine.plugins.server"](): string;
+    /**
+      * `{{enabled}} of {{total}} enabled`
+      */
+    ["com.affine.plugins.enabled-count"](options: Readonly<{
+        enabled: string;
+        total: string;
+    }>): string;
+    /**
+      * `Reload to refresh open editors`
+      */
+    ["com.affine.plugins.reload-editors"](): string;
+    /**
+      * `Search plugins`
+      */
+    ["com.affine.plugins.search"](): string;
+    /**
+      * `Search plugins and commands…`
+      */
+    ["com.affine.plugins.search-placeholder"](): string;
+    /**
+      * `Filter plugins`
+      */
+    ["com.affine.plugins.filter"](): string;
+    /**
+      * `All`
+      */
+    ["com.affine.plugins.filter.all"](): string;
+    /**
+      * `Enabled`
+      */
+    ["com.affine.plugins.filter.enabled"](): string;
+    /**
+      * `Disabled`
+      */
+    ["com.affine.plugins.filter.disabled"](): string;
+    /**
+      * `Needs attention`
+      */
+    ["com.affine.plugins.filter.issues"](): string;
+    /**
+      * `No matching plugins`
+      */
+    ["com.affine.plugins.no-match"](): string;
+    /**
+      * `Available from server`
+      */
+    ["com.affine.plugins.available"](): string;
+    /**
+      * `No plugins here yet. Choose Add plugin to connect a catalog or reinstall a plugin.`
+      */
+    ["com.affine.plugins.empty-server"](): string;
+    /**
+      * `{{host}} has a plugin catalog. Each plugin still needs your approval before it runs.`
+      */
+    ["com.affine.plugins.store.offer"](options: {
+        readonly host: string;
+    }): string;
+    /**
+      * `Use the plugins of {{host}}`
+      */
+    ["com.affine.plugins.store.use"](options: {
+        readonly host: string;
+    }): string;
+    /**
+      * `Open a plugin to see its commands, permissions and dependencies.`
+      */
+    ["com.affine.plugins.help"](): string;
+    /**
+      * `Plugins run with the app’s privileges and can read or change all your documents. Enable only code you trust. Changes to a server plugin require approval again.`
+      */
+    ["com.affine.plugins.trust"](): string;
+    /**
+      * `{{name}} details`
+      */
+    ["com.affine.plugins.details"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Details for {{name}}`
+      */
+    ["com.affine.plugins.details-toggle"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Disabling {{name}} also disables {{dependents}}. Continue?`
+      */
+    ["com.affine.plugins.disable-dependents"](options: Readonly<{
+        name: string;
+        dependents: string;
+    }>): string;
+    /**
+      * `Remove {{name}} and its device data? What it saved in the workspace stays until you delete it in the plugin's details.`
+      */
+    ["com.affine.plugins.remove-confirm"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Workspace data`
+      */
+    ["com.affine.plugins.data"](): string;
+    /**
+      * `Workspace data of {{name}}`
+      */
+    ["com.affine.plugins.data.title"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Checking notes: {{done}} of {{total}}`
+      */
+    ["com.affine.plugins.data.checking"](options: Readonly<{
+        done: string;
+        total: string;
+    }>): string;
+    /**
+      * `Deleting. Notes done: {{done}} of {{total}}`
+      */
+    ["com.affine.plugins.data.deleting"](options: Readonly<{
+        done: string;
+        total: string;
+    }>): string;
+    /**
+      * `Nothing of this plugin was found in this workspace.`
+      */
+    ["com.affine.plugins.data.none"](): string;
+    /**
+      * `The workspace data of {{name}} was deleted.`
+      */
+    ["com.affine.plugins.data.deleted"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Values shared by all members`
+      */
+    ["com.affine.plugins.data.shared"](): string;
+    /**
+      * `Workspace settings`
+      */
+    ["com.affine.plugins.data.settings"](): string;
+    /**
+      * `Your own synced values`
+      */
+    ["com.affine.plugins.data.own"](): string;
+    /**
+      * `Values saved with blocks`
+      */
+    ["com.affine.plugins.data.records"](): string;
+    /**
+      * `Notes with such values`
+      */
+    ["com.affine.plugins.data.notes"](): string;
+    /**
+      * `Files`
+      */
+    ["com.affine.plugins.data.files"](): string;
+    /**
+      * `Size without files`
+      */
+    ["com.affine.plugins.data.size"](): string;
+    /**
+      * `Deleting this data removes it for every member and cannot be undone. The blocks and text of your notes stay. Members who still use the plugin can add new data, and the history of a note keeps earlier data.`
+      */
+    ["com.affine.plugins.data.warning"](): string;
+    /**
+      * `The files stay. Those that nothing else uses are then listed under Unused blobs in the workspace storage settings.`
+      */
+    ["com.affine.plugins.data.files-stay"](): string;
+    /**
+      * `These notes could not be checked or changed, and may still have data:`
+      */
+    ["com.affine.plugins.data.left"](): string;
+    /**
+      * `not on this device yet`
+      */
+    ["com.affine.plugins.data.left.missing"](): string;
+    /**
+      * `no permission`
+      */
+    ["com.affine.plugins.data.left.denied"](): string;
+    /**
+      * `could not be read or saved`
+      */
+    ["com.affine.plugins.data.left.failed"](): string;
+    /**
+      * `and {{count}} more`
+      */
+    ["com.affine.plugins.data.left.more"](options: {
+        readonly count: string;
+    }): string;
+    /**
+      * `To delete it, type {{name}}`
+      */
+    ["com.affine.plugins.data.confirm"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Delete data`
+      */
+    ["com.affine.plugins.data.delete"](): string;
+    /**
+      * `Only an owner or admin of the workspace can delete this data.`
+      */
+    ["com.affine.plugins.data.owners"](): string;
+    /**
+      * `The server cannot be reached, so nothing was deleted. Try again when you are online.`
+      */
+    ["com.affine.plugins.data.offline"](): string;
+    /**
+      * `The server has not answered yet. Nothing is deleted until it does.`
+      */
+    ["com.affine.plugins.data.waiting"](): string;
+    /**
+      * `Other plugins with data in this workspace`
+      */
+    ["com.affine.plugins.data.unlisted"](): string;
+    /**
+      * `{{dependents}} will be unavailable.`
+      */
+    ["com.affine.plugins.remove-dependents"](options: {
+        readonly dependents: string;
+    }): string;
+    /**
+      * `Remove`
+      */
+    ["com.affine.plugins.remove"](): string;
+    /**
+      * `Reload`
+      */
+    ["com.affine.plugins.reload"](): string;
+    /**
+      * `What this plugin may do`
+      */
+    ["com.affine.plugins.permissions"](): string;
+    /**
+      * `What you allow or refuse here applies to this device only.`
+      */
+    ["com.affine.plugins.permissions.device"](): string;
+    /**
+      * `Requires:`
+      */
+    ["com.affine.plugins.requires"](): string;
+    /**
+      * `Used by:`
+      */
+    ["com.affine.plugins.used-by"](): string;
+    /**
+      * `Enter an HTTPS catalog URL without credentials, a query or a fragment.`
+      */
+    ["com.affine.plugins.server-invalid"](): string;
+    /**
+      * `Load the plugin catalog from {{origin}}? You’ll need to approve each plugin and update before it runs.`
+      */
+    ["com.affine.plugins.server-confirm"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `Plugin catalog`
+      */
+    ["com.affine.plugins.server-title"](): string;
+    /**
+      * `Paste an HTTPS catalog directory or index.json URL. A server address alone uses /plugins/. After reload, choose which plugins to install.`
+      */
+    ["com.affine.plugins.server-help"](): string;
+    /**
+      * `HTTPS catalog URL`
+      */
+    ["com.affine.plugins.origin"](): string;
+    /**
+      * `Disconnect and reload`
+      */
+    ["com.affine.plugins.disconnect"](): string;
+    /**
+      * `Reinstall`
+      */
+    ["com.affine.plugins.reinstall"](): string;
+    /**
+      * `Save and reload`
+      */
+    ["com.affine.plugins.save-reload"](): string;
+    /**
+      * `Install`
+      */
+    ["com.affine.plugins.install"](): string;
+    /**
+      * `Choose a value`
+      */
+    ["com.affine.plugins.choose-value"](): string;
+    /**
+      * `Enter valid JSON`
+      */
+    ["com.affine.plugins.invalid-json"](): string;
+    /**
+      * `Settings saved`
+      */
+    ["com.affine.plugins.settings-saved"](): string;
+    /**
+      * `This setting needs a value`
+      */
+    ["com.affine.plugins.setting.required"](): string;
+    /**
+      * `Enter a number`
+      */
+    ["com.affine.plugins.setting.number"](): string;
+    /**
+      * `Enter a whole number`
+      */
+    ["com.affine.plugins.setting.integer"](): string;
+    /**
+      * `Enter {{limit}} or more`
+      */
+    ["com.affine.plugins.setting.minimum"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `Enter {{limit}} or less`
+      */
+    ["com.affine.plugins.setting.maximum"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `Enter at least {{limit}} characters`
+      */
+    ["com.affine.plugins.setting.min-length"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `Enter at most {{limit}} characters`
+      */
+    ["com.affine.plugins.setting.max-length"](options: {
+        readonly limit: string;
+    }): string;
+    /**
+      * `This does not have the expected format`
+      */
+    ["com.affine.plugins.setting.format"](): string;
+    /**
+      * `This value is not allowed: {{reason}}`
+      */
+    ["com.affine.plugins.setting.invalid"](options: {
+        readonly reason: string;
+    }): string;
+    /**
+      * `Not set`
+      */
+    ["com.affine.plugins.setting.not-set"](): string;
+    /**
+      * `Saved. Type here to replace it.`
+      */
+    ["com.affine.plugins.setting.stored"](): string;
+    /**
+      * `Clear`
+      */
+    ["com.affine.plugins.setting.clear"](): string;
+    /**
+      * `Clear {{name}}`
+      */
+    ["com.affine.plugins.setting.clear-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Workspace settings (shared)`
+      */
+    ["com.affine.plugins.workspace-settings"](): string;
+    /**
+      * `Others use a newer version of this plugin. What you change here applies to your version only.`
+      */
+    ["com.affine.plugins.workspace-settings-newer"](): string;
+    /**
+      * `Save settings`
+      */
+    ["com.affine.plugins.save-settings"](): string;
+    /**
+      * `Selected text`
+      */
+    ["com.affine.plugins.selected-text"](): string;
+    /**
+      * `Performance`
+      */
+    ["com.affine.plugins.performance.title"](): string;
+    /**
+      * `{{subscriptions}} subscriptions · {{running}} running · {{queued}} queued · {{stalled}} not stopping`
+      */
+    ["com.affine.plugins.performance.summary"](options: Readonly<{
+        subscriptions: string;
+        running: string;
+        queued: string;
+        stalled: string;
+    }>): string;
+    /**
+      * `running`
+      */
+    ["com.affine.plugins.performance.running"](): string;
+    /**
+      * `queued`
+      */
+    ["com.affine.plugins.performance.queued"](): string;
+    /**
+      * `cancelled, not stopping`
+      */
+    ["com.affine.plugins.performance.stalled"](): string;
+    /**
+      * `{{done}} of {{total}}`
+      */
+    ["com.affine.plugins.performance.done-of"](options: Readonly<{
+        done: string;
+        total: string;
+    }>): string;
+    /**
+      * `Operation`
+      */
+    ["com.affine.plugins.performance.operation"](): string;
+    /**
+      * `Calls`
+      */
+    ["com.affine.plugins.performance.calls"](): string;
+    /**
+      * `Errors`
+      */
+    ["com.affine.plugins.performance.errors"](): string;
+    /**
+      * `Median`
+      */
+    ["com.affine.plugins.performance.median"](): string;
+    /**
+      * `95th percentile`
+      */
+    ["com.affine.plugins.performance.p95"](): string;
+    /**
+      * `Slowest`
+      */
+    ["com.affine.plugins.performance.slowest"](): string;
+    /**
+      * `Blocked`
+      */
+    ["com.affine.plugins.performance.blocked"](): string;
+    /**
+      * `Refresh`
+      */
+    ["com.affine.plugins.performance.refresh"](): string;
+    /**
+      * `Copy report`
+      */
+    ["com.affine.plugins.performance.copy"](): string;
+    /**
+      * `Report copied`
+      */
+    ["com.affine.plugins.performance.copied"](): string;
+    /**
+      * `SDK {{version}}`
+      */
+    ["com.affine.plugins.sdk-version"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Optional: {{names}}`
+      */
+    ["com.affine.plugins.optional"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Roll back to {{version}}`
+      */
+    ["com.affine.plugins.rollback-to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Server {{server}}`
+      */
+    ["com.affine.plugins.permission.new-server"](options: {
+        readonly server: string;
+    }): string;
+    /**
+      * `AI action {{id}} ({{kind}})`
+      */
+    ["com.affine.plugins.permission.new-ai-action"](options: Readonly<{
+        id: string;
+        kind: string;
+    }>): string;
+    /**
+      * `AI action {{id}} ({{kind}}, uses the network)`
+      */
+    ["com.affine.plugins.permission.new-ai-action-network"](options: Readonly<{
+        id: string;
+        kind: string;
+    }>): string;
+    /**
+      * `Some plugin data on this device is from before accounts were kept separate.`
+      */
+    ["com.affine.plugins.shared-data.notice"](): string;
+    /**
+      * `Review`
+      */
+    ["com.affine.plugins.shared-data.review"](): string;
+    /**
+      * `Whose plugin data is this?`
+      */
+    ["com.affine.plugins.shared-data.title"](): string;
+    /**
+      * `Keep separate`
+      */
+    ["com.affine.plugins.shared-data.separate"](): string;
+    /**
+      * `Use for this account`
+      */
+    ["com.affine.plugins.shared-data.use"](): string;
+    /**
+      * `Moving plugin data…`
+      */
+    ["com.affine.plugins.shared-data.moving"](): string;
+    /**
+      * `{{total}} saved values stayed separate, because this account already has its own. Everything else was moved.`
+      */
+    ["com.affine.plugins.shared-data.left"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `The data could not be moved. Nothing was lost. Try again.`
+      */
+    ["com.affine.plugins.shared-data.failed"](): string;
+    /**
+      * `Plugins on this device used to share their settings and drafts between accounts. Each account now has its own.`
+      */
+    ["com.affine.plugins.shared-data.why"](): string;
+    /**
+      * `Plugins with older data: {{names}}`
+      */
+    ["com.affine.plugins.shared-data.plugins"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Account: {{account}}`
+      */
+    ["com.affine.plugins.shared-data.account"](options: {
+        readonly account: string;
+    }): string;
+    /**
+      * `Use the older data for this account only if it is yours. Other accounts can no longer choose it afterwards. If you keep it separate, it stays on this device and you can decide later in Settings → Plugins.`
+      */
+    ["com.affine.plugins.shared-data.consequence"](): string;
+    /**
+      * `sortable`
+      */
+    ["com.affine.plugins.sort.roledescription"](): string;
+    /**
+      * `Press Space to pick it up. Use the arrow keys to move it, Space to drop it and Escape to cancel.`
+      */
+    ["com.affine.plugins.sort.instructions"](): string;
+    /**
+      * `{{name}} picked up, item {{position}} of {{total}}.`
+      */
+    ["com.affine.plugins.sort.lifted"](options: Readonly<{
+        name: string;
+        position: string;
+        total: string;
+    }>): string;
+    /**
+      * `{{name}} at position {{position}} of {{total}}.`
+      */
+    ["com.affine.plugins.sort.moved"](options: Readonly<{
+        name: string;
+        position: string;
+        total: string;
+    }>): string;
+    /**
+      * `{{name}} at position {{position}} of {{total}} in {{list}}.`
+      */
+    ["com.affine.plugins.sort.moved-list"](options: Readonly<{
+        name: string;
+        position: string;
+        total: string;
+        list: string;
+    }>): string;
+    /**
+      * `{{name}} dropped.`
+      */
+    ["com.affine.plugins.sort.dropped"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Moving {{name}} cancelled.`
+      */
+    ["com.affine.plugins.sort.cancelled"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Block actions`
+      */
+    ["com.affine.plugins.block-actions"](): string;
+    /**
+      * `Add a line`
+      */
+    ["com.affine.plugins.block-add-line"](): string;
+    /**
+      * `Close`
+      */
+    ["com.affine.plugins.close"](): string;
+    /**
+      * `Plugin commands`
+      */
+    ["com.affine.plugins.commands"](): string;
+    /**
+      * `Change`
+      */
+    ["com.affine.plugins.shortcut.change"](): string;
+    /**
+      * `Change the shortcut for {{name}}`
+      */
+    ["com.affine.plugins.shortcut.change-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Remove the shortcut for {{name}}`
+      */
+    ["com.affine.plugins.shortcut.remove-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Reset`
+      */
+    ["com.affine.plugins.shortcut.reset"](): string;
+    /**
+      * `Reset the shortcut for {{name}}`
+      */
+    ["com.affine.plugins.shortcut.reset-for"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Press the new shortcut`
+      */
+    ["com.affine.plugins.shortcut.press"](): string;
+    /**
+      * `Hold Ctrl, Alt or Command, or use a function key`
+      */
+    ["com.affine.plugins.shortcut.modifier"](): string;
+    /**
+      * `Off, because {{name}} uses these keys`
+      */
+    ["com.affine.plugins.shortcut.conflict"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `While you type in a note, AFFiNE uses these keys itself`
+      */
+    ["com.affine.plugins.shortcut.note"](): string;
+    /**
+      * `Unknown keys, so this shortcut does nothing`
+      */
+    ["com.affine.plugins.shortcut.invalid"](): string;
+    /**
+      * `Find a command`
+      */
+    ["com.affine.plugins.find-command"](): string;
+    /**
+      * `No matching commands`
+      */
+    ["com.affine.plugins.no-commands"](): string;
+    /**
+      * `Document changed`
+      */
+    ["com.affine.plugins.doc-changed"](): string;
+    /**
+      * `Nothing was inserted, because you have moved on. Try again.`
+      */
+    ["com.affine.plugins.transfer-lost"](): string;
+    /**
+      * `Action unavailable`
+      */
+    ["com.affine.plugins.action-unavailable"](): string;
+    /**
+      * `Editor extensions changed. Reload to update open editors.`
+      */
+    ["com.affine.plugins.reload-notice"](): string;
+    /**
+      * `Disabled after three failed starts`
+      */
+    ["com.affine.plugins.failed-starts"](): string;
+    /**
+      * `Turned off because AFFiNE froze, closed or reloaded twice while this plugin was starting`
+      */
+    ["com.affine.plugins.crashed-starts"](): string;
+    /**
+      * `Turned off, because AFFiNE froze, closed or reloaded twice while they were starting: {{names}}`
+      */
+    ["com.affine.plugins.crashed-notice"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `AFFiNE was closed several times before it had finished starting. If you closed it yourself or your device is slow, nothing is wrong. Turn the plugins on again.`
+      */
+    ["com.affine.plugins.unclear-notice"](): string;
+    /**
+      * `AFFiNE had trouble while plugins were starting. To find out which one it was, these start one after the other: {{names}}`
+      */
+    ["com.affine.plugins.in-turn"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Leave off`
+      */
+    ["com.affine.plugins.leave-off"](): string;
+    /**
+      * `Could not reach {{server}}. Check the address and the connection. If the server has a certificate of its own, this device has to trust it first`
+      */
+    ["com.affine.plugins.unreachable"](options: {
+        readonly server: string;
+    }): string;
+    /**
+      * `Plugin catalog unavailable: {{reason}}`
+      */
+    ["com.affine.plugins.catalog-unavailable"](options: {
+        readonly reason: string;
+    }): string;
+    /**
+      * `Using the saved plugin catalog: {{reason}}`
+      */
+    ["com.affine.plugins.catalog-saved"](options: {
+        readonly reason: string;
+    }): string;
+    /**
+      * `The plugins on this server were made for an earlier version of AFFiNE, so they do not run in this app. Your notes work as usual. Your plugins come back when the server has the newer ones.`
+      */
+    ["com.affine.plugins.earlier-server"](): string;
+    /**
+      * `Turn on and reload`
+      */
+    ["com.affine.plugins.start-again"](): string;
+    /**
+      * `Not loaded in time: {{names}}. Reload to start.`
+      */
+    ["com.affine.plugins.slow-start"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Waits for {{name}}, which is not running`
+      */
+    ["com.affine.plugins.blocked"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Changed in another window and stopped here: {{names}}`
+      */
+    ["com.affine.plugins.changed-elsewhere"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Plugins are off`
+      */
+    ["com.affine.plugins.safe.title"](): string;
+    /**
+      * `AFFiNE started without plugins, so none of their code runs. Turn off or remove the plugin that caused trouble, then restart.`
+      */
+    ["com.affine.plugins.safe.help"](): string;
+    /**
+      * `Restart with plugins`
+      */
+    ["com.affine.plugins.safe.restart"](): string;
+    /**
+      * `Reading the installed plugins…`
+      */
+    ["com.affine.plugins.safe.loading"](): string;
+    /**
+      * `No plugins are installed on this device.`
+      */
+    ["com.affine.plugins.safe.empty"](): string;
+    /**
+      * `Errors ({{total}})`
+      */
+    ["com.affine.plugins.errors"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `The last errors since the app started. They stay on this device unless you copy them.`
+      */
+    ["com.affine.plugins.errors.help"](): string;
+    /**
+      * `Copy errors`
+      */
+    ["com.affine.plugins.errors.copy"](): string;
+    /**
+      * `Errors copied`
+      */
+    ["com.affine.plugins.errors.copied"](): string;
+    /**
+      * `Choose`
+      */
+    ["com.affine.plugins.choose"](): string;
+    /**
+      * `No matches`
+      */
+    ["com.affine.plugins.no-matches"](): string;
+    /**
+      * `Suggestions`
+      */
+    ["com.affine.plugins.suggestions"](): string;
+    /**
+      * `Search…`
+      */
+    ["com.affine.plugins.search-options"](): string;
+    /**
+      * `Filter options`
+      */
+    ["com.affine.plugins.filter-options"](): string;
+    /**
+      * `OK`
+      */
+    ["com.affine.plugins.ok"](): string;
+    /**
+      * `Sign in to {{host}}`
+      */
+    ["com.affine.plugins.sign-in.title"](options: {
+        readonly host: string;
+    }): string;
+    /**
+      * `Finish signing in on the page that just opened. {{plugin}} continues when you are done.`
+      */
+    ["com.affine.plugins.sign-in.waiting"](options: {
+        readonly plugin: string;
+    }): string;
+    /**
+      * `The browser blocked the sign-in page. {{plugin}} wants to open {{host}}.`
+      */
+    ["com.affine.plugins.sign-in.blocked"](options: Readonly<{
+        plugin: string;
+        host: string;
+    }>): string;
+    /**
+      * `Open sign-in page`
+      */
+    ["com.affine.plugins.sign-in.open"](): string;
+    /**
+      * `Allow {{name}} to contact {{host}}?`
+      */
+    ["com.affine.plugins.permission.server"](options: Readonly<{
+        name: string;
+        host: string;
+    }>): string;
+    /**
+      * `Allow {{name}} to do more?`
+      */
+    ["com.affine.plugins.permission.capability"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Allow`
+      */
+    ["com.affine.plugins.permission.allow"](): string;
+    /**
+      * `Don’t allow`
+      */
+    ["com.affine.plugins.permission.refuse"](): string;
+    /**
+      * `It sees all notes on this device, also those that are not open, and your name, account ID and picture.`
+      */
+    ["com.affine.plugins.permission.read"](): string;
+    /**
+      * `It can change or delete your notes and other data that syncs with your workspaces.`
+      */
+    ["com.affine.plugins.permission.write"](): string;
+    /**
+      * `It saves data on this device and in your workspaces, and can read files attached to your notes.`
+      */
+    ["com.affine.plugins.permission.storage"](): string;
+    /**
+      * `It contacts servers and can send them anything it can read.`
+      */
+    ["com.affine.plugins.permission.net"](): string;
+    /**
+      * `It sends text and files that it chooses to the AI, and may use up your AI quota.`
+      */
+    ["com.affine.plugins.permission.ai-generate"](): string;
+    /**
+      * `AI chat can use its actions, and the results can contain your notes and data that the plugin keeps.`
+      */
+    ["com.affine.plugins.permission.ai-tools"](): string;
+    /**
+      * `The AI chooses what is sent, and text in a note can influence it.`
+      */
+    ["com.affine.plugins.permission.ai-tools-network"](): string;
+    /**
+      * `It sees the names and pictures of the other members.`
+      */
+    ["com.affine.plugins.permission.members-read"](): string;
+    /**
+      * `It sees the comments on your notes and the names of those who wrote them.`
+      */
+    ["com.affine.plugins.permission.comments-read"](): string;
+    /**
+      * `It can add, change, resolve and remove comments in your name.`
+      */
+    ["com.affine.plugins.permission.comments-write"](): string;
+    /**
+      * `{{tool}} (contacts servers)`
+      */
+    ["com.affine.plugins.permission.tool-network"](options: {
+        readonly tool: string;
+    }): string;
+    /**
+      * `Servers: {{servers}}.`
+      */
+    ["com.affine.plugins.permission.servers"](options: {
+        readonly servers: string;
+    }): string;
+    /**
+      * `It asks you before it contacts any other server.`
+      */
+    ["com.affine.plugins.permission.other-servers"](): string;
+    /**
+      * `AI actions: {{actions}}.`
+      */
+    ["com.affine.plugins.permission.ai-actions"](options: {
+        readonly actions: string;
+    }): string;
+    /**
+      * `Asks you first: {{permission}}`
+      */
+    ["com.affine.plugins.permission.asks"](options: {
+        readonly permission: string;
+    }): string;
+    /**
+      * `Technical details`
+      */
+    ["com.affine.plugins.technical-details"](): string;
+    /**
+      * `Always on`
+      */
+    ["com.affine.plugins.permission.always"](): string;
+    /**
+      * `Asks first`
+      */
+    ["com.affine.plugins.permission.asks-first"](): string;
+    /**
+      * `Details`
+      */
+    ["com.affine.plugins.permission.details"](): string;
+    /**
+      * `Technical name: {{name}}`
+      */
+    ["com.affine.plugins.permission.technical"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Read your notes`
+      */
+    ["com.affine.plugins.permission.name.read"](): string;
+    /**
+      * `Change your notes`
+      */
+    ["com.affine.plugins.permission.name.write"](): string;
+    /**
+      * `Keep its own data`
+      */
+    ["com.affine.plugins.permission.name.storage"](): string;
+    /**
+      * `Use the internet`
+      */
+    ["com.affine.plugins.permission.name.net"](): string;
+    /**
+      * `Contact {{host}}`
+      */
+    ["com.affine.plugins.permission.name.server"](options: {
+        readonly host: string;
+    }): string;
+    /**
+      * `Use AI`
+      */
+    ["com.affine.plugins.permission.name.ai-generate"](): string;
+    /**
+      * `Work in AI chat`
+      */
+    ["com.affine.plugins.permission.name.ai-tools"](): string;
+    /**
+      * `Contact servers from AI chat`
+      */
+    ["com.affine.plugins.permission.name.ai-tools-network"](): string;
+    /**
+      * `See who is in your workspaces`
+      */
+    ["com.affine.plugins.permission.name.members-read"](): string;
+    /**
+      * `Read comments`
+      */
+    ["com.affine.plugins.permission.name.comments-read"](): string;
+    /**
+      * `Write comments as you`
+      */
+    ["com.affine.plugins.permission.name.comments-write"](): string;
+    /**
+      * `Every plugin can do this.`
+      */
+    ["com.affine.plugins.permission.read-details"](): string;
+    /**
+      * `The results go to your AI provider. Edits require separate confirmation.`
+      */
+    ["com.affine.plugins.permission.ai-tools-details"](): string;
+    /**
+      * `New installation`
+      */
+    ["com.affine.plugins.review.install"](): string;
+    /**
+      * `Turn on again. You have approved this version before.`
+      */
+    ["com.affine.plugins.review.enable"](): string;
+    /**
+      * `Newer version.`
+      */
+    ["com.affine.plugins.review.upgrade"](): string;
+    /**
+      * `This version is older than the one you have.`
+      */
+    ["com.affine.plugins.review.downgrade"](): string;
+    /**
+      * `The permissions that you turned on for it are off after this update.`
+      */
+    ["com.affine.plugins.review.resets"](): string;
+    /**
+      * `Same version number, but different files.`
+      */
+    ["com.affine.plugins.review.rebuild"](): string;
+    /**
+      * `Needed by another plugin in this list.`
+      */
+    ["com.affine.plugins.review.required"](): string;
+    /**
+      * `Needs one of the other new versions. Tick it to update it as well.`
+      */
+    ["com.affine.plugins.review.dependent"](): string;
+    /**
+      * `Was turned off together with a plugin in this list.`
+      */
+    ["com.affine.plugins.review.restored"](): string;
+    /**
+      * `It stays turned off.`
+      */
+    ["com.affine.plugins.review.stays-off"](): string;
+    /**
+      * `New permissions:`
+      */
+    ["com.affine.plugins.review.new-permissions"](): string;
+    /**
+      * `Changes to requirements`
+      */
+    ["com.affine.plugins.review.requirements"](): string;
+    /**
+      * `ID`
+      */
+    ["com.affine.plugins.review.id"](): string;
+    /**
+      * `Type`
+      */
+    ["com.affine.plugins.review.tier"](): string;
+    /**
+      * `Source`
+      */
+    ["com.affine.plugins.review.source"](): string;
+    /**
+      * `Fingerprint`
+      */
+    ["com.affine.plugins.review.fingerprint"](): string;
+    /**
+      * `Written by the publisher, not checked by AFFiNE`
+      */
+    ["com.affine.plugins.review.publisher"](): string;
+    /**
+      * `{{name}} will stop: it needs {{provider}} {{range}}, and this change leaves {{version}}.`
+      */
+    ["com.affine.plugins.review.breaks"](options: Readonly<{
+        name: string;
+        provider: string;
+        range: string;
+        version: string;
+    }>): string;
+    /**
+      * `AFFiNE may load again to finish this. You then come back here.`
+      */
+    ["com.affine.plugins.review.may-reload"](): string;
+    /**
+      * `You approved it for an earlier version of AFFiNE, so it waits for your approval once more. Nothing is lost: what it saved is still there.`
+      */
+    ["com.affine.plugins.review.earlier"](): string;
+    /**
+      * `Waits for your decision about {{name}} {{version}}`
+      */
+    ["com.affine.plugins.update.provider"](options: Readonly<{
+        name: string;
+        version: string;
+    }>): string;
+    /**
+      * `Your plugin server marked this version as unsafe, so it does not run.`
+      */
+    ["com.affine.plugins.update.revoked"](): string;
+    /**
+      * `Your plugin server marked version {{version}} as unsafe, so it does not run.`
+      */
+    ["com.affine.plugins.update.revoked-before"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Version {{version}} is paused until you update or keep it.`
+      */
+    ["com.affine.plugins.update.paused"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Version {{version}} was made for an earlier version of AFFiNE and does not run any more. Update to use this plugin again. What it saved is still there.`
+      */
+    ["com.affine.plugins.update.earlier"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `You keep version {{version}}. New versions do not replace it until you update.`
+      */
+    ["com.affine.plugins.update.held"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Version {{version}} does not run here: {{reason}}. The version you approved keeps running.`
+      */
+    ["com.affine.plugins.update.incompatible"](options: Readonly<{
+        version: string;
+        reason: string;
+    }>): string;
+    /**
+      * `Version {{version}} is available. Reload to review it.`
+      */
+    ["com.affine.plugins.update.published"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Your plugin server no longer offers this plugin. It stops when AFFiNE reloads.`
+      */
+    ["com.affine.plugins.update.unlisted"](): string;
+    /**
+      * `Update`
+      */
+    ["com.affine.plugins.update.update"](): string;
+    /**
+      * `Update to {{version}}`
+      */
+    ["com.affine.plugins.update.to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `{{version}}, installed on {{date}}`
+      */
+    ["com.affine.plugins.update.installed-on"](options: Readonly<{
+        version: string;
+        date: string;
+    }>): string;
+    /**
+      * `{{version}} (different files)`
+      */
+    ["com.affine.plugins.update.other-files"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Roll back`
+      */
+    ["com.affine.plugins.update.roll-back"](): string;
+    /**
+      * `Roll back to {{version}}`
+      */
+    ["com.affine.plugins.update.roll-back-to"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Only the plugin’s code changes. Older versions may not read newer data.`
+      */
+    ["com.affine.plugins.update.older-data"](): string;
+    /**
+      * `Keep version {{version}}`
+      */
+    ["com.affine.plugins.update.keep"](options: {
+        readonly version: string;
+    }): string;
+    /**
+      * `Check for updates`
+      */
+    ["com.affine.plugins.update.check"](): string;
+    /**
+      * `No new versions`
+      */
+    ["com.affine.plugins.update.none-found"](): string;
+    /**
+      * `New versions: {{total}}. Reload to review them.`
+      */
+    ["com.affine.plugins.update.found"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Reload to finish your changes.`
+      */
+    ["com.affine.plugins.update.reload"](): string;
+    /**
+      * `Updates ({{total}})`
+      */
+    ["com.affine.plugins.update.filter"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Updates available ({{total}})`
+      */
+    ["com.affine.plugins.update.available"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Review all updates`
+      */
+    ["com.affine.plugins.update.review-all"](): string;
+    /**
+      * `Installed`
+      */
+    ["com.affine.plugins.update.installed"](): string;
+    /**
+      * `No longer offered`
+      */
+    ["com.affine.plugins.update.withdrawn"](): string;
+    /**
+      * `Your plugin server no longer offers this plugin, so it does not run. Its data stays on this device until you remove it.`
+      */
+    ["com.affine.plugins.update.withdrawn-help"](): string;
+    /**
+      * `{{total}} plugin updates`
+      */
+    ["com.affine.plugins.update.badge"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Review`
+      */
+    ["com.affine.plugins.update.review"](): string;
+    /**
+      * `Marked as unsafe by your plugin server and stopped: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.revoked"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `No longer offered by your plugin server: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.withdrawn"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Updates need your approval. Paused until you decide: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.paused"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Updates available: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.available"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `New versions available: {{names}}`
+      */
+    ["com.affine.plugins.update.notice.published"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Trust {{name}} {{version}} ({{id}})?`
+      */
+    ["com.affine.plugins.trust-install"](options: Readonly<{
+        name: string;
+        version: string;
+        id: string;
+    }>): string;
+    /**
+      * `A new version of {{name}} waits for your approval.`
+      */
+    ["com.affine.plugins.view.approval"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `It is signed with another publisher key than the version you approved, so it does not run.`
+      */
+    ["com.affine.plugins.publisher.changed"](): string;
+    /**
+      * `It is not signed, although the version you approved was, so it does not run.`
+      */
+    ["com.affine.plugins.publisher.unsigned"](): string;
+    /**
+      * `This device cannot check its publisher signature, although it checked the version you approved, so it does not run.`
+      */
+    ["com.affine.plugins.publisher.unchecked"](): string;
+    /**
+      * `Signed. AFFiNE remembers this key and stops updates that are not signed with it. The key does not tell who the publisher is.`
+      */
+    ["com.affine.plugins.publisher.first"](): string;
+    /**
+      * `Signed with the same key as the version you approved.`
+      */
+    ["com.affine.plugins.publisher.same"](): string;
+    /**
+      * `Signed, but this device cannot check signatures.`
+      */
+    ["com.affine.plugins.publisher.cannot-check"](): string;
+    /**
+      * `Not signed.`
+      */
+    ["com.affine.plugins.publisher.not-signed"](): string;
+    /**
+      * `Publisher key`
+      */
+    ["com.affine.plugins.publisher.key"](): string;
+    /**
+      * `Trust the new publisher`
+      */
+    ["com.affine.plugins.publisher.trust"](): string;
+    /**
+      * `The new release of {{name}} is not from the publisher that you approved before. Its code can read your notes and the data that {{name}} saved. Continue only if you know why this changed.`
+      */
+    ["com.affine.plugins.publisher.trust-confirm"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Author`
+      */
+    ["com.affine.plugins.publisher.author"](): string;
+    /**
+      * `Homepage`
+      */
+    ["com.affine.plugins.publisher.homepage"](): string;
+    /**
+      * `Source code`
+      */
+    ["com.affine.plugins.publisher.repository"](): string;
+    /**
+      * `License`
+      */
+    ["com.affine.plugins.publisher.license"](): string;
+    /**
+      * `Developer mode`
+      */
+    ["com.affine.plugins.developer.title"](): string;
+    /**
+      * `Load the plugins that a server on this device publishes, such as affine-plugin dev --serve. Each new build then runs without a new approval.`
+      */
+    ["com.affine.plugins.developer.help"](): string;
+    /**
+      * `Server address`
+      */
+    ["com.affine.plugins.developer.address"](): string;
+    /**
+      * `Enter an http:// address on this device: localhost, 127.0.0.1 or [::1].`
+      */
+    ["com.affine.plugins.developer.invalid"](): string;
+    /**
+      * `Connect`
+      */
+    ["com.affine.plugins.developer.connect"](): string;
+    /**
+      * `Leave developer mode`
+      */
+    ["com.affine.plugins.developer.leave"](): string;
+    /**
+      * `Load plugins from {{origin}}?`
+      */
+    ["com.affine.plugins.developer.review-title"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `Every new build from this address runs without asking, until it wants more access. It replaces the installed plugin with the same ID and can use its saved data, settings and secrets. Leaving developer mode brings the installed version back.`
+      */
+    ["com.affine.plugins.developer.review-note"](): string;
+    /**
+      * `Load`
+      */
+    ["com.affine.plugins.developer.load"](): string;
+    /**
+      * `Development`
+      */
+    ["com.affine.plugins.developer.badge"](): string;
+    /**
+      * `Developer mode: {{names}} from {{origin}}`
+      */
+    ["com.affine.plugins.developer.banner"](options: Readonly<{
+        names: string;
+        origin: string;
+    }>): string;
+    /**
+      * `Developer mode: {{origin}} does not answer`
+      */
+    ["com.affine.plugins.developer.offline"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `Could not reach {{origin}}. Is affine-plugin dev --serve running? If the browser asked about your local network, allow it.`
+      */
+    ["com.affine.plugins.developer.unreachable"](options: {
+        readonly origin: string;
+    }): string;
+    /**
+      * `Review {{names}} from the developer server: it is new or asks for more access.`
+      */
+    ["com.affine.plugins.developer.access"](options: {
+        readonly names: string;
+    }): string;
+    /**
+      * `Review`
+      */
+    ["com.affine.plugins.developer.review"](): string;
+    /**
+      * `Don't ask again`
+      */
+    ["com.affine.plugins.developer.decline"](): string;
+    /**
+      * `Back to plugins`
+      */
+    ["com.affine.plugins.view.back"](): string;
+    /**
+      * `{{name}} is turned off.`
+      */
+    ["com.affine.plugins.view.disabled"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `{{name}} is not running.`
+      */
+    ["com.affine.plugins.view.failed"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Views`
+      */
+    ["com.affine.plugins.view.list"](): string;
+    /**
+      * `Opening {{name}}…`
+      */
+    ["com.affine.plugins.view.loading"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `{{name}} is not installed here. Install the plugin to open this view.`
+      */
+    ["com.affine.plugins.view.missing"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Plugins are off`
+      */
+    ["com.affine.plugins.view.off"](): string;
+    /**
+      * `Reload AFFiNE to open {{name}}.`
+      */
+    ["com.affine.plugins.view.reload"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Open plugin settings`
+      */
+    ["com.affine.plugins.view.settings"](): string;
+    /**
+      * `{{name}} does not have this view.`
+      */
+    ["com.affine.plugins.view.unknown"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Discovered`
+      */
+    ["com.affine.plugins.status.discovered"](): string;
+    /**
+      * `Loaded`
+      */
+    ["com.affine.plugins.status.loaded"](): string;
+    /**
+      * `Ready`
+      */
+    ["com.affine.plugins.status.configured"](): string;
+    /**
+      * `Active`
+      */
+    ["com.affine.plugins.status.active"](): string;
+    /**
+      * `Failed`
+      */
+    ["com.affine.plugins.status.failed"](): string;
+    /**
+      * `Waiting`
+      */
+    ["com.affine.plugins.status.blocked"](): string;
+    /**
+      * `Disabled`
+      */
+    ["com.affine.plugins.status.disabled"](): string;
+    /**
+      * `Reload required`
+      */
+    ["com.affine.plugins.status.pending"](): string;
+    /**
       * `Click or drag`
       */
     ["com.affine.split-view-drag-handle.tooltip"](): string;
@@ -5118,6 +7599,34 @@ export function useAFFiNEI18N(): {
     ["com.affine.quicksearch.group.searchfor-locally"](options: {
         readonly query: string;
     }): string;
+    /**
+      * `Notes removed from this device`
+      */
+    ["com.affine.removed-notes.title"](): string;
+    /**
+      * `This browser has removed the notes that AFFiNE keeps on this device. If you did that yourself, reload the page. If not, keep the notes that are open here.`
+      */
+    ["com.affine.removed-notes.message"](): string;
+    /**
+      * `Reload`
+      */
+    ["com.affine.removed-notes.reload"](): string;
+    /**
+      * `Keep open notes`
+      */
+    ["com.affine.removed-notes.keep"](): string;
+    /**
+      * `Your last changes are not saved`
+      */
+    ["com.affine.unstored-notes.title"](): string;
+    /**
+      * `This device is not storing them right now, perhaps because it has no room left. They are saved as soon as that works again. Copy what you need before you leave.`
+      */
+    ["com.affine.unstored-notes.message"](): string;
+    /**
+      * `If this message stays, quit the browser after that and open it again. A new tab is not enough.`
+      */
+    ["com.affine.unstored-notes.restart"](): string;
     /**
       * `Reset sync`
       */

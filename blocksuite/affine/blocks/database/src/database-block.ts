@@ -8,6 +8,7 @@ import { DropIndicator } from '@blocksuite/affine-components/drop-indicator';
 import { PeekViewProvider } from '@blocksuite/affine-components/peek';
 import { toast } from '@blocksuite/affine-components/toast';
 import type { DatabaseBlockModel } from '@blocksuite/affine-model';
+import { focusPage } from '@blocksuite/affine-rich-text';
 import { EDGELESS_TOP_CONTENTEDITABLE_SELECTOR } from '@blocksuite/affine-shared/consts';
 import {
   BlockElementCommentManager,
@@ -180,11 +181,17 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
       view: SingleView;
       rowId: string;
     },
-    openDoc: (docId: string) => void
+    openDoc: (docId: string) => void,
+    close: () => void
   ) => {
     return createRecordDetail({
       ...data,
       openDoc,
+      onRemoved: () => {
+        close();
+        // The focus was in the panel.
+        requestAnimationFrame(() => focusPage(this.host));
+      },
       detail: {
         header: uniMap(
           createUniComponentFromWebComponent(BlockRenderer),
@@ -485,10 +492,14 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
                   .peek(
                     {
                       target,
-                      template: this.createTemplate(data, docId => {
-                        // abort.abort();
-                        openDoc(docId).then(focusBack).catch(focusBack);
-                      }),
+                      template: this.createTemplate(
+                        data,
+                        docId => {
+                          // abort.abort();
+                          openDoc(docId).then(focusBack).catch(focusBack);
+                        },
+                        () => abort.abort()
+                      ),
                     },
                     { abortSignal: abort.signal }
                   )
@@ -496,10 +507,14 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
                   .catch(focusBack);
               });
             } else {
-              return popSideDetail(
-                this.createTemplate(data, () => {
-                  //
-                })
+              return popSideDetail(close =>
+                this.createTemplate(
+                  data,
+                  () => {
+                    //
+                  },
+                  close
+                )
               );
             }
           },

@@ -34,6 +34,12 @@ import {
 } from '../windows-manager';
 import { showTabContextMenu } from '../windows-manager/context-menu';
 import { getOrCreateCustomThemeWindow } from '../windows-manager/custom-theme-window';
+import {
+  confirmDiscardUnsavedWork,
+  flushPluginWork,
+  setUnsavedWork,
+  type UnsavedWork,
+} from '../windows-manager/unsaved-work';
 import { getChallengeResponse } from './challenge';
 import { uiSubjects } from './subject';
 
@@ -199,7 +205,13 @@ export const uiHandlers = {
     win.show();
     win.focus();
   },
+  setUnsavedWork: async (e, unsaved: UnsavedWork) => {
+    setUnsavedWork(e.sender, unsaved);
+  },
   restartApp: async () => {
+    // A scheduled relaunch would survive a cancelled quit.
+    await flushPluginWork();
+    if (!confirmDiscardUnsavedWork()) return;
     app.relaunch();
     app.quit();
   },

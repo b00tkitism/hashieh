@@ -5,18 +5,22 @@ import {
 } from '@affine/component/global-loading';
 import {
   AIAppEvents,
+  aiRole,
   createAIRequestService,
   setupAIProvider,
 } from '@affine/core/blocksuite/ai';
 import { useRegisterFindInPageCommands } from '@affine/core/components/hooks/affine/use-register-find-in-page-commands';
 import { useRegisterWorkspaceCommands } from '@affine/core/components/hooks/use-register-workspace-commands';
 import { OverCapacityNotification } from '@affine/core/components/over-capacity';
+import { AIDraftService } from '@affine/core/modules/ai-button';
 import {
   AuthService,
   EventSourceService,
   GraphQLService,
   RealtimeService,
   ServerRealtimeService,
+  ServerService,
+  UserFeatureService,
 } from '@affine/core/modules/cloud';
 import {
   GlobalDialogService,
@@ -25,7 +29,12 @@ import {
 import { DocsService } from '@affine/core/modules/doc';
 import { EditorSettingService } from '@affine/core/modules/editor-setting';
 import { useRegisterNavigationCommands } from '@affine/core/modules/navigation/view/use-register-navigation-commands';
+import { WorkspacePermissionService } from '@affine/core/modules/permissions';
 import { QuickSearchContainer } from '@affine/core/modules/quicksearch';
+import {
+  RemovedNotesNotice,
+  UnstoredNotesNotice,
+} from '@affine/core/modules/removed-notes';
 import { WorkbenchService } from '@affine/core/modules/workbench';
 import {
   getAFFiNEWorkspaceSchema,
@@ -140,9 +149,47 @@ export const WorkspaceSideEffects = () => {
     };
   }, [workspaceDialogService]);
 
+  const { serverService, userFeatureService } = useServices({
+    ServerService,
+    UserFeatureService,
+  });
+  useEffect(() => {
+    const openSettings = async (reason: 'off' | 'provider') => {
+      if (reason === 'provider') {
+        workspaceDialogService.open('setting', {
+          activeTab: 'workspace:integrations',
+        });
+        return;
+      }
+      const { userFeature } = userFeatureService;
+      userFeature.revalidate();
+      await userFeature.isRevalidating$.waitFor(loading => !loading);
+      if (userFeature.isAdmin$.value) {
+        const { baseUrl } = serverService.server;
+        window.open(new URL('/admin/ai', baseUrl), '_blank', 'noopener');
+      } else {
+        notify.warning({ title: t['com.affine.ai.error.askAdmin']() });
+      }
+    };
+    const subscription = AIAppEvents.requestAISettings.subscribe(
+      ({ reason }) => {
+        openSettings(reason).catch(console.error);
+      }
+    );
+    return () => subscription.unsubscribe();
+  }, [serverService, t, userFeatureService, workspaceDialogService]);
+
+  const { permission } = useService(WorkspacePermissionService);
+  const isManager = useLiveData(permission.isOwnerOrAdmin$);
+  const isLocal = currentWorkspace.flavour === 'local';
+  useEffect(() => {
+    aiRole.value = isLocal ? 'local' : isManager ? 'manager' : 'member';
+  }, [isLocal, isManager]);
+
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
   const authService = useService(AuthService);
+  const drafts = useService(AIDraftService);
   const serverRealtimeService = useService(ServerRealtimeService);
   const realtimeConnectionError = useLiveData(
     useService(RealtimeService).connectionError$
@@ -175,16 +222,18 @@ export const WorkspaceSideEffects = () => {
         graphqlService.gql,
         eventSourceService.eventSource,
         serverRealtimeService,
-        async docIds => {
+        async (docIds, signal) => {
           await Promise.all(
             [currentWorkspace.id, 'db$docProperties', ...docIds].map(docId =>
-              currentWorkspace.engine.doc.waitForSynced(docId)
+              currentWorkspace.engine.doc.waitForSynced(docId, signal)
             )
           );
         }
       ),
       globalDialogService,
-      authService
+      authService,
+      currentWorkspace.id,
+      drafts
     );
     return () => {
       dispose();
@@ -197,6 +246,7 @@ export const WorkspaceSideEffects = () => {
     graphqlService,
     globalDialogService,
     authService,
+    drafts,
   ]);
 
   useRegisterWorkspaceCommands();
@@ -207,6 +257,8 @@ export const WorkspaceSideEffects = () => {
     <>
       <QuickSearchContainer />
       <OverCapacityNotification />
+      <RemovedNotesNotice />
+      <UnstoredNotesNotice />
     </>
   );
 };

@@ -84,14 +84,16 @@ export class SqliteIndexerStorage extends IndexerStorageBase {
       String(table),
       toNativeQuery(query),
       String(field),
-      toNativeLimit(limit),
+      // Its total counts matching rows, not groups. One group more than asked
+      // for tells whether another page exists.
+      toNativeLimit(limit + 1),
       skip,
       options?.hits
         ? toNativeOptions(options.hits, hitLimit, hitSkip)
         : undefined
     );
     const hitsOptions = options?.hits;
-    const buckets = result.buckets.map(bucket => ({
+    const buckets = result.buckets.slice(0, limit).map(bucket => ({
       key: bucket.key,
       count: bucket.count,
       score: bucket.score,
@@ -115,7 +117,7 @@ export class SqliteIndexerStorage extends IndexerStorageBase {
         count: result.total,
         limit,
         skip,
-        hasMore: result.total > skip + limit,
+        hasMore: result.buckets.length > limit,
       },
       buckets,
     } as AggregateResult<T, O>;
@@ -251,5 +253,5 @@ function toNativeOptions(
 }
 
 function toNativeLimit(limit: number) {
-  return limit === Infinity ? NATIVE_INDEXER_MAX_LIMIT : limit;
+  return Math.min(limit, NATIVE_INDEXER_MAX_LIMIT);
 }

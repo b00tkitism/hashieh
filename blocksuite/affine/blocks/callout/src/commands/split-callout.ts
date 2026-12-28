@@ -29,7 +29,23 @@ export const splitCalloutCommand: Command<{
 
   doc.captureSync();
 
-  if (matchModels(currentModel, [ParagraphBlockModel])) {
+  const parent = doc.getParent(currentModel);
+  if (
+    matchModels(currentModel, [ParagraphBlockModel]) &&
+    parent &&
+    inlineIndex === 0 &&
+    currentModel.props.text.length > 0
+  ) {
+    // Add the blank line above instead of moving the text to a new block, so
+    // that the text keeps its block ID and plugin records.
+    doc.addBlock(
+      'affine:paragraph',
+      { type: currentModel.props.type },
+      parent,
+      parent.children.indexOf(currentModel)
+    );
+    focusTextModel(std, currentModel.id);
+  } else if (matchModels(currentModel, [ParagraphBlockModel])) {
     // User is in a paragraph within the callout's children
     const afterText = currentModel.props.text.split(inlineIndex);
 
@@ -42,7 +58,6 @@ export const splitCalloutCommand: Command<{
     });
 
     // Create a new paragraph block after the current one
-    const parent = doc.getParent(currentModel);
     if (parent) {
       const currentIndex = parent.children.indexOf(currentModel);
       const newParagraphId = doc.addBlock(

@@ -6,10 +6,15 @@ import {
   getAndroidIMEBridge,
   isAndroidIME,
 } from '../../event/android-ime.js';
+import { BlockSelection, TextSelection } from '../../selection/index.js';
+import type { EditorHost } from '../../view/index.js';
 import { INLINE_ROOT_ATTR } from '../consts.js';
 import type { InlineEditor } from '../inline-editor.js';
+import { getFocusedDoc, isAwayFrom } from '../range/active.js';
+import { isSelectionReversed } from '../range/native-selection.js';
 import type { InlineRange } from '../types.js';
 import {
+  growOverTokens,
   isInEmbedElement,
   isInEmbedGap,
   isInEmptyLine,
@@ -234,9 +239,9 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     }
 
     if (ifHandleTargetRange) {
-      const targetRanges = event.getTargetRanges();
-      if (targetRanges.length > 0) {
-        const staticRange = targetRanges[0];
+      const [staticRange] = event.getTargetRanges();
+      // One without text is where the caret was when the browser made the event.
+      if (staticRange && !staticRange.collapsed) {
         const range = document.createRange();
         range.setStart(staticRange.startContainer, staticRange.startOffset);
         range.setEnd(staticRange.endContainer, staticRange.endOffset);
@@ -342,6 +347,9 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
     inlineRange: InlineRange,
     androidIME = false
   ) => {
+    if (inlineRange.length && this.editor.rootElement) {
+      inlineRange = growOverTokens(this.editor.rootElement, inlineRange);
+    }
     const ctx: BeforeinputHookCtx<TextAttributes> = {
       inlineEditor: this.editor,
       raw: event,
@@ -561,8 +569,17 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
   };
 
   private readonly _onKeyDown = (event: KeyboardEvent) => {
+    const { inlineRangeProviderOverride, rootElement } = this.editor;
     const inlineRange = this.editor.getInlineRange();
     if (!inlineRange) return;
+    // The key is for a field in the page, and this text only remembers its range.
+    if (
+      !inlineRangeProviderOverride &&
+      rootElement &&
+      isAwayFrom(rootElement)
+    ) {
+      return;
+    }
 
     this.editor.slots.keydown.next(event);
 
@@ -577,18 +594,20 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
         event.stopPropagation();
       };
 
+      // In a line from right to left the text goes on at the left.
+      const isRTL =
+        !!rootElement && getComputedStyle(rootElement).direction === 'rtl';
+      const isBackward = event.key === (isRTL ? 'ArrowRight' : 'ArrowLeft');
+
       const deltas = this.editor.getDeltasByInlineRange(inlineRange);
       if (deltas.length === 2) {
-        if (event.key === 'ArrowLeft' && this.editor.isEmbed(deltas[0][0])) {
+        if (isBackward && this.editor.isEmbed(deltas[0][0])) {
           prevent();
           this.editor.setInlineRange({
             index: inlineRange.index - 1,
             length: 1,
           });
-        } else if (
-          event.key === 'ArrowRight' &&
-          this.editor.isEmbed(deltas[1][0])
-        ) {
+        } else if (!isBackward && this.editor.isEmbed(deltas[1][0])) {
           prevent();
           this.editor.setInlineRange({
             index: inlineRange.index,
@@ -598,14 +617,14 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       } else if (deltas.length === 1) {
         const delta = deltas[0][0];
         if (this.editor.isEmbed(delta)) {
-          if (event.key === 'ArrowLeft' && inlineRange.index - 1 >= 0) {
+          if (isBackward && inlineRange.index - 1 >= 0) {
             prevent();
             this.editor.setInlineRange({
               index: inlineRange.index - 1,
               length: 1,
             });
           } else if (
-            event.key === 'ArrowRight' &&
+            !isBackward &&
             inlineRange.index + 1 <= this.editor.yTextLength
           ) {
             prevent();
@@ -625,6 +644,16 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
 
     const previousInlineRange = this.editor.getInlineRange();
     if (this._isComposing) {
+      return;
+    }
+    // The page then selects something else, or a wrong place in a text that has
+    // been drawn again. This text shows its range when the user returns. But if
+    // the user went on in other text of the document, there is only that place.
+    if (isAwayFrom(rootElement)) {
+      this._isAway = getFocusedDoc() !== this.editor.yText.doc;
+      if (!this._isAway && previousInlineRange) {
+        this.editor.rangeService.keepInlineRange(null);
+      }
       return;
     }
 
@@ -660,11 +689,40 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
       }
     }
 
+    this.editor.rangeService.isReversed = isSelectionReversed(selection);
     const inlineRange = this.editor.toInlineRange(selection.getRangeAt(0));
     if (!isMaybeInlineRangeEqual(previousInlineRange, inlineRange)) {
       this.editor.rangeService.lockSyncInlineRange();
       this.editor.setInlineRange(inlineRange);
       this.editor.rangeService.unlockSyncInlineRange();
+    }
+  };
+
+  /** Whether the focus has left the editor or title with this text. */
+  private _isAway = false;
+
+  /** See the rule in `RangeBinding`, which does this for the text of blocks. */
+  private readonly _onFocusIn = ({ target }: FocusEvent) => {
+    const { rootElement } = this.editor;
+    if (!rootElement) return;
+    const wasAway = this._isAway;
+    this._isAway = isAwayFrom(rootElement);
+    if (this._isAway || !wasAway || !this.editor.getInlineRange()) return;
+    if (!(target instanceof HTMLElement && target.contains(rootElement))) {
+      return;
+    }
+    const host = rootElement.closest<EditorHost>('editor-host');
+    const selection = host?.std.selection;
+    if (
+      target.matches(':active') ||
+      selection?.find(TextSelection) ||
+      selection?.find(BlockSelection)
+    ) {
+      // The user or the editor goes to another place, maybe beside this text.
+      // The page reports nothing if it had its selection there before.
+      requestAnimationFrame(this._onSelectionChange);
+    } else {
+      this.editor.syncInlineRange();
     }
   };
 
@@ -677,6 +735,11 @@ export class EventService<TextAttributes extends BaseTextAttributes> {
         document,
         'selectionchange',
         this._onSelectionChange
+      );
+      this.editor.disposables.addFromEvent(
+        document,
+        'focusin',
+        this._onFocusIn
       );
     }
 

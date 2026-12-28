@@ -194,7 +194,7 @@ export class AffineLatexNode extends SignalWatcher(
 
   override render() {
     return html`<span class="affine-latex" data-selected=${this.selected}
-      ><div class="latex-container"></div>
+      ><div class="latex-container" dir="ltr"></div>
       <v-text .str=${ZERO_WIDTH_FOR_EMBED_NODE}></v-text
     ></span>`;
   }

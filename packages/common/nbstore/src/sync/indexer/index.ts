@@ -1,3 +1,4 @@
+import { createPluginIndex } from '@affine-ext/host/search';
 import { isEqual, omit } from 'lodash-es';
 import {
   BehaviorSubject,
@@ -39,6 +40,10 @@ import type { PeerStorageOptions } from '../types';
 import { crawlingDocData } from './crawler';
 
 export type IndexerPreferOptions = 'local' | 'remote';
+
+// Rows that no later worker may reuse. The plugin index gives reusable rows a
+// version that builds without plugin support do not know, so they rebuild them.
+const TRANSIENT_INDEX_VERSION = -1;
 
 export interface IndexerSyncState {
   paused: boolean;
@@ -139,6 +144,8 @@ export class IndexerSyncImpl implements IndexerSync {
     string,
     { docId: string; timestamp: Date; indexerVersion: number }
   >();
+  /** Set while clocks are being stored. */
+  private flushing?: Promise<void>;
 
   private lastRefreshed = Date.now();
 
@@ -313,8 +320,34 @@ export class IndexerSyncImpl implements IndexerSync {
       }
     });
 
+    let readingDocId: string | undefined;
+    const listed = Promise.withResolvers<void>();
+    const plugins = BUILD_CONFIG.enablePlugins
+      ? createPluginIndex(
+          this.rootDocId,
+          (docId, stale) => {
+            if (stale) {
+              return listed.promise.then(() => this.forgetClocks(docId));
+            }
+            if (docId !== undefined) {
+              // The running crawl will consume replies for this document
+              // until it calls enrich. Later replies need a new pass.
+              if (docId !== readingDocId) {
+                this.status.scheduleJob(docId);
+              }
+              return undefined;
+            }
+            for (const id of this.status.docsInWorkspace.keys()) {
+              this.status.scheduleJob(id);
+            }
+            return undefined;
+          },
+          indexVersion
+        )
+      : undefined;
     try {
       this.status.docsInIndexer = await this.getAllDocsFromIndexer();
+      listed.resolve();
       this.status.docsInWorkspace = this.inventory
         ? new Map()
         : new Map(this.status.docsInIndexer);
@@ -428,6 +461,7 @@ export class IndexerSyncImpl implements IndexerSync {
                   match: docId,
                 });
                 this.pendingIndexedClocks.delete(docId);
+                plugins?.forget(docId);
                 this.status.docErrors.delete(docId);
                 await this.indexerSync.clearDocIndexedClock(docId);
                 this.status.docsInIndexer.delete(docId);
@@ -443,6 +477,7 @@ export class IndexerSyncImpl implements IndexerSync {
               continue;
             }
 
+            readingDocId = docId;
             let docClock = await this.doc.getDocTimestamp(docId);
             if (!docClock) {
               // doc is deleted, just skip
@@ -452,13 +487,30 @@ export class IndexerSyncImpl implements IndexerSync {
             const docIndexedClock =
               this.pendingIndexedClocks.get(docId) ??
               (await this.indexerSync.getDocIndexedClock(docId));
+            const indexedVersion =
+              docIndexedClock?.timestamp.getTime() ===
+              docClock.timestamp.getTime()
+                ? docIndexedClock?.indexerVersion
+                : undefined;
             if (
-              docIndexedClock &&
-              docIndexedClock.timestamp.getTime() ===
-                docClock.timestamp.getTime() &&
-              docIndexedClock.indexerVersion === indexVersion
+              indexedVersion !== undefined &&
+              (plugins
+                ? plugins.isCurrent(docId, indexedVersion)
+                : indexedVersion === indexVersion)
             ) {
               // doc is already indexed, just skip
+              const settled = plugins?.settled(
+                docId,
+                docClock.timestamp.getTime()
+              );
+              if (settled !== undefined && settled !== indexedVersion) {
+                this.pendingIndexedClocks.set(docId, {
+                  docId,
+                  timestamp: docClock.timestamp,
+                  indexerVersion: settled,
+                });
+                await this.refreshIfNeed();
+              }
               this.status.docErrors.delete(docId);
               continue;
             }
@@ -468,11 +520,35 @@ export class IndexerSyncImpl implements IndexerSync {
             let blocks: IndexerDocument<'block'>[];
             let preview: string | undefined;
             let bodyTitle: string | undefined;
+            let customBlocks: IndexerDocument<'block'>[] = [];
+            const customFlavours = plugins?.customFlavours() ?? new Set();
             const nativeResult = await this.tryNativeCrawlDocData(docId);
             if (nativeResult) {
               blocks = nativeResult.block;
               preview = nativeResult.summary;
               bodyTitle = nativeResult.title;
+              const doc = customFlavours.size
+                ? await this.readDoc(docId)
+                : undefined;
+              if (doc) {
+                const docYDoc = new YDoc({ guid: docId });
+                try {
+                  applyUpdate(docYDoc, doc.bin);
+                  customBlocks = customBlockRows(
+                    docYDoc,
+                    docId,
+                    customFlavours
+                  );
+                } catch (error) {
+                  console.warn(
+                    '[indexer] custom blocks not read',
+                    docId,
+                    error
+                  );
+                } finally {
+                  docYDoc.destroy();
+                }
+              }
             } else {
               const doc = await this.readDoc(docId);
               if (!doc) {
@@ -488,6 +564,7 @@ export class IndexerSyncImpl implements IndexerSync {
                   docId,
                 });
                 blocks = result?.blocks ?? [];
+                customBlocks = customBlockRows(docYDoc, docId, customFlavours);
                 preview = result?.preview ?? '';
                 bodyTitle = result?.title ?? '';
                 docClock = doc;
@@ -499,6 +576,33 @@ export class IndexerSyncImpl implements IndexerSync {
               }
             }
 
+            // The native crawler passes on more types than the other one.
+            const crawled = new Set(blocks.map(row => row.id));
+            customBlocks = customBlocks.filter(row => !crawled.has(row.id));
+
+            readingDocId = undefined;
+            const result = await plugins?.enrich(
+              docId,
+              [...blocks, ...customBlocks],
+              docClock.timestamp.getTime()
+            );
+            // Without text from a plugin there is nothing to find in them.
+            blocks.push(
+              ...customBlocks.filter(row => row.get('content') !== undefined)
+            );
+            const nextVersion =
+              result?.version ??
+              (result?.enriched ? TRANSIENT_INDEX_VERSION : indexVersion);
+            if (
+              result?.enriched &&
+              !this.indexerSync.commitsIndexAtomically &&
+              docIndexedClock &&
+              docIndexedClock.indexerVersion !== nextVersion
+            ) {
+              // IndexedDB flushes rows before clocks. A crash between those
+              // writes must not leave new plugin text under a reusable clock.
+              await this.indexerSync.clearDocIndexedClock(docId);
+            }
             await this.indexer.deleteByQuery('block', {
               type: 'match',
               field: 'docId',
@@ -530,7 +634,11 @@ export class IndexerSyncImpl implements IndexerSync {
             this.pendingIndexedClocks.set(docId, {
               docId,
               timestamp: docClock.timestamp,
-              indexerVersion: indexVersion,
+              // The text can be withdrawn while its rows are being written.
+              indexerVersion:
+                plugins && !plugins.isCurrent(docId, nextVersion)
+                  ? TRANSIENT_INDEX_VERSION
+                  : nextVersion,
             });
             // #endregion
           }
@@ -539,12 +647,35 @@ export class IndexerSyncImpl implements IndexerSync {
           await this.refreshIfNeed(docId === this.rootDocId);
           this.status.docErrors.delete(docId);
         } finally {
+          readingDocId = undefined;
           this.status.completeJob();
         }
       }
     } finally {
-      await this.refreshIfNeed(true);
+      plugins?.close();
       unsubscribe();
+      await this.refreshIfNeed(true);
+    }
+  }
+
+  /** Read these notes again even though they did not change. */
+  private async forgetClocks(docId?: string) {
+    const { docsInIndexer, docsInWorkspace } = this.status;
+    // The first list can still be empty while the workspace is being read.
+    const ids =
+      docId === undefined
+        ? new Set([...docsInIndexer.keys(), ...docsInWorkspace.keys()])
+        : [docId];
+    for (const id of ids) {
+      this.pendingIndexedClocks.delete(id);
+    }
+    // It may be storing these clocks right now. Its caller handles errors.
+    await this.flushing?.catch(() => {});
+    for (const id of ids) {
+      await this.indexerSync.clearDocIndexedClock(id);
+      if (this.status.docsInWorkspace.has(id)) {
+        this.status.scheduleJob(id);
+      }
     }
   }
 
@@ -571,7 +702,12 @@ export class IndexerSyncImpl implements IndexerSync {
   private async flushPendingIndexedClocks() {
     if (this.pendingIndexedClocks.size === 0) return;
     const clocks = [...this.pendingIndexedClocks.values()];
-    await this.indexerSync.setDocIndexedClocks(clocks);
+    this.flushing = this.indexerSync.setDocIndexedClocks(clocks);
+    try {
+      await this.flushing;
+    } finally {
+      this.flushing = undefined;
+    }
     for (const clock of clocks) this.pendingIndexedClocks.delete(clock.docId);
   }
 
@@ -977,6 +1113,41 @@ class IndexerSyncStatus {
     this.paused = null;
     this.statusUpdatedSubject$.next(true);
   }
+}
+
+// The crawlers skip flavours that AFFiNE does not know.
+function customBlockRows(doc: YDoc, docId: string, flavours: Set<unknown>) {
+  const rows: IndexerDocument<'block'>[] = [];
+  if (!flavours.size) return rows;
+  const blocks = doc.getMap('blocks');
+  const parents = new Map<unknown, YMap<unknown>>();
+  for (const block of blocks.values()) {
+    if (!(block instanceof YMap)) continue;
+    const children = block.get('sys:children');
+    if (children instanceof YArray) {
+      for (const id of children) parents.set(id, block);
+    }
+  }
+  const field = (block: YMap<unknown> | undefined, key: string) => {
+    const value = block?.get(key);
+    return typeof value === 'string' ? value : undefined;
+  };
+  for (const [blockId, block] of blocks) {
+    if (!(block instanceof YMap)) continue;
+    const flavour = field(block, 'sys:flavour');
+    if (!flavour || !flavours.has(flavour)) continue;
+    const parent = parents.get(blockId);
+    rows.push(
+      IndexerDocument.from<'block'>(`${docId}:${blockId}`, {
+        docId,
+        blockId,
+        flavour,
+        parentFlavour: field(parent, 'sys:flavour'),
+        parentBlockId: field(parent, 'sys:id'),
+      })
+    );
+  }
+  return rows;
 }
 
 function projectRootMetadata(rootDoc: YDoc, includeTrashed = false) {

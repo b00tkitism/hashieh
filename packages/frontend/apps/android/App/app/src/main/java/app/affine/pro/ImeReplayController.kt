@@ -116,6 +116,11 @@ internal class ImeReplayController(
         lastExternalReplayDeletedLength = 0
     }
 
+    fun reset() {
+        clearExternalRegion()
+        syntheticExternalDeleteAtMs = 0L
+    }
+
     fun deleteForShrinkingExternalReplay(nextTextLength: Int) {
         val currentTime = now()
         val deleteCount =

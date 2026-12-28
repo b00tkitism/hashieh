@@ -262,7 +262,10 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
         const left = inlineEditor.yText.toString()[inlineRange.index - 1];
         const right = inlineEditor.yText.toString()[inlineRange.index];
         const leftBrackets = BRACKET_PAIRS.map(pair => pair.left);
-        if (BRACKET_PAIRS[leftBrackets.indexOf(left)]?.right === right) {
+        if (
+          right &&
+          BRACKET_PAIRS[leftBrackets.indexOf(left)]?.right === right
+        ) {
           const index = inlineRange.index - 1;
           inlineEditor.deleteText({
             index: index,
@@ -459,6 +462,7 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
 
     return html`
       <div
+        dir="ltr"
         class=${classMap({
           'affine-code-block-container': true,
           'highlight-comment': this.isCommentHighlighted,

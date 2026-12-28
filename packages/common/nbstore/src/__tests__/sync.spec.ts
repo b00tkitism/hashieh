@@ -3,7 +3,9 @@ import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 
 import * as reader from '@affine/reader';
+import * as pluginSearch from '@affine-ext/host/search';
 import { OpClient, OpConsumer } from '@toeverything/infra/op';
+import { unwrap } from 'idb';
 import { BehaviorSubject, firstValueFrom, NEVER } from 'rxjs';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
@@ -24,6 +26,7 @@ import {
   IndexedDBDocStorage,
   IndexedDBDocSyncStorage,
   IndexedDBIndexerStorage,
+  IndexedDBIndexerSyncStorage,
 } from '../impls/idb';
 import { IndexedDBV1DocStorage } from '../impls/idb/v1';
 import {
@@ -55,6 +58,7 @@ import { DummyBlobSyncStorage } from '../storage/dummy/blob-sync';
 import { Sync } from '../sync';
 import { BlobSyncImpl } from '../sync/blob';
 import { BlobSyncPeer } from '../sync/blob/peer';
+import { RetryQueue } from '../sync/blob/retry';
 import { DocSyncImpl } from '../sync/doc';
 import { DocSyncPeer } from '../sync/doc/peer';
 import { IndexerSyncImpl } from '../sync/indexer';
@@ -502,6 +506,183 @@ test.each(['persistent', 'connection'] as const)(
     peerC.disconnect();
   }
 );
+
+test('cloud sync stops retrying a legacy key only after the native copy reaches the same peer', async () => {
+  const legacy =
+    '22bff8b0926d725d75c65573f51a4e3996065be33ea2882865f751e4c117e2d9';
+  const native = 'Ir_4sJJtcl11xlVz9RpOOZYGW-M-oogoZfdR5MEX4tk=';
+  const bytes = new Uint8Array([0, 255, 254, 1, 0]);
+  const local = new DummyBlobStorage();
+  const files = [legacy, native].map(key => ({
+    key,
+    mime: 'image/png',
+    size: bytes.length,
+  }));
+  vi.spyOn(local, 'list').mockResolvedValue(files);
+  vi.spyOn(local, 'get').mockImplementation(async key => ({
+    key,
+    mime: 'image/png',
+    data: bytes,
+  }));
+  const remove = vi.spyOn(local, 'delete');
+  const remote = Object.assign(new DummyBlobStorage(), {
+    isReadonly: false,
+    registerSource: vi.fn(),
+    unregisterSource: vi.fn(),
+    async *readableSources() {},
+  });
+  const sent = vi.spyOn(remote, 'set').mockRejectedValue(new Error('offline'));
+  const sync = new DummyBlobSyncStorage();
+  const mark = vi.spyOn(sync, 'setBlobUploadedAt');
+  let uploaded = false;
+  const peer = new BlobSyncPeer('cloud', local, remote, {
+    ...sync,
+    setBlobUploadedAt: mark,
+    getBlobUploadedAt: async (id, key) =>
+      key === native && (id !== 'cloud' || uploaded) ? new Date() : null,
+  });
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const running = peer.fullUploadLoop(controller.signal);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.mock.calls.map(([blob]) => blob.key)).toEqual([legacy, native]);
+    expect((await firstValueFrom(peer.peerState$)).error).toBe(2);
+    uploaded = true;
+    sent.mockClear();
+    mark.mockClear();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(sent).not.toHaveBeenCalled();
+    expect(mark).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect((await firstValueFrom(peer.peerState$)).error).toBe(0);
+    files.pop();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(sent.mock.calls.map(([blob]) => blob.key)).toEqual([legacy]);
+  } finally {
+    controller.abort();
+    await running;
+    vi.useRealTimers();
+  }
+});
+
+test('legacy backoff survives worker restarts, stays scoped, caps delays and clears on success', async () => {
+  const connection = Object.assign(new DummyConnection(), {
+    shareId: 'db:one',
+  });
+  const key = 'f'.repeat(64);
+  const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+  const first = new RetryQueue(connection, 'cloud');
+  expect(await first.failed(key)).toBe(40_000);
+  const restarted = new RetryQueue(connection, 'cloud');
+  expect(await restarted.get(key)).toEqual({ failures: 1, until: 40_000 });
+  expect(await new RetryQueue(connection, 'other').get(key)).toBeUndefined();
+  const other = Object.assign(new DummyConnection(), { shareId: 'db:two' });
+  expect(await new RetryQueue(other, 'cloud').get(key)).toBeUndefined();
+  now.mockReturnValue(40_000);
+  expect(await restarted.failed(key)).toBe(100_000);
+  for (let n = 0; n < 12; n++) {
+    await restarted.failed(key);
+  }
+  expect((await restarted.get(key))?.until).toBe(40_000 + 6 * 60 * 60 * 1000);
+  await restarted.clear(key);
+  expect(await new RetryQueue(connection, 'cloud').get(key)).toBeUndefined();
+});
+
+test('legacy retries skip background passes, but explicit upload bypasses the delay and confirms the receipt', async () => {
+  const local = new DummyBlobStorage();
+  const key = 'e'.repeat(64);
+  const data = new Uint8Array([5]);
+  const record = { key, data, mime: 'image/png' };
+  vi.spyOn(local, 'list').mockResolvedValue([
+    { key, mime: record.mime, size: 1 },
+  ]);
+  vi.spyOn(local, 'get').mockResolvedValue(record);
+  const remote = Object.assign(new DummyBlobStorage(), {
+    isReadonly: false,
+    registerSource: vi.fn(),
+    unregisterSource: vi.fn(),
+    async *readableSources() {},
+  });
+  const send = vi
+    .spyOn(remote, 'set')
+    .mockRejectedValueOnce(new Error('rejected'))
+    .mockResolvedValue(undefined);
+  let uploaded: Date | null = null;
+  const peer = new BlobSyncPeer('cloud', local, remote, {
+    ...new DummyBlobSyncStorage(),
+    getBlobUploadedAt: async (_, name) => (name === key ? uploaded : null),
+    setBlobUploadedAt: async (_, name, value) => {
+      expect(name).toBe(key);
+      uploaded = value;
+    },
+  });
+  expect((await firstValueFrom(peer.blobPeerState$(key))).confirmed).toBe(
+    false
+  );
+  const controller = new AbortController();
+  vi.useFakeTimers();
+  const running = peer.fullUploadLoop(controller.signal);
+  try {
+    const now = Date.now();
+    await vi.advanceTimersByTimeAsync(15001);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await firstValueFrom(peer.blobPeerState$(key))).retryAt).toBe(
+      now + 30000
+    );
+    await peer.uploadBlob(record, true);
+    expect(send).toHaveBeenCalledTimes(2);
+    const status = await firstValueFrom(peer.blobPeerState$(key));
+    expect(status.confirmed).toBe(true);
+    expect(status.retryAt).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    controller.abort();
+    await running;
+    vi.useRealTimers();
+  }
+});
+
+test('only writable peers can confirm an upload, even with a legacy migration source', async () => {
+  const local = new DummyBlobStorage();
+  const v1 = new DummyBlobStorage();
+  const cloud = Object.assign(new DummyBlobStorage(), { isReadonly: false });
+  const receipts = vi.fn(async (peer: string, key: string) =>
+    peer === 'cloud' && key === 'saved' ? new Date() : null
+  );
+  const sync = (remotes: Record<string, DummyBlobStorage>) =>
+    new BlobSyncImpl(
+      { local, remotes },
+      {
+        ...new DummyBlobSyncStorage(),
+        getBlobUploadedAt: receipts,
+        setBlobUploadedAt: vi.fn(),
+      }
+    );
+  const readonly = sync({ v1 });
+  expect(await readonly.downloadBlob('saved')).toBe(false);
+  expect(await firstValueFrom(readonly.blobState$('saved'))).toMatchObject({
+    confirmed: false,
+    needDownload: false,
+  });
+  expect(receipts).not.toHaveBeenCalled();
+  const mixed = sync({ v1, cloud });
+  expect((await firstValueFrom(mixed.blobState$('saved'))).confirmed).toBe(
+    true
+  );
+  expect((await firstValueFrom(mixed.blobState$('new'))).confirmed).toBe(false);
+  const multiple = sync({ v1, cloud, other: cloud });
+  expect((await firstValueFrom(multiple.blobState$('saved'))).confirmed).toBe(
+    false
+  );
+  expect(receipts.mock.calls.map(([id]) => id)).toEqual([
+    'cloud',
+    'cloud',
+    'cloud',
+    'other',
+  ]);
+});
 
 test('blob', async () => {
   const a = new IndexedDBBlobStorage({
@@ -1369,6 +1550,173 @@ test.each([
       expect(setClockIndex).toBeGreaterThan(lastRefreshIndex);
     } finally {
       await sync.stop();
+    }
+  }
+);
+
+test('only replies received after enrichment need another crawl', async () => {
+  const docId = 'doc';
+  const root = new YDoc();
+  root.getMap('meta').set('pages', [{ id: docId, title: 'Document' }]);
+  const local = new TrackingIndexerStorage([], 30_000);
+  const clocks = new TrackingIndexerSyncStorage([]);
+  const replies = ['first'];
+  const applied: string[][] = [];
+  let schedule: (id: string) => void;
+  const docs = new TestDocStorage(
+    'workspace',
+    new Map([[docId, new Date()]]),
+    async () => {
+      if (replies.length === 2) {
+        // The follow-up has left the queue but hasn't consumed the batch yet.
+        replies.push('during crawl');
+        schedule(docId);
+      }
+      return {
+        title: 'Document',
+        summary: '',
+        blocks: [{ blockId: 'p', flavour: 'affine:paragraph', content: [] }],
+      };
+    }
+  );
+  vi.spyOn(docs, 'getDoc').mockResolvedValue({
+    docId: 'workspace',
+    bin: encodeStateAsUpdate(root),
+    timestamp: new Date(),
+  });
+  vi.spyOn(pluginSearch, 'createPluginIndex').mockImplementationOnce(
+    (_, enqueue) => {
+      schedule = enqueue;
+      return {
+        isCurrent: () => replies.length === 3,
+        async enrich(_, blocks) {
+          for (const text of replies) {
+            blocks[0].insert('content', text);
+          }
+          applied.push([...replies]);
+          return { complete: replies.length === 3, enriched: true };
+        },
+        settled: () => undefined,
+        customFlavours: () => new Set(),
+        forget: vi.fn(),
+        close: vi.fn(),
+      };
+    }
+  );
+  vi.spyOn(local, 'deleteByQuery').mockImplementationOnce(async () => {
+    // The first pass has already applied its text and is writing the index.
+    replies.push('during write');
+    schedule(docId);
+  });
+  const sync = new IndexerSyncImpl(docs, { local, remotes: {} }, clocks);
+  vi.stubGlobal('BUILD_CONFIG', { ...BUILD_CONFIG, enablePlugins: true });
+  try {
+    sync.start();
+    await sync.waitForCompleted();
+    expect(applied).toEqual([
+      ['first'],
+      ['first', 'during write', 'during crawl'],
+    ]);
+  } finally {
+    await sync.stop();
+    vi.unstubAllGlobals();
+    root.destroy();
+  }
+});
+
+test.each([true, false])(
+  'restarting without a provider removes persisted plugin text (plugins enabled: %s)',
+  async enabled => {
+    const options = {
+      id: `plugin-restart-${enabled}`,
+      flavour: 'local',
+      type: 'workspace' as const,
+    };
+    const local = new IndexedDBIndexerStorage(options);
+    const clocks = new IndexedDBIndexerSyncStorage(options);
+    const docId = 'unchanged';
+    const timestamp = new Date();
+    const docs = new TestDocStorage(
+      options.id,
+      new Map([[docId, timestamp]]),
+      async () => ({
+        title: 'Document',
+        summary: '',
+        blocks: [
+          { blockId: 'p', flavour: 'affine:paragraph', content: ['ordinary'] },
+        ],
+      })
+    );
+    const inventory = new BehaviorSubject<PeerWorkspaceState>({
+      ready: true,
+      cacheToken: 1,
+      clocks: {},
+      docs: [
+        {
+          docId,
+          timestamp: timestamp.getTime(),
+          lifecycle: null,
+          lifecycleChangedAt: null,
+        },
+      ],
+    });
+    const run = async (enablePlugins: boolean) => {
+      vi.stubGlobal('BUILD_CONFIG', { ...BUILD_CONFIG, enablePlugins });
+      const sync = new IndexerSyncImpl(
+        docs,
+        { local, remotes: {} },
+        clocks,
+        inventory
+      );
+      try {
+        sync.start();
+        await sync.waitForCompleted();
+      } finally {
+        await sync.stop();
+      }
+    };
+    const hits = async (match: string) =>
+      (await local.search('block', { type: 'match', field: 'content', match }))
+        .nodes;
+    local.connection.connect();
+    clocks.connection.connect();
+    try {
+      await run(false);
+      const original = await clocks.getDocIndexedClock(docId);
+      expect(original?.timestamp).toEqual(timestamp);
+      const clear = vi.spyOn(clocks, 'clearDocIndexedClock');
+      vi.spyOn(pluginSearch, 'createPluginIndex').mockReturnValueOnce({
+        isCurrent: () => false,
+        async enrich(_, blocks) {
+          blocks[0].insert('content', 'pluginonly');
+          return { complete: true, enriched: true };
+        },
+        settled: () => undefined,
+        customFlavours: () => new Set(),
+        forget: vi.fn(),
+        close: vi.fn(),
+      });
+      await run(true);
+      expect(clear).toHaveBeenCalledWith(docId);
+      expect(await hits('pluginonly')).toHaveLength(1);
+      expect(await clocks.getDocIndexedClock(docId)).toEqual({
+        docId,
+        timestamp,
+        indexerVersion: -1,
+      });
+
+      // The old worker never got a disconnect message. No document changed.
+      await run(enabled);
+      expect(await hits('pluginonly')).toHaveLength(0);
+      expect(await hits('ordinary')).toHaveLength(1);
+      expect(await clocks.getDocIndexedClock(docId)).toEqual(original);
+      const crawl = vi.spyOn(docs, 'crawlDocData');
+      await run(enabled);
+      expect(crawl).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      local.connection.disconnect();
+      clocks.connection.disconnect();
     }
   }
 );
@@ -2848,3 +3196,201 @@ test('cloud inventory replaces membership, fences stale installs and preserves e
     body.destroy();
   }
 });
+
+test('a doc that was refused syncs both ways again once somebody asks for it', async () => {
+  const options = { id: 'right-returns', type: 'workspace' as const };
+  const local = new IndexedDBDocStorage({ ...options, flavour: 'local' });
+  const metadata = new IndexedDBDocSyncStorage({
+    ...options,
+    flavour: 'local',
+  });
+  const remote = new IndexedDBDocStorage({ ...options, flavour: 'remote' });
+  const storages = [local, metadata, remote];
+  storages.forEach(storage => storage.connection.connect());
+  await Promise.all(
+    storages.map(storage => storage.connection.waitForConnected())
+  );
+  const publish = remote.pushDocUpdate.bind(remote);
+  let refused = false;
+  const pushes = vi
+    .spyOn(remote, 'pushDocUpdate')
+    .mockImplementation(async (update, origin) => {
+      if (refused) {
+        throw Object.assign(new Error('No permission'), {
+          name: 'DOC_ACTION_DENIED',
+        });
+      }
+      return publish(update, origin);
+    });
+  const mine = new YDoc();
+  const theirs = new YDoc();
+  const write = async (key: string) => {
+    mine.getMap('test').set(key, true);
+    await local.pushDocUpdate({ docId: 'd', bin: encodeStateAsUpdate(mine) });
+  };
+  const writeRemote = async (key: string) => {
+    theirs.getMap('test').set(key, true);
+    await publish({ docId: 'd', bin: encodeStateAsUpdate(theirs) });
+  };
+  const keys = async (storage: DocStorage) => {
+    const doc = new YDoc();
+    applyUpdate(doc, (await storage.getDoc('d'))!.bin);
+    return Object.keys(doc.getMap('test').toJSON()).sort();
+  };
+  const peer = new DocSyncPeer('remote', local, metadata, remote);
+  const state = () => firstValueFrom(peer.docState$('d'));
+  const isPaused = () =>
+    vi.waitFor(async () =>
+      expect(await state()).toMatchObject({
+        syncing: false,
+        errorName: 'DOC_ACTION_DENIED',
+      })
+    );
+  const abort = new AbortController();
+  await write('first');
+  // As the app does for the note on screen.
+  peer.addPriority('d', 100);
+  const running = peer.mainLoop(abort.signal);
+  try {
+    await vi.waitFor(async () => expect((await state()).synced).toBe(true));
+    refused = true;
+    await write('unsent');
+    await isPaused();
+    await write('later');
+    await writeRemote('theirs');
+
+    // Whoever is still refused gets one more answer and no others.
+    pushes.mockClear();
+    peer.addPriority('d', 1)();
+    await vi.waitFor(() => expect(pushes).toHaveBeenCalledTimes(1));
+    await isPaused();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(pushes).toHaveBeenCalledTimes(1);
+
+    refused = false;
+    peer.addPriority('d', 1)();
+    await vi.waitFor(async () =>
+      expect(await state()).toMatchObject({ synced: true, errorMessage: null })
+    );
+    expect(await keys(remote)).toEqual(['first', 'later', 'theirs', 'unsent']);
+    expect(await keys(local)).toEqual(['first', 'later', 'theirs', 'unsent']);
+    await write('mine again');
+    await writeRemote('theirs again');
+    await vi.waitFor(async () => {
+      expect(await keys(remote)).toContain('mine again');
+      expect(await keys(local)).toContain('theirs again');
+    });
+  } finally {
+    abort.abort();
+    await running;
+    mine.destroy();
+    theirs.destroy();
+    storages.forEach(storage => storage.connection.disconnect());
+  }
+});
+
+test('notes that are written while the browser drops the database reach the device and the server', async () => {
+  const options = { id: 'db-closed', type: 'workspace' as const };
+  const local = new IndexedDBDocStorage({ ...options, flavour: 'local' });
+  const metadata = new IndexedDBDocSyncStorage({
+    ...options,
+    flavour: 'local',
+  });
+  const remoteStorage = new IndexedDBDocStorage({
+    ...options,
+    flavour: 'remote',
+  });
+  const remote = Object.assign(remoteStorage, {
+    workspaceStateScope: 'account-a',
+    getWorkspaceState: async (): Promise<WorkspaceState> => ({
+      docs: Object.entries(await remoteStorage.getDocTimestamps()).map(
+        ([docId, timestamp]) => ({
+          docId,
+          timestamp: timestamp.getTime(),
+          lifecycle: null,
+          lifecycleChangedAt: null,
+        })
+      ),
+      clocks: {},
+    }),
+  });
+  const storages = [local, metadata, remote];
+  const listen = vi.spyOn(IDBDatabase.prototype, 'addEventListener');
+  storages.forEach(storage => storage.connection.connect());
+  await Promise.all(
+    storages.map(storage => storage.connection.waitForConnected())
+  );
+  local.connection.retryDelay = 10;
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const sync = new DocSyncImpl({ local, remotes: { cloud: remote } }, metadata);
+  const frontend = new DocFrontend(local, sync);
+  const view = new BehaviorSubject<PeerWorkspaceState | null>(null);
+  const subscription = frontend.workspaceState$.subscribe(view);
+  const content = async (storage: DocStorage, docId: string) => {
+    const doc = new YDoc();
+    applyUpdate(doc, (await storage.getDoc(docId))!.bin);
+    return doc.getMap('test').toJSON();
+  };
+  const open = new YDoc({ guid: 'open' });
+  const created = new YDoc({ guid: 'created' });
+  try {
+    sync.start();
+    frontend.start();
+    await vi.waitFor(() => expect(view.value?.ready).toBe(true));
+    await frontend.createDoc('open');
+    frontend.connectDoc(open);
+    open.getMap('test').set('before', true);
+    await frontend.waitForUpdated('open');
+
+    // The database is gone for the app before the event tells it.
+    const raw = unwrap(local.connection.inner.db);
+    const heard = listen.mock.calls.filter(
+      ([type], i) => type === 'close' && listen.mock.contexts[i] === raw
+    );
+    const wipe = raw.transaction(['updates', 'snapshots'], 'readwrite');
+    wipe.objectStore('updates').clear();
+    wipe.objectStore('snapshots').clear();
+    await new Promise(resolve => (wipe.oncomplete = resolve));
+    raw.close();
+    open.getMap('test').set('after', true);
+    const creating = frontend.createDoc('created');
+    creating.catch(() => {});
+    frontend.connectDoc(created);
+    created.getMap('test').set('written', true);
+    for (const doc of [open, created]) {
+      await vi.waitFor(async () =>
+        expect(
+          (await firstValueFrom(frontend.docState$(doc.guid))).localError
+        ).not.toBeNull()
+      );
+    }
+    // fake-indexeddb cannot dispatch this event.
+    for (const [, listener] of heard) {
+      (listener as EventListener).call(raw, new Event('close'));
+    }
+
+    await creating;
+    expect(view.value?.docs.map(doc => doc.docId)).toContain('created');
+    await vi.waitFor(
+      async () => {
+        for (const storage of [local, remote]) {
+          expect(await content(storage, 'open')).toEqual({
+            before: true,
+            after: true,
+          });
+          expect(await content(storage, 'created')).toEqual({ written: true });
+        }
+      },
+      { timeout: 15000 }
+    );
+  } finally {
+    logged.mockRestore();
+    listen.mockRestore();
+    subscription.unsubscribe();
+    frontend.stop();
+    await sync.stop();
+    open.destroy();
+    created.destroy();
+    storages.forEach(storage => storage.connection.disconnect());
+  }
+}, 20000);

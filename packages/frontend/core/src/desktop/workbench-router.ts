@@ -34,6 +34,10 @@ export const workbenchRoutes = [
     lazy: () => import('./pages/workspace/detail-page/detail-page'),
   },
   {
+    path: '/plugin/:pluginId/:viewId',
+    lazy: () => import('./pages/workspace/plugin-view'),
+  },
+  {
     path: '/:pageId/attachments/:attachmentId',
     lazy: () => import('./pages/workspace/attachment/index'),
   },

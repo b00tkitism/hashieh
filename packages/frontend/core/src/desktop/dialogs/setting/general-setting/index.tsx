@@ -4,6 +4,11 @@ import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { MeetingSettingsService } from '@affine/core/modules/media/services/meeting-settings';
 import { useI18n } from '@affine/i18n';
 import {
+  PluginSettings,
+  usePluginSettingsTabs,
+  usePluginUpdateCount,
+} from '@affine-ext/host';
+import {
   AppearanceIcon,
   ExperimentIcon,
   FolderIcon,
@@ -12,6 +17,7 @@ import {
   MeetingIcon,
   NotificationIcon,
   PenIcon,
+  PluginIcon,
 } from '@blocksuite/icons/rc';
 import { useLiveData, useServices } from '@toeverything/infra';
 import { useEffect, useMemo } from 'react';
@@ -34,6 +40,8 @@ export type GeneralSettingList = SettingSidebarItem[];
 
 export const useGeneralSettingList = (): GeneralSettingList => {
   const t = useI18n();
+  const pluginTabs = usePluginSettingsTabs();
+  const pluginUpdates = usePluginUpdateCount();
   const {
     authService,
     serverService,
@@ -134,6 +142,26 @@ export const useGeneralSettingList = (): GeneralSettingList => {
       });
     }
 
+    if (BUILD_CONFIG.enablePlugins) {
+      settings.push(
+        {
+          key: 'plugin:manage',
+          title: t['com.affine.plugins.title'](),
+          icon: <PluginIcon />,
+          testId: 'plugin-settings',
+          badge: pluginUpdates
+            ? {
+                text: String(pluginUpdates),
+                label: t['com.affine.plugins.update.badge']({
+                  total: String(pluginUpdates),
+                }),
+              }
+            : undefined,
+        },
+        ...pluginTabs.map(tab => ({ ...tab, icon: <PluginIcon /> }))
+      );
+    }
+
     settings.push(
       {
         key: 'experimental-features',
@@ -155,6 +183,8 @@ export const useGeneralSettingList = (): GeneralSettingList => {
     enableEditorSettings,
     meetingSettings?.enabled,
     hasPaymentFeature,
+    pluginTabs,
+    pluginUpdates,
   ]);
 };
 
@@ -168,6 +198,8 @@ export const GeneralSetting = ({
   onChangeSettingState,
 }: GeneralSettingProps) => {
   switch (activeTab) {
+    case 'plugin:manage':
+      return BUILD_CONFIG.enablePlugins ? <PluginSettings /> : null;
     case 'shortcuts':
       return <Shortcuts />;
     case 'notifications':
@@ -189,6 +221,9 @@ export const GeneralSetting = ({
     case 'backup':
       return <BackupSettingPanel />;
     default:
+      if (BUILD_CONFIG.enablePlugins && activeTab.startsWith('plugin:')) {
+        return <PluginSettings pluginId={activeTab.slice(7)} />;
+      }
       return null;
   }
 };

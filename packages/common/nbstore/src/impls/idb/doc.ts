@@ -68,6 +68,7 @@ export class IndexedDBDocStorage extends DocStorageBase<IDBConnectionOptions> {
       await trx.done.catch(() => {});
       throw error;
     }
+    this.connection.hasNotes = true;
 
     this.emit(
       'update',

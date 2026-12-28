@@ -104,9 +104,18 @@ export const isLink = (str: string) => {
 };
 
 /**
+ * All other addresses count as notes. Links to chat, journals and settings rely
+ * on that to open in place.
+ *
  * @see /packages/frontend/core/src/router.tsx
  */
-export const routeModulePaths = ['all', 'collection', 'tag', 'trash'] as const;
+export const routeModulePaths = [
+  'all',
+  'collection',
+  'plugin',
+  'tag',
+  'trash',
+] as const;
 export type RouteModulePath = (typeof routeModulePaths)[number];
 
 const isRouteModulePath = (

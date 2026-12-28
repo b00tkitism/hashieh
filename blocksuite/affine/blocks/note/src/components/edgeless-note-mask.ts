@@ -26,9 +26,9 @@ export class EdgelessNoteMask extends SignalWatcher(
           }
 
           bound.h = height;
-          this.model.stash('xywh');
-          this.model.xywh = bound.serialize();
-          this.model.pop('xywh');
+          this.model.store.transactDerived(() => {
+            this.model.xywh = bound.serialize();
+          });
         }
       }
     });

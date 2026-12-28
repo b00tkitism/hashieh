@@ -210,14 +210,21 @@ impl StorageRuntime {
       .map_err(|error| RuntimeError::database("list workspace storage users", error))?;
       let deleted = sqlx::query_scalar::<_, String>(
         r#"
-        DELETE FROM workspaces w
-        WHERE w.id = $1
-          AND w.created_at < CURRENT_TIMESTAMP - make_interval(hours => $2)
-          AND NOT EXISTS (
-            SELECT 1 FROM workspace_members m
-            WHERE m.workspace_id = w.id AND m.role = 'owner' AND m.state = 'active'
-          )
-        RETURNING w.id
+        WITH deleted AS (
+          DELETE FROM workspaces w
+          WHERE w.id = $1
+            AND w.created_at < CURRENT_TIMESTAMP - make_interval(hours => $2)
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_members m
+              WHERE m.workspace_id = w.id AND m.role = 'owner' AND m.state = 'active'
+            )
+          RETURNING w.id
+        ), closed_chats AS (
+          -- Without its workspace a chat would pass as one of a local workspace.
+          UPDATE ai_sessions_metadata SET deleted_at = CURRENT_TIMESTAMP, pinned = false
+          WHERE workspace_id IN (SELECT id FROM deleted) AND deleted_at IS NULL
+        )
+        SELECT id FROM deleted
         "#,
       )
       .bind(&workspace_id)

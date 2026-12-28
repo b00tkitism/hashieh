@@ -35,6 +35,7 @@ export const GroupDomRendererExtension = DomElementRendererExtension(
       titleElement.style.color = renderer.getPropertyValue('--affine-blue');
       titleElement.style.textAlign = 'left';
       titleElement.style.padding = `${GROUP_TITLE_PADDING[0]}px ${GROUP_TITLE_PADDING[1]}px`;
+      titleElement.dir = 'auto';
       titleElement.textContent = text;
       domElement.replaceChildren(titleElement);
     };

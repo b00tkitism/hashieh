@@ -1,6 +1,8 @@
 import { OpConsumer } from '@toeverything/infra/op';
 
 import { type StorageConstructor } from '../impls';
+import { SocketConnection } from '../impls/cloud/socket';
+import { removedData } from '../impls/idb/removed-data';
 import { RealtimeManager } from '../realtime';
 import { TelemetryManager } from '../telemetry/manager';
 import type { WorkerManagerOps, WorkerOps } from './ops';
@@ -11,6 +13,8 @@ export type { WorkerManagerOps };
 export interface StoreManagerConsumerOptions {
   mergeUpdates?: (updates: Uint8Array[]) => Promise<Uint8Array> | Uint8Array;
 }
+
+const CLOSE_ALL_LIMIT_MS = 5000;
 
 export class StoreManagerConsumer {
   private readonly storeDisposers = new Map<string, () => Promise<void>>();
@@ -32,6 +36,21 @@ export class StoreManagerConsumer {
     };
     settled.then(clear, clear);
     return result;
+  }
+
+  private async closeStore(closeKey: string) {
+    const dispose = this.storeDisposers.get(closeKey);
+    this.storeDisposers.delete(closeKey);
+    await dispose?.();
+  }
+
+  private closeAllStores() {
+    return Promise.race([
+      Promise.allSettled(
+        [...this.storeDisposers.keys()].map(key => this.closeStore(key))
+      ),
+      new Promise(resolve => setTimeout(resolve, CLOSE_ALL_LIMIT_MS)),
+    ]);
   }
 
   private readonly telemetry = new TelemetryManager();
@@ -109,6 +128,11 @@ export class StoreManagerConsumer {
           const worker = new OpConsumer<WorkerOps>(port);
           storeRef.refCount++;
           storeRef.store.bindConsumer(worker);
+          // Chromium and the desktop app tell when the page is gone. Its own
+          // message can be too late, because the desktop app passes it on.
+          port.addEventListener('close', () => {
+            this.closeStore(closeKey).catch(console.error);
+          });
           dispose = async () => {
             worker.destroy();
             port.close();
@@ -134,11 +158,19 @@ export class StoreManagerConsumer {
           throw error;
         });
       },
-      close: key => {
-        const dispose = this.storeDisposers.get(key);
-        if (!dispose) throw new Error('Worker not found');
-        this.storeDisposers.delete(key);
-        return dispose();
+      close: key => this.closeStore(key),
+      removedData: () => {
+        removedData.canAsk = true;
+        return removedData.state$;
+      },
+      answerRemovedData: async answer => {
+        if (answer === 'reload') {
+          await removedData.reload(() => this.closeAllStores());
+        } else {
+          // The sign-in can have been removed together with the notes.
+          SocketConnection.resetAllConnections();
+          removedData.keep();
+        }
       },
       'telemetry.setContext': context => this.telemetry.setContext(context),
       'telemetry.track': event => this.telemetry.track(event),

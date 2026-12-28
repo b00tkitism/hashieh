@@ -6,6 +6,7 @@ import { useGuard } from '@affine/core/components/guard';
 import { useActiveBlocksuiteEditor } from '@affine/core/components/hooks/use-block-suite-editor';
 import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-helper';
 import { PageDetailEditor } from '@affine/core/components/page-detail-editor';
+import { PageNotFound } from '@affine/core/desktop/pages/404';
 import { DetailPageWrapper } from '@affine/core/desktop/pages/workspace/detail-page/detail-page-wrapper';
 import { PageHeader } from '@affine/core/mobile/components';
 import { AIButtonService } from '@affine/core/modules/ai-button';
@@ -20,6 +21,7 @@ import { ViewService } from '@affine/core/modules/workbench/services/view';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { i18nTime, useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
+import { PluginDocument } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { EditIcon, ViewIcon as ViewIconBlocksuite } from '@blocksuite/icons/rc';
@@ -32,7 +34,11 @@ import {
 import { cssVarV2 } from '@toeverything/theme/v2';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type {
+  ComponentProps,
+  CSSProperties,
+  PointerEvent as ReactPointerEvent,
+} from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 
@@ -40,6 +46,7 @@ import { useMobileShellTabs } from '../../../components';
 import { globalVars } from '../../../styles/variables.css';
 import { JournalConflictBlock } from './journal-conflict-block';
 import { JournalDatePicker } from './journal-date-picker';
+import { MobileAIChatButton } from './mobile-ai-chat';
 import * as styles from './mobile-detail-page.css';
 import {
   getImmersiveZoomToolbarBottom,
@@ -66,11 +73,13 @@ const DetailPageImpl = ({
   chromeVisible,
   immersiveTapHandlers,
   readonly,
+  readonlyReason,
 }: {
   immersive: boolean;
   chromeVisible: boolean;
   immersiveTapHandlers?: ImmersiveTapHandlers;
   readonly: boolean;
+  readonlyReason: ComponentProps<typeof PluginDocument>['reason'];
 }) => {
   const {
     editorService,
@@ -133,7 +142,10 @@ const DetailPageImpl = ({
   }, [doc, globalContext, mode]);
 
   useEffect(() => {
-    if (!enableAIButton) return;
+    if (!enableAIButton || BUILD_CONFIG.isAndroid) {
+      aIButtonService.presentAIButton(false);
+      return;
+    }
     aIButtonService.presentAIButton(true);
 
     return () => {
@@ -174,13 +186,14 @@ const DetailPageImpl = ({
         );
       }
 
-      editor.bindEditorContainer(
+      const unbind = editor.bindEditorContainer(
         editorContainer,
         editorContainer.docTitle,
         scrollViewportRef.current
       );
 
       return () => {
+        unbind();
         disposable.dispose();
       };
     },
@@ -194,20 +207,29 @@ const DetailPageImpl = ({
   });
   const lockDocumentScroll = shouldLockEdgelessDocumentScroll(mode);
 
-  const immersiveViewportStyle = immersiveZoomToolbarBottom
-    ? ({
-        '--affine-edgeless-zoom-toolbar-bottom': immersiveZoomToolbarBottom,
-      } as CSSProperties)
-    : undefined;
+  const viewportStyle = {
+    '--affine-edgeless-zoom-toolbar-bottom': readonly
+      ? immersiveZoomToolbarBottom
+      : // Above the tools of a board and the menu that opens over them.
+        `calc(140px + ${globalVars.appTabSafeArea})`,
+    // What to do with the selected elements, above that.
+    '--affine-mobile-toolbar-bottom': `calc(184px + ${globalVars.appTabSafeArea})`,
+  } as CSSProperties;
 
   return (
     <FrameworkScope scope={editor.scope}>
+      <PluginDocument
+        workspace={workspace}
+        id={doc.id}
+        readonly={readonly}
+        reason={readonlyReason}
+      />
       <div className={styles.mainContainer}>
         <div
           data-mode={mode}
           data-lock-document-scroll={lockDocumentScroll ? 'true' : undefined}
           ref={scrollViewportRef}
-          style={immersiveViewportStyle}
+          style={viewportStyle}
           className={clsx(
             'affine-page-viewport',
             styles.affineDocViewport,
@@ -232,16 +254,8 @@ const getSkeleton = (back: boolean) => (
     <PageDetailLoading />
   </>
 );
-const getNotFound = (back: boolean) => (
-  <>
-    <PageHeader back={back} className={styles.header} />
-    Page Not Found (TODO)
-  </>
-);
 const skeleton = getSkeleton(false);
 const skeletonWithBack = getSkeleton(true);
-const notFound = getNotFound(false);
-const notFoundWithBack = getNotFound(true);
 
 const getShouldShowTitle = () =>
   shouldShowMobileDetailPageTitle(window.scrollY);
@@ -329,6 +343,7 @@ const MobileDetailPageHeader = ({
               }
             />
           )}
+          <MobileAIChatButton />
           <PageHeaderShareButton />
           <PageHeaderMenuButton />
         </>
@@ -392,6 +407,13 @@ const MobileDetailPageContent = ({
   const [chromeVisible, setChromeVisible] = useState(true);
   const isReadOnlyMode = useLiveData(editor.readOnlyMode$);
   const readonly = !isPageEditable || isReadOnlyMode;
+  const readonlyReason = isInTrash
+    ? 'trash'
+    : !canEdit
+      ? 'permission'
+      : isPageEditable
+        ? 'user-mode'
+        : 'mobile-editing-disabled';
 
   const onToggleReadOnly = useCallback(() => {
     const on = editor.toggleReadOnlyMode();
@@ -536,6 +558,7 @@ const MobileDetailPageContent = ({
         chromeVisible={chromeVisible}
         immersiveTapHandlers={immersiveTapHandlers}
         readonly={readonly}
+        readonlyReason={readonlyReason}
       />
     </>
   );
@@ -579,7 +602,7 @@ const MobileDetailPage = ({
     <div className={styles.root}>
       <DetailPageWrapper
         skeleton={date ? skeleton : skeletonWithBack}
-        notFound={date ? notFound : notFoundWithBack}
+        notFound={<PageNotFound noPermission />}
         pageId={pageId}
         canAccess={canAccess}
       >

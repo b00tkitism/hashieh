@@ -13,6 +13,27 @@ import {
   type WorkspacesService,
 } from '../modules/workspace';
 
+class WelcomeNotesLostError extends Error {}
+
+/** They are no part of the app, and a weak connection can lose them too. */
+async function loadWelcomeNotes() {
+  const load = async () => {
+    const response = await fetch(onboardingUrl);
+    if (!response.ok) throw new Error(response.statusText);
+    return await response.blob();
+  };
+  try {
+    return await load().catch(async () => {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      return await load();
+    });
+  } catch (cause) {
+    throw new WelcomeNotesLostError('The welcome notes did not load', {
+      cause,
+    });
+  }
+}
+
 export async function buildShowcaseWorkspace(
   workspacesService: WorkspacesService,
   flavour: string,
@@ -21,7 +42,7 @@ export async function buildShowcaseWorkspace(
   const meta = await workspacesService.create(flavour, async docCollection => {
     docCollection.meta.initialize();
     docCollection.doc.getMap('meta').set('name', workspaceName);
-    const blob = await (await fetch(onboardingUrl)).blob();
+    const blob = await loadWelcomeNotes();
 
     await ZipTransformer.importDocs(
       docCollection,
@@ -87,9 +108,17 @@ export function createFirstAppData(workspacesService: WorkspacesService) {
     workspacesService,
     'local',
     DEFAULT_WORKSPACE_NAME
-  ).finally(() => {
-    firstAppDataPromise = undefined;
-  });
+  )
+    .catch(error => {
+      if (error instanceof WelcomeNotesLostError) {
+        // The page itself shows a sentence and a button to reload.
+        window.dispatchEvent(new Event('app-start-failed'));
+      }
+      throw error;
+    })
+    .finally(() => {
+      firstAppDataPromise = undefined;
+    });
 
   return firstAppDataPromise.then(({ meta, defaultDocId }) => {
     localStorage.setItem('is-first-open', 'false');

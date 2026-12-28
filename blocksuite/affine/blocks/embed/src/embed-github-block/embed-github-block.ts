@@ -180,7 +180,7 @@ export class EmbedGithubBlockComponent extends EmbedBlockComponent<
           @click=${this._handleClick}
           @dblclick=${this._handleDoubleClick}
         >
-          <div class="affine-embed-github-content">
+          <div dir="auto" class="affine-embed-github-content">
             <div class="affine-embed-github-content-title">
               <div class="affine-embed-github-content-title-icons">
                 <div class="affine-embed-github-content-title-site-icon">

@@ -151,7 +151,8 @@ export const mobileLinkedDocMenuStyles = css`
     .text {
       overflow: hidden;
       color: ${unsafeCSSVarV2('text/primary')};
-      text-align: justify;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
 
       font-family: -apple-system, BlinkMacSystemFont, sans-serif;

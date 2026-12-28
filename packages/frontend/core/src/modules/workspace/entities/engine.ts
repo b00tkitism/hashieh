@@ -42,6 +42,10 @@ export class WorkspaceEngine extends Entity<{
     return this.client.docFrontend;
   }
 
+  get updating() {
+    return !!this.client?.docFrontend.updating;
+  }
+
   get blob() {
     if (!this.client) {
       throw new Error('Engine is not initialized');

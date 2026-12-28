@@ -6,7 +6,10 @@ import { FavoriteService } from '@affine/core/modules/favorite';
 import { NavigationPanelService } from '@affine/core/modules/navigation-panel';
 import { OrganizeService } from '@affine/core/modules/organize';
 import { TagService } from '@affine/core/modules/tag';
-import { WorkbenchService } from '@affine/core/modules/workbench';
+import {
+  WorkbenchLink,
+  WorkbenchService,
+} from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
@@ -14,6 +17,7 @@ import {
   AddCollectionIcon,
   AddOrganizeIcon,
   AddTagIcon,
+  DeleteIcon,
   FolderIcon,
   PageIcon,
   RemoveFolderIcon,
@@ -80,7 +84,23 @@ const Header = () => (
   </>
 );
 
-const Footer = () => <SafeArea bottom />;
+const Footer = () => {
+  const t = useI18n();
+  return (
+    <SafeArea bottom>
+      <WorkbenchLink
+        to="/trash"
+        className={styles.trash}
+        data-testid="navigation-panel-trash"
+      >
+        <AddItemPlaceholder
+          icon={<DeleteIcon />}
+          label={t['com.affine.workspaceSubPath.trash']()}
+        />
+      </WorkbenchLink>
+    </SafeArea>
+  );
+};
 
 const List = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
   function NavigationList(props, ref) {

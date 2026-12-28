@@ -34,7 +34,12 @@ import {
   LifeCycleWatcher,
 } from '@blocksuite/std';
 import { GfxControllerIdentifier, GfxExtension } from '@blocksuite/std/gfx';
-import { type GetStoreOptions, type Query, Text } from '@blocksuite/store';
+import {
+  deleteReplacedBlocks,
+  type GetStoreOptions,
+  type Query,
+  Text,
+} from '@blocksuite/store';
 import { computed, signal } from '@preact/signals-core';
 import { html, nothing, type PropertyValues } from 'lit';
 import { query, state } from 'lit/decorators.js';
@@ -267,7 +272,9 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
               <span class="affine-embed-synced-doc-icon"
                 >${this.icon$.value}</span
               >
-              <span class="affine-embed-synced-doc-title">${this.title$}</span>
+              <span dir="auto" class="affine-embed-synced-doc-title"
+                >${this.title$}</span
+              >
             </div>
           </div>
         </div>
@@ -301,7 +308,7 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
       index
     );
 
-    store.deleteBlock(this.model);
+    deleteReplacedBlocks(this.model, blockId);
 
     this.std.selection.setGroup('note', [
       this.std.selection.create(BlockSelection, { blockId }),
@@ -329,7 +336,7 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
     });
     const text = new Text(yText);
 
-    store.addBlock(
+    const blockId = store.addBlock(
       'affine:paragraph',
       {
         text,
@@ -338,7 +345,7 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
       index
     );
 
-    store.deleteBlock(this.model);
+    deleteReplacedBlocks(this.model, blockId);
   };
 
   protected override embedContainerStyle: StyleInfo = {

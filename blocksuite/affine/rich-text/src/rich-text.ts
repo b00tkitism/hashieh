@@ -2,30 +2,44 @@ import type {
   AffineInlineEditor,
   AffineTextAttributes,
 } from '@blocksuite/affine-shared/types';
+import {
+  type Direction,
+  getTextDirection,
+} from '@blocksuite/affine-shared/utils';
+import { IS_MAC } from '@blocksuite/global/env';
 import { WithDisposable } from '@blocksuite/global/lit';
 import { ShadowlessElement } from '@blocksuite/std';
 import {
   type AttributeRenderer,
   InlineEditor,
   type InlineMarkdownMatch,
-  type InlineRange,
   type InlineRangeProvider,
   type VLine,
 } from '@blocksuite/std/inline';
-import type { DeltaInsert } from '@blocksuite/store';
+import type { DeltaInsert, Store } from '@blocksuite/store';
 import { Text } from '@blocksuite/store';
 import { effect, signal } from '@preact/signals-core';
-import { css, html, type TemplateResult } from 'lit';
-import { property, query } from 'lit/decorators.js';
+import { css, html, nothing, type TemplateResult } from 'lit';
+import { property, query, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
 import * as Y from 'yjs';
 import { z } from 'zod';
 
+import { FieldHistory } from './field-history.js';
 import { onVBeforeinput, onVCompositionEnd } from './hooks.js';
+import { followLine } from './line-direction.js';
 import { getPrefixText } from './utils.js';
 
-interface RichTextStackItem {
-  meta: Map<'richtext-v-range', InlineRange | null>;
+/** The same keys as those of the page. */
+function getHistoryKey(event: KeyboardEvent) {
+  if (event.altKey) return null;
+  const key = event.key.toLowerCase();
+  if (key === 'z' && (IS_MAC ? event.metaKey : event.ctrlKey)) {
+    return event.shiftKey ? 'redo' : 'undo';
+  }
+  return key === 'y' && event.ctrlKey && !event.shiftKey && !IS_MAC
+    ? 'redo'
+    : null;
 }
 
 export class RichText extends WithDisposable(ShadowlessElement) {
@@ -39,6 +53,27 @@ export class RichText extends WithDisposable(ShadowlessElement) {
 
       scroll-margin-top: 50px;
       scroll-margin-bottom: 30px;
+    }
+
+    /* A line gives its direction to its bullet and its indent, not to the
+      pictures, tables and other blocks in it. */
+    [dir='auto'] > .affine-block-children-container > * {
+      direction: ltr;
+    }
+
+    /* Brackets and slashes at the ends of code and addresses belong to them, also
+      in text from right to left. The marks do not part a piece that has more than
+      one format, as an isolation would. */
+    rich-text code::before,
+    rich-text code::after,
+    rich-text .ltr-text::before,
+    rich-text .ltr-text::after {
+      content: '\\200E';
+    }
+
+    /* On the canvas each line has its own direction, as it is drawn. */
+    rich-text.canvas-text v-line > div {
+      unicode-bidi: plaintext;
     }
 
     .inline-editor {
@@ -123,29 +158,46 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     e.stopPropagation();
   };
 
-  private readonly _onStackItemAdded = (event: {
-    stackItem: RichTextStackItem;
-  }) => {
-    const inlineRange = this.inlineEditor?.getInlineRange();
-    if (inlineRange) {
-      event.stackItem.meta.set('richtext-v-range', inlineRange);
+  private _isHere = false;
+
+  /** The caret can be known only after the first letter, which is in this step. */
+  beginStep() {
+    if (!this.readonly) this._isHere = true;
+  }
+
+  /** The history of the note, if this text is in the note. */
+  private get _sharedHistory() {
+    const history = this.store?.history;
+    return history?.undoManager === this.undoManager ? history : null;
+  }
+
+  private readonly _onHistoryKey = (event: KeyboardEvent) => {
+    const what = getHistoryKey(event);
+    if (!what) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (this.readonly) return;
+    const { store } = this;
+    if (!store || !this._sharedHistory) {
+      this.undoManager[what]();
+    } else if (what === 'undo' ? store.canUndo : store.canRedo) {
+      store[what]();
     }
   };
 
-  private readonly _onStackItemPopped = (event: {
-    stackItem: RichTextStackItem;
-  }) => {
-    const inlineRange = event.stackItem.meta.get('richtext-v-range');
-    if (inlineRange && this.inlineEditor?.isValidInlineRange(inlineRange)) {
-      this.inlineEditor?.setInlineRange(inlineRange);
-    }
-  };
+  /** Whether Undo can put the caret into this text. */
+  get canEnter() {
+    return !this.readonly || !!this.enter;
+  }
+
+  get text() {
+    return this._yText;
+  }
 
   private get _yText() {
     return this.yText instanceof Text ? this.yText.yText : this.yText;
   }
 
-  // It will listen ctrl+z/ctrl+shift+z and call undoManager.undo/redo, keydown event will not
   get inlineEditor() {
     return this._inlineEditor$.value;
   }
@@ -153,6 +205,30 @@ export class RichText extends WithDisposable(ShadowlessElement) {
   get inlineEditorContainer() {
     return this._inlineEditorContainer;
   }
+
+  /** That of the first letter, also of the title of a linked note. */
+  get direction(): Direction | null {
+    return (
+      this._direction ??
+      getTextDirection(this._inlineEditorContainer?.textContent ?? '')
+    );
+  }
+
+  /** How the line runs, with or without a letter. */
+  get flow(): Direction {
+    return this.direction ?? (this.isAfterRtl ? 'rtl' : 'ltr');
+  }
+
+  private _direction: Direction | null | undefined = undefined;
+
+  private readonly _updateDirection = () => {
+    const direction = getTextDirection(this._yText.toString());
+    if (direction !== this._direction) {
+      this._direction = direction;
+      followLine(this, !direction);
+      this.dispatchEvent(new Event('line-direction', { bubbles: true }));
+    }
+  };
 
   private _init() {
     if (this.inlineEditor) {
@@ -178,6 +254,10 @@ export class RichText extends WithDisposable(ShadowlessElement) {
       }
     );
     const inlineEditor = this._inlineEditor$.value;
+    const { yText } = inlineEditor;
+    this._updateDirection();
+    yText.observe(this._updateDirection);
+    inlineEditor.disposables.add(() => yText.unobserve(this._updateDirection));
     if (this.attributesSchema) {
       inlineEditor.setAttributeSchema(this.attributesSchema);
     }
@@ -244,6 +324,17 @@ export class RichText extends WithDisposable(ShadowlessElement) {
       );
     }
 
+    // What the user types here is a step of its own, and so is what comes after.
+    inlineEditor.disposables.add(
+      effect(() => {
+        const wasHere = this._isHere;
+        this._isHere = !!inlineEditor.inlineRange$.value;
+        if (this._isHere !== wasHere) {
+          this._sharedHistory?.undoManager.stopCapturing();
+        }
+      })
+    );
+
     // init auto scroll
     inlineEditor.disposables.add(
       effect(() => {
@@ -300,6 +391,11 @@ export class RichText extends WithDisposable(ShadowlessElement) {
                   rangeRect.width -
                   (containerRect.left + containerRect.width) +
                   2;
+              } else if (
+                this.flow === 'rtl' &&
+                rangeRect.left < containerRect.left
+              ) {
+                scrollLeft += rangeRect.left - containerRect.left - 2;
               }
               this.scrollLeft = scrollLeft;
             }
@@ -316,6 +412,8 @@ export class RichText extends WithDisposable(ShadowlessElement) {
   }
 
   private _unmount() {
+    followLine(this, false);
+    this._direction = undefined;
     if (this.inlineEditor?.mounted) {
       this.inlineEditor.unmount();
     }
@@ -335,34 +433,24 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     }
 
     if (!this.undoManager) {
-      this.undoManager = new Y.UndoManager(this._yText, {
-        trackedOrigins: new Set([this._yText.doc.clientID]),
-      });
+      const shared = this.store?.history.undoManager;
+      this.undoManager =
+        shared?.doc === this._yText.doc
+          ? shared
+          : new Y.UndoManager(this._yText, {
+              trackedOrigins: new Set([this._yText.doc.clientID]),
+            });
+    }
+    if (this._sharedHistory) {
+      this.disposables.addFromEvent(this, 'focusin', () =>
+        this.undoManager.stopCapturing()
+      );
     }
 
     if (this.enableUndoRedo) {
-      this.disposables.addFromEvent(this, 'keydown', (e: KeyboardEvent) => {
-        // oxlint-disable-next-line sonarjs/no-collapsible-if
-        if (e.ctrlKey || e.metaKey) {
-          if (e.key === 'z' || e.key === 'Z') {
-            if (e.shiftKey) {
-              this.undoManager.redo();
-            } else {
-              this.undoManager.undo();
-            }
-            e.stopPropagation();
-          }
-        }
-      });
-
-      this.undoManager.on('stack-item-added', this._onStackItemAdded);
-      this.undoManager.on('stack-item-popped', this._onStackItemPopped);
-      this.disposables.add({
-        dispose: () => {
-          this.undoManager.off('stack-item-added', this._onStackItemAdded);
-          this.undoManager.off('stack-item-popped', this._onStackItemPopped);
-        },
-      });
+      // First, because some cells keep all keys to themselves.
+      this.disposables.addFromEvent(this, 'keydown', this._onHistoryKey, true);
+      this.disposables.add(FieldHistory.of(this.undoManager).add(this));
     }
 
     if (this.enableClipboard) {
@@ -373,6 +461,7 @@ export class RichText extends WithDisposable(ShadowlessElement) {
 
     this.updateComplete
       .then(() => {
+        if (!this.isConnected) return;
         this._unmount();
         this._init();
 
@@ -385,13 +474,17 @@ export class RichText extends WithDisposable(ShadowlessElement) {
       .catch(console.error);
   }
 
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    followLine(this, false);
+  }
+
   override async getUpdateComplete(): Promise<boolean> {
     const result = await super.getUpdateComplete();
     await this.inlineEditor?.waitForUpdate();
     return result;
   }
 
-  // If it is true rich-text will handle undo/redo by itself. (including v-range restore)
   override render() {
     const classes = classMap({
       'inline-editor': true,
@@ -400,9 +493,10 @@ export class RichText extends WithDisposable(ShadowlessElement) {
     });
 
     return html`<div
-      contenteditable=${this.readonly ? 'false' : 'true'}
-      class=${classes}
-    ></div>`;
+        contenteditable=${this.readonly ? 'false' : 'true'}
+        class=${classes}
+      ></div>
+      ${this.isAfterRtl ? html`<span hidden>‏</span>` : nothing}`;
   }
 
   override updated(changedProperties: Map<string | number | symbol, unknown>) {
@@ -444,7 +538,8 @@ export class RichText extends WithDisposable(ShadowlessElement) {
   @property({ attribute: false })
   accessor enableFormat = true;
 
-  // bubble up if pressed ctrl+z/ctrl+shift+z.
+  // If it is false, the page handles the keys for Undo and Redo and puts the caret
+  // back, as for the lines of a note.
   @property({ attribute: false })
   accessor enableUndoRedo = true;
 
@@ -454,13 +549,27 @@ export class RichText extends WithDisposable(ShadowlessElement) {
   @property({ attribute: false })
   accessor inlineRangeProvider: InlineRangeProvider | undefined = undefined;
 
+  /** The direction of a line without letters. */
+  @state()
+  accessor isAfterRtl = false;
+
   @property({ attribute: false })
   accessor markdownMatches: InlineMarkdownMatch<AffineTextAttributes>[] = [];
 
   @property({ attribute: false })
   accessor readonly = false;
 
-  // rich-text will create a undoManager if it is not provided.
+  // Lets the user type here, if that needs more than the focus. Returns whether
+  // that was not so before.
+  @property({ attribute: false })
+  accessor enter: (() => boolean) | undefined = undefined;
+
+  // The store of the note that the text is in. Then its history is that of the
+  // note, as for the lines of the note.
+  @property({ attribute: false })
+  accessor store: Store | undefined = undefined;
+
+  // rich-text will create a undoManager if neither it nor `store` is provided.
   @property({ attribute: false })
   accessor undoManager!: Y.UndoManager;
 

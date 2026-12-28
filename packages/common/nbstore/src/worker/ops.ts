@@ -12,6 +12,10 @@ import type {
 
 import type { AvailableStorageImplementations } from '../impls';
 import type {
+  RemovedDataAnswer,
+  RemovedDataState,
+} from '../impls/idb/removed-data';
+import type {
   AggregateResult,
   BlobRecord,
   BlobSource,
@@ -101,6 +105,7 @@ interface GroupedWorkerOps {
     state: [void, DocSyncState];
     docState: [string, DocSyncDocState];
     waitForSynced: [string | null, void];
+    waitForDelivered: [string, void];
     addPriority: [{ docId: string; priority: number }, boolean];
     resetSync: [void, void];
   };
@@ -211,6 +216,8 @@ export type WorkerManagerOps = {
     string,
   ];
   close: [string, void];
+  removedData: [void, RemovedDataState];
+  answerRemovedData: [RemovedDataAnswer, void];
   'telemetry.setContext': [TelemetryContext, void];
   'telemetry.track': [TelemetryEvent, { queued: boolean }];
   'telemetry.pageview': [TelemetryEvent, { queued: boolean }];

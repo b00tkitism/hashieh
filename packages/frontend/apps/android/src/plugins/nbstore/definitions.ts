@@ -171,7 +171,7 @@ export interface NbStorePlugin {
     id: string;
     peer: string;
     blobId: string;
-  }) => Promise<{ uploadedAt: number | null }>;
+  }) => Promise<{ uploadedAt: number } | undefined>;
   setBlobUploadedAt: (options: {
     id: string;
     peer: string;

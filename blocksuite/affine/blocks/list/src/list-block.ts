@@ -121,11 +121,15 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
         const order = this.model.props.order$.value;
         // old numbered list has no order
         if (type === 'numbered' && !Number.isInteger(order)) {
-          correctNumberedListsOrderToPrev(this.store, this.model, false);
+          this.store.transactDerived(() =>
+            correctNumberedListsOrderToPrev(this.store, this.model, false)
+          );
         }
         // if list is not numbered, order should be null
         if (type !== 'numbered' && order !== null) {
-          this.model.props.order = null;
+          this.store.transactDerived(() => {
+            this.model.props.order = null;
+          });
         }
       })
     );
@@ -159,7 +163,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
       id=${childrenId}
       class="affine-block-children-container"
       style=${styleMap({
-        paddingLeft: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
+        paddingInlineStart: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
         display: collapsed ? 'none' : undefined,
       })}
     >
@@ -167,7 +171,11 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
     </div>`;
 
     return html`
-      <div class=${'affine-list-block-container'} style="${textAlignStyle}">
+      <div
+        dir="auto"
+        class="affine-list-block-container"
+        style="${textAlignStyle}"
+      >
         <div
           class=${classMap({
             'affine-list-rich-text-wrapper': true,
@@ -177,7 +185,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
           })}
         >
           ${
-            this.model.children.length > 0
+            this.model.firstChild()
               ? html`
                   <blocksuite-toggle-button
                     .collapsed=${collapsed}

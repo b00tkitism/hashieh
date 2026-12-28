@@ -1,5 +1,6 @@
 import { observeIntersection } from '@affine/component';
 import { useI18n } from '@affine/i18n';
+import { PluginSlot, usePluginSlot } from '@affine-ext/host';
 import { useLiveData } from '@toeverything/infra';
 import { debounce } from 'lodash-es';
 import { forwardRef, useEffect, useMemo, useRef, useState } from 'react';
@@ -125,6 +126,7 @@ export const PDFPageRenderer = ({
   scale = window.devicePixelRatio,
 }: PDFPageProps) => {
   const t = useI18n();
+  const hasOverlay = usePluginSlot('viewer.pdf.overlay') && !isThumbnail;
   const pageViewRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const size = useMemo(
@@ -141,6 +143,13 @@ export const PDFPageRenderer = ({
     scale,
     visibility,
   });
+
+  // A new size has no image until the page is drawn again. Keep the overlay in
+  // the meantime, so that plugins can move what they show instead of losing it.
+  const [drawn, setDrawn] = useState<PDF | null>(null);
+  if (displayImg && drawn !== pdf) {
+    setDrawn(pdf);
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -176,7 +185,7 @@ export const PDFPageRenderer = ({
     <div
       ref={pageViewRef}
       className={className}
-      style={resize?.(viewportInfo, actualSize, maxSize, isThumbnail)}
+      style={hasOverlay ? { ...size, position: 'relative' } : size}
       onClick={() => onSelect?.(pageNum)}
     >
       <PageRendererInner
@@ -185,6 +194,25 @@ export const PDFPageRenderer = ({
         err={error ? t['com.affine.pdf.page.render.error']() : null}
         scale={scale}
       />
+      {hasOverlay && (displayImg || (drawn === pdf && !error)) && (
+        <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+          <PluginSlot
+            id="viewer.pdf.overlay"
+            blobId={pdf.id}
+            page={pageNum}
+            width={actualSize.width}
+            height={actualSize.height}
+            transform={[
+              size.width / actualSize.width,
+              0,
+              0,
+              size.height / actualSize.height,
+              0,
+              0,
+            ]}
+          />
+        </div>
+      )}
     </div>
   );
 };

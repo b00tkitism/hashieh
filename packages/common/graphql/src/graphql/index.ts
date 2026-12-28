@@ -1241,6 +1241,14 @@ export const createCopilotMessageMutation = {
   file: true,
 };
 
+export const withdrawCopilotMessageMutation = {
+  id: 'withdrawCopilotMessageMutation' as const,
+  op: 'withdrawCopilotMessage',
+  query: `mutation withdrawCopilotMessage($sessionId: String!, $messageId: String!) {
+  withdrawCopilotMessage(sessionId: $sessionId, messageId: $messageId)
+}`,
+};
+
 export const copilotQuotaQuery = {
   id: 'copilotQuotaQuery' as const,
   op: 'copilotQuota',

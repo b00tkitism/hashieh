@@ -64,24 +64,13 @@ export class KanbanCell extends SignalWatcher(
   selectCurrentCell = (editing: boolean) => {
     const selectionView = this.kanbanViewLogic.selectionController;
     if (selectionView) {
-      const selection = selectionView.selection;
-      if (selection && this.isSelected(selection) && editing) {
-        selectionView.selection = {
-          selectionType: 'cell',
-          groupKey: this.groupKey,
-          cardId: this.cardId,
-          columnId: this.column.id,
-          isEditing: true,
-        };
-      } else {
-        selectionView.selection = {
-          selectionType: 'cell',
-          groupKey: this.groupKey,
-          cardId: this.cardId,
-          columnId: this.column.id,
-          isEditing: false,
-        };
-      }
+      selectionView.selection = {
+        selectionType: 'cell',
+        groupKey: this.groupKey,
+        cardId: this.cardId,
+        columnId: this.column.id,
+        isEditing: editing,
+      };
     }
   };
 
@@ -105,7 +94,10 @@ export class KanbanCell extends SignalWatcher(
       if (e.shiftKey) return;
 
       if (!this.isEditing$.value) {
-        this.selectCurrentCell(!this.column.readonly$.value);
+        // The first click selects the cell, the second one edits it.
+        const { selection } = selectionElement;
+        const isSelected = !!selection && this.isSelected(selection);
+        this.selectCurrentCell(isSelected && !this.column.readonly$.value);
       }
     });
   }
@@ -115,7 +107,7 @@ export class KanbanCell extends SignalWatcher(
       selection.selectionType !== 'cell' ||
       selection.groupKey !== this.groupKey
     ) {
-      return;
+      return false;
     }
     return (
       selection.cardId === this.cardId && selection.columnId === this.column.id
