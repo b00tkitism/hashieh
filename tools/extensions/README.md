@@ -1,6 +1,6 @@
 # BetterAFFiNE builds
 
-The fork starts with three commits: host and workspace registration, integration seams, distribution. Later published fixes are added after them, and history is never rewritten. A move to a new AFFiNE starts a new branch, again with three commits. V12 targets AFFiNE `168c75c38729bb73abfbfbdeee5a1148ff34b978` (0.27.5). SDK 1.0.0, the test kit and all seven stable plugins build independently in the `extensions` checkout.
+The fork starts with three commits: host and workspace registration, integration seams, distribution. Later published fixes are added after them, and history is never rewritten. A move to a new AFFiNE starts a new branch, again with three commits. V12 targets AFFiNE `e82ade7f88f0bbf6ba7d233922a0a9e07f7c7cfc` (0.27.5). SDK 1.0.0, the test kit and all seven stable plugins build independently in the `extensions` checkout.
 
 V12 ships with the renderer host and zero plugins. Set `AFFINE_ENABLE_PLUGINS=false` for a build without plugin execution. Previous catalog and Node build flags have no effect. Desktop packages omit the utility process, plugin protocol and local installer.
 
@@ -73,6 +73,8 @@ The published branch stays as it is. You get a new branch `ext-upgrade-<name>`, 
 9. **Ready to push.** Push the last branch to the personal fork. This starts the **Extension host** workflow. When it passes, this branch is the new release branch, and the next move starts from it. The new branch contains the decisions, so their files are gone from it. Only those for a still newer AFFiNE stay.
 
 10. **Before the server is updated, back up its database and files.** An AFFiNE update can delete tables, and then the old server cannot start without the backup. See [Going back](#going-back).
+
+11. **Refresh database statistics.** Run `ANALYZE;` in the AFFiNE PostgreSQL database after each import or restore and again after the upgrade migrations finish. Do this before reopening the service or measuring performance. PostgreSQL uses these statistics to choose query plans. The Hashieh deployment script runs this step automatically on upgrade and rollback.
 
 ### How it works
 
