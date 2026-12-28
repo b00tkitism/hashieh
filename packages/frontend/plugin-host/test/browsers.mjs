@@ -104,6 +104,7 @@ const helpers = [
   'editor-views',
   'idle-clock',
   'load-module',
+  'product',
   'sdk-manifest',
   'search-proof',
   'ui-bundle',
