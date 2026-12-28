@@ -1,6 +1,6 @@
 // Built with the SDK's own bundler settings, so React and Lit come from the
 // host. Registers blocks and an inline token; see mounts-panels.mjs for slots.
-import { defineElement, mountLit, mountReact } from '@affine-ext/api';
+import { defineElement, mountLit, mountReact } from '@hashieh-ext/api';
 import { html, LitElement } from 'lit';
 import { html as staticHtml, unsafeStatic } from 'lit/static-html.js';
 import { createElement as h, useEffect, useState } from 'react';

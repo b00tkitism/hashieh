@@ -1,7 +1,7 @@
 /**
  * Publisher signatures. A publisher puts an Ed25519 public key into the
  * manifest (`publisherKey`) and signs the file list of each release with
- * `affine-plugin sign`. The signature ties a new release to the holder of the
+ * `hashieh-plugin sign`. The signature ties a new release to the holder of the
  * key that signed the approved one. It says nothing about who that is in the
  * real world, so the UI must never present it as a proof of identity.
  *

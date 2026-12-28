@@ -1,8 +1,8 @@
 // sdk-contract.mjs compiles this file against the SDK's own declarations.
 // The host never imports them, so a changed argument or result would
 // otherwise reach plugin authors as a runtime failure in correct code.
-import type * as SDK from '@affine-ext/api';
-import type { CoreScopes, CoreServices } from '@affine-ext/internals/services';
+import type * as SDK from '@hashieh-ext/api';
+import type { CoreScopes, CoreServices } from '@hashieh-ext/internals/services';
 import type { LiveData } from '@toeverything/infra';
 import type { z } from 'zod';
 

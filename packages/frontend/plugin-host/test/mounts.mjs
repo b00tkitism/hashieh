@@ -47,7 +47,7 @@ const [app, blocks, panels] = await Promise.all([
   }),
   ...['mounts-blocks.mjs', 'mounts-panels.mjs'].map(entry =>
     bundle(entry, {
-      alias: { '@affine-ext/api': resolve(sdk, 'packages/api/index.js') },
+      alias: { '@hashieh-ext/api': resolve(sdk, 'packages/api/index.js') },
       plugins: [rewrite('stable')],
     })
   ),

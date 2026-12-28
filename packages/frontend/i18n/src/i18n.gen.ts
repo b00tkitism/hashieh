@@ -7413,7 +7413,7 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.developer.title"](): string;
     /**
-      * `Load the plugins that a server on this device publishes, such as affine-plugin dev --serve. Each new build then runs without a new approval.`
+      * `Load the plugins that a server on this device publishes, such as hashieh-plugin dev --serve. Each new build then runs without a new approval.`
       */
     ["com.affine.plugins.developer.help"](): string;
     /**
@@ -7464,7 +7464,7 @@ export function useAFFiNEI18N(): {
         readonly origin: string;
     }): string;
     /**
-      * `Could not reach {{origin}}. Is affine-plugin dev --serve running? If the browser asked about your local network, allow it.`
+      * `Could not reach {{origin}}. Is hashieh-plugin dev --serve running? If the browser asked about your local network, allow it.`
       */
     ["com.affine.plugins.developer.unreachable"](options: {
         readonly origin: string;

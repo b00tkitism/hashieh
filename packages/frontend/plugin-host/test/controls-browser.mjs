@@ -371,8 +371,8 @@ await check(
       document.body.innerHTML =
         '<div class="mine"></div><div data-theme="dark"><div class="mine"></div></div>';
       ui.injectStyle(
-        '.mine { color: var(--affine-ext-text); background: var(--affine-ext-surface);' +
-          ' border: 1px solid var(--affine-ext-line); border-radius: var(--affine-ext-radius) }'
+        '.mine { color: var(--hashieh-ext-text); background: var(--hashieh-ext-surface);' +
+          ' border: 1px solid var(--hashieh-ext-line); border-radius: var(--hashieh-ext-radius) }'
       );
     });
     const look = () =>

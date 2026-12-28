@@ -1,4 +1,4 @@
-// Builds what @affine-ext/test-kit runs: the real extension host of this
+// Builds what @hashieh-ext/test-kit runs: the real extension host of this
 // checkout and the parts of AFFiNE that it works on. A release puts the result
 // into the package, so that plugin authors need no checkout.
 //

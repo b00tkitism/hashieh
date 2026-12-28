@@ -1,6 +1,6 @@
 /**
  * Developer mode loads the plugins of a catalog on this device, such as the one
- * that `affine-plugin dev --serve` publishes. Each new build of an approved
+ * that `hashieh-plugin dev --serve` publishes. Each new build of an approved
  * plugin runs without a new approval until it asks for more access. The choice
  * is per account and per device. It never writes the normal approval of a
  * plugin, so leaving the mode brings the installed version back.

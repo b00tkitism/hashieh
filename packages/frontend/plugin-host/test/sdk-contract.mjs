@@ -26,7 +26,7 @@ const compiler = ts.createCompilerHost(options);
 compiler.resolveModuleNameLiterals = (names, file) =>
   names.map(({ text }) => {
     let resolvedFileName;
-    if (text === '@affine-ext/api') {
+    if (text === '@hashieh-ext/api') {
       resolvedFileName = stable;
     } else if (/^\.\/(?!generated)/.test(text)) {
       resolvedFileName =
@@ -59,8 +59,8 @@ const checker = program.getTypeChecker();
       ...config.options,
       paths: {
         ...config.options.paths,
-        '@affine-ext/api': [stable],
-        '@affine-ext/internals/services': [
+        '@hashieh-ext/api': [stable],
+        '@hashieh-ext/internals/services': [
           resolve(sdk, 'packages/internals/services.d.ts'),
         ],
         // The SDK has generated declarations of its own.

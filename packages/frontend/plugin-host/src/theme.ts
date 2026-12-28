@@ -5,26 +5,31 @@
  * and only this table has to change.
  */
 export const themeTokens = {
-  '--affine-ext-surface': ['--affine-v2-dialog-background-primary', 'Canvas'],
-  '--affine-ext-subtle': ['--affine-v2-layer-background-secondary', '#8881'],
-  '--affine-ext-text': ['--affine-v2-text-primary', 'CanvasText'],
-  '--affine-ext-muted': ['--affine-v2-text-secondary', '#767676'],
-  '--affine-ext-line': ['--affine-v2-layer-insideBorder-border', '#8884'],
-  '--affine-ext-hover': ['--affine-v2-layer-background-hoverOverlay', '#8882'],
-  '--affine-ext-accent': ['--affine-v2-button-primary', '#1e96eb'],
-  '--affine-ext-on-accent': ['--affine-v2-button-pureWhiteText', '#fff'],
-  '--affine-ext-danger': ['--affine-v2-button-error', '#c64a4a'],
-  '--affine-ext-radius': [undefined, '7px'],
-  '--affine-ext-font': ['--affine-font-family', 'system-ui'],
+  '--hashieh-ext-surface': ['--affine-v2-dialog-background-primary', 'Canvas'],
+  '--hashieh-ext-subtle': ['--affine-v2-layer-background-secondary', '#8881'],
+  '--hashieh-ext-text': ['--affine-v2-text-primary', 'CanvasText'],
+  '--hashieh-ext-muted': ['--affine-v2-text-secondary', '#767676'],
+  '--hashieh-ext-line': ['--affine-v2-layer-insideBorder-border', '#8884'],
+  '--hashieh-ext-hover': ['--affine-v2-layer-background-hoverOverlay', '#8882'],
+  '--hashieh-ext-accent': ['--affine-v2-button-primary', '#1e96eb'],
+  '--hashieh-ext-on-accent': ['--affine-v2-button-pureWhiteText', '#fff'],
+  '--hashieh-ext-danger': ['--affine-v2-button-error', '#c64a4a'],
+  '--hashieh-ext-radius': [undefined, '7px'],
+  '--hashieh-ext-font': ['--affine-font-family', 'system-ui'],
 } as const;
 export type ThemeToken = keyof typeof themeTokens;
+
+// Plugins that were built under the kit's first name use these. Never remove them.
+const firstName = (name: string) => name.replace('--hashieh-', '--affine-');
 
 // AFFiNE sets data-theme on the page, and on parts that have their own theme.
 // Without the second selector those would keep the colours of the page.
 export const themeStyle = `:root,[data-theme]{${Object.entries(themeTokens)
-  .map(
-    ([name, [source, fallback]]) =>
-      `${name}:${source ? `var(${source},${fallback})` : fallback}`
+  .flatMap(([name, [source, fallback]]) =>
+    [name, firstName(name)].map(
+      variable =>
+        `${variable}:${source ? `var(${source},${fallback})` : fallback}`
+    )
   )
   .join(';')}}`;
 

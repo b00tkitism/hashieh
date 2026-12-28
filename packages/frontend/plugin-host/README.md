@@ -177,7 +177,7 @@ Disable the plugin in Settings and confirm the command disappears.
 
 Developer mode loads a plugin from a server on the same device, so that an
 author needs no HTTPS server and no new approval for each edit. It is off by
-default. Run `affine-plugin dev --serve` in the plugin's folder, paste the
+default. Run `hashieh-plugin dev --serve` in the plugin's folder, paste the
 printed address under **Settings → Plugins → Add plugin → Developer mode**,
 choose **Connect** and confirm.
 
@@ -392,7 +392,7 @@ none does, so that the usual reason shows. Give the descriptor `sdkVersion`,
 `engines` and `platforms` too. `path` is the folder, relative to the catalog,
 where a static server keeps the files of a release; a server that picks files
 by `?sha256` needs none. The approval of a release does not depend on where its
-files are. `affine-plugin catalog --keep` writes all of this. Older clients
+files are. `hashieh-plugin catalog --keep` writes all of this. Older clients
 read the descriptor alone.
 
 ### Publisher signatures

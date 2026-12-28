@@ -1,6 +1,6 @@
 // Built like mounts-blocks.mjs. Without configure it can be turned off and on
 // in a running app, and the host then imports it from a new blob URL.
-import { mountLit, mountReact } from '@affine-ext/api';
+import { mountLit, mountReact } from '@hashieh-ext/api';
 import { html, LitElement } from 'lit';
 import { createElement as h } from 'react';
 
