@@ -343,7 +343,9 @@ try {
     .poll(() => page.evaluate(() => canvasStates))
     .toEqual([[true, 'user-mode']]);
   await swipe(x, y);
-  await page.waitForTimeout(300);
+  // Chromium can consume the next tap to stop a fling. It then dispatches
+  // touchend on the mode button without a click. Leave a full gesture gap.
+  await page.waitForTimeout(cdp ? 650 : 300);
   let shape = (await board())[1];
   assert.deepEqual(shape.place, place);
   assert.notDeepEqual(shape.middle, [x, y]);
