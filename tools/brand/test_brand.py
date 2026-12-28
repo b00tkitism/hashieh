@@ -93,6 +93,10 @@ class BrandTest(unittest.TestCase):
         marker = json.loads((self.tree / ".brand.json").read_text())
         self.assertGreater(len(marker["files"]), 200)
         self.assertIn("<title>Hashieh</title>", (self.tree / TITLE).read_text())
+        resources = self.tree / "packages/frontend/i18n/src/resources"
+        for language, expected in (("en", "Reload Hashieh"), ("fa", "بارگذاری مجدد حاشیه")):
+            messages = json.loads((resources / f"{language}.json").read_text())
+            self.assertEqual(messages["com.affine.error.reload"], expected)
         self.assertIn("branded already", brand("apply", self.tree).stderr)
         # Nothing that decides about plans and licences is touched.
         for path in marker["files"]:
