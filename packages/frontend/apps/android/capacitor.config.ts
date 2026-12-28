@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
 import type { CapacitorConfig } from '@capacitor/cli';
 
@@ -15,17 +15,17 @@ interface AppConfig {
 }
 
 const config: CapacitorConfig & AppConfig = {
-  appId: 'app.affine.pro',
-  appName: 'AFFiNE',
+  appId: 'ir.abnoos.betteraffine',
+  appName: 'BetterAFFiNE',
   webDir: 'dist',
   affineVersion: packageJson.version,
   android: {
     path: 'App',
     buildOptions: {
-      keystorePath: join(__dirname, 'affine.keystore'),
-      keystorePassword: process.env.AFFINE_ANDROID_KEYSTORE_PASSWORD,
-      keystoreAlias: 'key0',
-      keystoreAliasPassword: process.env.AFFINE_ANDROID_KEYSTORE_ALIAS_PASSWORD,
+      keystorePath: process.env.BETTERAFFINE_KEYSTORE,
+      keystorePassword: process.env.BETTERAFFINE_STORE_PASSWORD,
+      keystoreAlias: process.env.BETTERAFFINE_KEY_ALIAS,
+      keystoreAliasPassword: process.env.BETTERAFFINE_KEY_PASSWORD,
       releaseType: 'AAB',
     },
   },

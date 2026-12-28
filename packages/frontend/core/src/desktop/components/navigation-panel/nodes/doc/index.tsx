@@ -15,7 +15,9 @@ import { DocsSearchService } from '@affine/core/modules/docs-search';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { GlobalContextService } from '@affine/core/modules/global-context';
 import { NavigationPanelService } from '@affine/core/modules/navigation-panel';
+import { PeekViewService } from '@affine/core/modules/peek-view';
 import { GuardService } from '@affine/core/modules/permissions';
+import { WorkbenchLink } from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import type { AffineDNDData } from '@affine/core/types/dnd';
 import { useI18n } from '@affine/i18n';
@@ -27,7 +29,13 @@ import {
   useService,
   useServices,
 } from '@toeverything/infra';
-import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import {
+  type ComponentPropsWithRef,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { NEVER } from 'rxjs';
 
 import {
@@ -38,6 +46,31 @@ import type { GenericNavigationPanelNode } from '../types';
 import { Empty } from './empty';
 import { useNavigationPanelDocNodeOperations } from './operations';
 import * as styles from './styles.css';
+
+function FavoriteDocLink(props: ComponentPropsWithRef<typeof WorkbenchLink>) {
+  const { peekView } = useService(PeekViewService);
+  return (
+    <WorkbenchLink
+      {...props}
+      onClick={event => {
+        if (
+          !(event.currentTarget instanceof HTMLAnchorElement) ||
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          !event.shiftKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.altKey
+        ) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        peekView.open({ element: event.currentTarget }).catch(console.error);
+      }}
+    />
+  );
+}
 
 export const NavigationPanelDocNode = ({
   docId,
@@ -281,6 +314,11 @@ export const NavigationPanelDocNode = ({
       collapsible={!!appSettings.showLinkedDocInSidebar}
       canDrop={handleCanDrop}
       to={`/${docId}`}
+      linkComponent={
+        location?.at === 'navigation-panel:favorite:list'
+          ? FavoriteDocLink
+          : undefined
+      }
       onClick={() => {
         track.$.navigationPanel.docs.openDoc();
       }}

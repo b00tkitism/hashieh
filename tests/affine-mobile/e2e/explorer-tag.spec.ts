@@ -1,11 +1,7 @@
 import { test } from '@affine-test/kit/mobile';
 import { expect, type Locator, type Page } from '@playwright/test';
 
-import {
-  expandCollapsibleSection,
-  getAttrOfActiveElement,
-  openNavigationPanelNodeMenu,
-} from './utils';
+import { expandCollapsibleSection, openNavigationPanelNodeMenu } from './utils';
 
 async function locateTag(scope: Page | Locator, name: string) {
   return scope.locator(
@@ -39,8 +35,7 @@ async function createRootTag(
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   // input name
-  const focusedTestid = await getAttrOfActiveElement(page);
-  expect(focusedTestid).toEqual('rename-input');
+  await expect(dialog.getByTestId('rename-input')).toBeFocused();
   await page.keyboard.type(name);
   // set color
   await changeTagColor(dialog, color);
@@ -69,27 +64,17 @@ test('rename a tag from navigation panel', async ({ page }) => {
   const tag = await createRootTag(page, originalName);
   const menu = await openNavigationPanelNodeMenu(page, tag);
   const rename = menu.getByTestId('rename-tag');
-  const renameBox = await rename.boundingBox();
-  expect(renameBox).not.toBeNull();
-  if (!renameBox) throw new Error('Rename action has no layout box');
-  const touchPoint = {
-    x: renameBox.x + renameBox.width / 2,
-    y: renameBox.y + renameBox.height / 2,
-  };
-  await page.touchscreen.tap(touchPoint.x, touchPoint.y);
-  await expect(menu.getByTestId('rename-input')).toBeVisible();
-  const back = menu.getByTestId('mobile-menu-back-button').last();
-  const backBox = await back.boundingBox();
-  expect(backBox).not.toBeNull();
-  if (!backBox) throw new Error('Rename back button has no layout box');
-  await page.touchscreen.tap(
-    backBox.x + backBox.width / 2,
-    backBox.y + backBox.height / 2
-  );
-  await expect(menu.getByTestId('rename-tag')).toBeVisible();
-  await menu.getByTestId('rename-tag').tap();
-  const focusedTestid = await getAttrOfActiveElement(page);
-  expect(focusedTestid).toEqual('rename-input');
+  const back = menu.getByTestId('mobile-menu-back-button');
+  await rename.tap();
+  await expect(menu.getByTestId('rename-input')).toBeFocused();
+  // The submenu starts outside the screen and slides in. `tap` waits for that;
+  // a tap on a position read too early lands beside the screen.
+  await back.tap();
+  // The first level counts as visible even while it is slid out of the screen.
+  await expect(back).toHaveCount(0);
+  await expect(rename).toBeInViewport();
+  await rename.tap();
+  await expect(menu.getByTestId('rename-input')).toBeFocused();
   await page.keyboard.type(appendedName);
   await menu.getByTestId('rename-confirm').tap();
   await expect(tag).not.toBeVisible();
