@@ -227,7 +227,7 @@ jobs:
         if: env.EXTENSIONS_REPO != ''
         with:
           repository: ${{ env.EXTENSIONS_REPO }}
-          ref: ${{ vars.EXTENSIONS_REF || (env.EXTENSIONS_REPO == 'b00tkitism/hashieh-extensions' && '9aa5d3a0acda586a48455ffe2b5f5a0f884c3570') || '' }}
+          ref: ${{ vars.EXTENSIONS_REF || (env.EXTENSIONS_REPO == 'b00tkitism/hashieh-extensions' && '19ad79c385556e95e60674b6827cfd0ef32ada16') || '' }}
           path: extensions
           persist-credentials: false
       - name: Check plugins against this exact build
@@ -265,8 +265,40 @@ jobs:
             test ! -e "packages/frontend/apps/$app/dist/affine-plugins"
             test ! -e "packages/frontend/apps/$app/dist/plugins/index.json"
           done
-      - run: node packages/frontend/plugin-host/test/mobile.mjs
-      - run: node packages/frontend/plugin-host/test/mobile.mjs --webkit
+      - name: Check mobile web in Chromium
+        shell: bash
+        run: |
+          if ! node packages/frontend/plugin-host/test/mobile.mjs 2>&1 | tee "$RUNNER_TEMP/mobile-chromium.log"; then
+            node -e '
+              const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+              const at = lines.findIndex(line => /AssertionError|TimeoutError|Error:|^\s*at\s/.test(line));
+              const text = (at < 0 ? lines.slice(-40) : lines.slice(Math.max(0, at - 5), at + 35))
+                .join("\n")
+                .slice(0, 3500)
+                .replaceAll("%", "%25")
+                .replaceAll("\r", "%0D")
+                .replaceAll("\n", "%0A");
+              console.log(`::error title=mobile.mjs (chromium)::${text}`);
+            ' "$RUNNER_TEMP/mobile-chromium.log"
+            exit 1
+          fi
+      - name: Check mobile web in WebKit
+        shell: bash
+        run: |
+          if ! node packages/frontend/plugin-host/test/mobile.mjs --webkit 2>&1 | tee "$RUNNER_TEMP/mobile-webkit.log"; then
+            node -e '
+              const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+              const at = lines.findIndex(line => /AssertionError|TimeoutError|Error:|^\s*at\s/.test(line));
+              const text = (at < 0 ? lines.slice(-40) : lines.slice(Math.max(0, at - 5), at + 35))
+                .join("\n")
+                .slice(0, 3500)
+                .replaceAll("%", "%25")
+                .replaceAll("\r", "%0D")
+                .replaceAll("\n", "%0A");
+              console.log(`::error title=mobile.mjs (webkit)::${text}`);
+            ' "$RUNNER_TEMP/mobile-webkit.log"
+            exit 1
+          fi
       - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile
       - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile --webkit
       - name: Use the shared libraries and services in the mobile app
@@ -326,7 +358,7 @@ jobs:
         if: "!cancelled() && env.EXTENSIONS_REPO != ''"
         shell: bash
         run: |
-          if ! npm --prefix extensions run --if-present test:kit:browser -- .. 2>&1 | tee "$RUNNER_TEMP/kit-browser.log"; then
+          if ! env -u CHROME_BIN npm --prefix extensions run --if-present test:kit:browser -- .. 2>&1 | tee "$RUNNER_TEMP/kit-browser.log"; then
             node -e '
               const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
               const at = lines.findIndex(line => /^not ok\b|^\s*err:|\bAssertionError\b|\b[1-9]\d* differences\b/.test(line));

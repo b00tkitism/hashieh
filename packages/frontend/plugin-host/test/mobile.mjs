@@ -339,6 +339,9 @@ try {
     );
   });
   await toggle.tap();
+  await expect
+    .poll(() => page.evaluate(() => canvasStates))
+    .toEqual([[true, 'user-mode']]);
   await swipe(x, y);
   await page.waitForTimeout(300);
   let shape = (await board())[1];
@@ -666,16 +669,47 @@ try {
       note?.contains(document.activeElement)
     );
   }, rtlId);
-  await page.keyboard.type('سلام');
+  await page.keyboard.insertText('سلام');
+  await page.waitForFunction(id => {
+    const note = document.querySelector(`[data-block-id="${id}"]`);
+    const first = note?.querySelector('affine-paragraph v-line');
+    return Boolean(first?.textContent?.includes('سلام'));
+  }, rtlId);
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => {
+  await page.waitForFunction(id => {
+    const note = document.querySelector(`[data-block-id="${id}"]`);
+    const paragraphs = note?.querySelectorAll('affine-paragraph');
+    const second = paragraphs?.[1];
     const { focusNode } = getSelection();
+    if (!second || !focusNode || !second.contains(focusNode)) return false;
     const element =
-      focusNode instanceof Element ? focusNode : focusNode?.parentElement;
+      focusNode instanceof Element ? focusNode : focusNode.parentElement;
     const vLine = element?.closest('v-line');
-    return Boolean(vLine && getComputedStyle(vLine).direction === 'rtl');
+    return Boolean(
+      vLine &&
+      second.model?.props?.text?.length === 0 &&
+      getComputedStyle(vLine).direction === 'rtl'
+    );
+  }, rtlId);
+  // Wait for CursorInView's settle window to finish panning after Enter.
+  await page.evaluate(async () => {
+    const { gfx } = document.querySelector('affine-edgeless-root');
+    const deadline = performance.now() + 4000;
+    let lastX = gfx.viewport.centerX;
+    let lastY = gfx.viewport.centerY;
+    let stillSince = performance.now();
+    while (performance.now() < deadline) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const { centerX, centerY } = gfx.viewport;
+      if (Math.abs(centerX - lastX) > 0.5 || Math.abs(centerY - lastY) > 0.5) {
+        lastX = centerX;
+        lastY = centerY;
+        stillSince = performance.now();
+      } else if (performance.now() - stillSince >= 700) {
+        return;
+      }
+    }
   });
-  await page.waitForTimeout(700);
   const rtlHeader = await box(
     page.getByTestId('mobile-page-header').filter({ visible: true }).first()
   );
