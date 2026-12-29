@@ -89,6 +89,19 @@ async function database(
   } finally {
     await pool.disconnect(id);
   }
+  // Closing a pool can resolve before the last SQLite worker has removed its
+  // WAL and shared memory files. Only wait when preparing a closed fixture.
+  await expect
+    .poll(
+      async () =>
+        (await fs.readdir(path.dirname(file))).filter(entry =>
+          ['-wal', '-shm'].some(
+            suffix => entry === path.basename(file) + suffix
+          )
+        ),
+      { timeout: 5000 }
+    )
+    .toEqual([]);
 }
 
 async function verify(file: string, workspace: string) {
@@ -145,10 +158,13 @@ test('live snapshots include pending updates and blobs, imports remap roots and 
 
 test('a WAL-format file can be imported without side effects on the source', async () => {
   await database(exported);
-  const before = await fs.readdir(root);
+  const before = (await fs.readdir(root)).sort();
+  const contents = await fs.readFile(exported);
   expect(before).not.toContain(path.basename(exported) + '-wal');
+  expect(before).not.toContain(path.basename(exported) + '-shm');
   const made = await restore(fileRequest);
-  expect(await fs.readdir(root)).toEqual(before);
+  expect((await fs.readdir(root)).sort()).toEqual(before);
+  expect(await fs.readFile(exported)).toEqual(contents);
   await verify(await getSpaceDBPath('local', 'workspace', made), made);
 });
 
