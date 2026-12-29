@@ -1,7 +1,13 @@
 import 'fake-indexeddb/auto';
 
 import { getStoreManager } from '@affine/core/blocksuite/manager/store';
-import { removeBlockData, replaceBlockData } from '@affine-ext/host/snapshot';
+import {
+  pasteBlockData,
+  removeBlockData,
+  replaceBlockData,
+  restoreBlockData,
+  snapshotMiddleware,
+} from '@affine-ext/host/snapshot';
 import type { TableBlockModel } from '@blocksuite/affine/model';
 import {
   type BlockModel,
@@ -17,7 +23,11 @@ import { BlockDiffService } from '../ai/services/block-diff';
 import { applyPatchToDoc } from '../ai/utils/apply-model/apply-patch-to-doc';
 import { parseMarkdownToBlocks } from '../ai/utils/apply-model/markdown-diff';
 import { insertFromMarkdown } from './markdown-utils';
-import { deleteForReplacement } from './update-block';
+import {
+  deleteForReplacement,
+  getTablePositions,
+  MovedBlocks,
+} from './update-block';
 
 const extensions = getStoreManager().config.init().value.get('store');
 const cards = 'ext:org.example.cards';
@@ -83,6 +93,73 @@ describe('AI edits of whole blocks', () => {
     applyPatchToDoc(store, [{ op: 'replace', id, content }]);
   const lines = (parent: BlockModel = note) =>
     parent.children.map(child => child.text?.toString());
+
+  test.each(['Moved text here', 'Moved word here'])(
+    'moving an earlier removal onto %s restores ranges only against the final matching native text',
+    nextText => {
+      const snapshots = snapshotMiddleware();
+      transferHooks.snapshots.add(snapshots);
+      transferHooks.afterRebuild.add(pasteBlockData);
+      const job = store.getTransformer([]);
+      try {
+        const before = 'Moved text here';
+        const source = store.getModelById(add(before))!;
+        const snapshot = job.blockToSnapshot(source)!;
+        const key = '1ab6445f-f1ca-4b24-8cef-c290b9db7642';
+        const namespace = cards + '$anchors';
+        restoreBlockData(store.spaceDoc, source.id, {
+          ...snapshot,
+          pluginData: {
+            [namespace]: {
+              [key]: {
+                v: 1,
+                point: {
+                  kind: 'text',
+                  offset: 6,
+                  length: 4,
+                  size: before.length,
+                },
+              },
+            },
+          },
+        });
+        const moved = new MovedBlocks();
+        moved.remove(
+          [
+            {
+              shown: { model: source, snapshot, children: [], kept: false },
+              home: note,
+            },
+          ],
+          () => false
+        );
+        expect(store.hasBlock(source.id)).toBe(false);
+        const next = store.getModelById(add(nextText))!;
+        moved.add(next, job.blockToSnapshot(next)!);
+        const data = store.spaceDoc
+          .getMap<Y.Map<unknown>>(namespace + ':' + next.id)
+          .get(key)
+          ?.get('value');
+        if (nextText === before) {
+          const native = store.spaceDoc
+            .getMap<Y.Map<unknown>>('blocks')
+            .get(next.id)!
+            .get('prop:text') as Y.Text;
+          expect(data).toMatchObject({
+            point: {
+              kind: 'text',
+              start: Y.createRelativePositionFromTypeIndex(native, 6).item,
+              end: Y.createRelativePositionFromTypeIndex(native, 10, -1).item,
+            },
+          });
+        } else expect(data).toMatchObject({ point: { kind: 'ambiguous' } });
+      } finally {
+        job[Symbol.dispose]();
+        transferHooks.afterRebuild.delete(pasteBlockData);
+        transferHooks.snapshots.delete(snapshots);
+      }
+    }
+  );
 
   test('changed text keeps the block, its records and its hidden card', async () => {
     const id = add('Hello', note, { collapsed: true });
@@ -534,6 +611,34 @@ describe('AI edits of whole blocks', () => {
     // An answer that leaves the text out does not ask to delete it.
     await replace(id, 'B');
     expect(store.hasBlock(inside)).toBe(true);
+  });
+
+  test('a Markdown edit skips partial columns or rows left by concurrent deletion', async () => {
+    const [{ id }] = await insertFromMarkdown(
+      undefined,
+      '| a | b |\n| --- | --- |\n| 1 | 2 |',
+      store,
+      note.id
+    );
+    const table = store.getModelById<TableBlockModel>(id)!;
+    const before = getTablePositions(table);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(store.spaceDoc));
+    const fields = peer.getMap<Y.Map<unknown>>('blocks').get(id)!;
+    peer.transact(() => {
+      fields.set('prop:columns.resized.width', 213);
+      fields.set('prop:rows.moved.order', 'a0');
+      fields.set('prop:rows.tinted.backgroundColor', 'blue');
+    });
+    Y.applyUpdate(store.spaceDoc, Y.encodeStateAsUpdate(peer));
+    peer.destroy();
+    expect(table.props.columns.resized?.width).toBe(213);
+    expect(getTablePositions(table)).toEqual(before);
+    await replace(id, '| a | b |\n| --- | --- |\n| 1 | 3 |');
+    expect(getTablePositions(table)).toEqual(before);
+    expect(Object.keys(table.props.cells)).toHaveLength(4);
+    const key = `${before.rowIds[1]}:${before.columnIds[1]}`;
+    expect(table.props.cells[key]?.text.toString()).toBe('3');
   });
 
   test('a table keeps its ID and everything the edit does not change', async () => {

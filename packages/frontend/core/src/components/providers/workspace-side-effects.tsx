@@ -11,6 +11,7 @@ import {
 } from '@affine/core/blocksuite/ai';
 import { useRegisterFindInPageCommands } from '@affine/core/components/hooks/affine/use-register-find-in-page-commands';
 import { useRegisterWorkspaceCommands } from '@affine/core/components/hooks/use-register-workspace-commands';
+import { RecordNoticeAlert } from '@affine/core/components/notification/record-notices-alert';
 import { OverCapacityNotification } from '@affine/core/components/over-capacity';
 import { AIDraftService } from '@affine/core/modules/ai-button';
 import {
@@ -29,6 +30,7 @@ import {
 import { DocsService } from '@affine/core/modules/doc';
 import { EditorSettingService } from '@affine/core/modules/editor-setting';
 import { useRegisterNavigationCommands } from '@affine/core/modules/navigation/view/use-register-navigation-commands';
+import { RecordNoticeService } from '@affine/core/modules/notification';
 import { WorkspacePermissionService } from '@affine/core/modules/permissions';
 import { QuickSearchContainer } from '@affine/core/modules/quicksearch';
 import {
@@ -191,6 +193,37 @@ export const WorkspaceSideEffects = () => {
   const authService = useService(AuthService);
   const drafts = useService(AIDraftService);
   const serverRealtimeService = useService(ServerRealtimeService);
+  const recordNotices = useService(RecordNoticeService);
+  useEffect(
+    () =>
+      recordNotices.connect(
+        BUILD_CONFIG.isMobileEdition ? 'mobile' : 'desktop',
+        () => {
+          const id = BUILD_CONFIG.isMobileEdition
+            ? notify.custom(RecordNoticeAlert, {
+                duration: 4500,
+                style: {
+                  pointerEvents: 'none',
+                  width: 'fit-content',
+                  maxWidth: 'calc(100% - 32px)',
+                  marginInline: 'auto',
+                  marginBlockStart: 56,
+                },
+              })
+            : notify(
+                {
+                  title: t['com.affine.plugins.record-notice.heading'](),
+                  message: t['com.affine.plugins.record-notice.message'](),
+                },
+                { duration: 4500 }
+              );
+          return () => {
+            notify.dismiss(id);
+          };
+        }
+      ),
+    [recordNotices, t]
+  );
   const realtimeConnectionError = useLiveData(
     useService(RealtimeService).connectionError$
   );

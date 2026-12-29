@@ -32,7 +32,10 @@ export function bindChatRequestTarget(
     }
     if (
       request.host === host &&
-      channel.value === request &&
+      // The hidden composer can consume an open request synchronously,
+      // before the active editor listener runs. Its receipt clears value
+      // but capture above still checks the exact request, host and account.
+      (channel.value === request || request.addToDraft) &&
       !opened.has(request)
     ) {
       opened.add(request);

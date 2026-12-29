@@ -1,5 +1,6 @@
 import type { DocMode } from '@blocksuite/affine/model';
 
+import type { ReadwiseReview } from '../integration/type';
 import type { WorkspaceMetadata } from '../workspace';
 
 export type SettingTab =
@@ -45,7 +46,33 @@ export type GLOBAL_DIALOG_SCHEMA = {
 };
 
 export type WORKSPACE_DIALOG_SCHEMA = {
-  setting: (props: { activeTab?: SettingTab; scrollAnchor?: string }) => void;
+  'readwise-import': (props: {
+    review: ReadwiseReview;
+  }) => 'completed' | 'cancelled' | 'unavailable';
+  'member-picker': (props: {
+    requester: { id: string; name: string };
+    search: (
+      query: string,
+      after: string | undefined,
+      signal: AbortSignal
+    ) => Promise<{
+      items: Array<{ id: string; name: string; avatarUrl?: string }>;
+      nextAfter?: string;
+    }>;
+  }) => { id: string; name: string; avatarUrl?: string } | null;
+  'page-revision': (props: {
+    workspaceId: string;
+    docId: string;
+    timestamp: number;
+    title: string;
+    author: string | null;
+    snapshot: Uint8Array;
+  }) => 'closed' | 'unavailable';
+  setting: (props: {
+    activeTab?: SettingTab;
+    scrollAnchor?: string;
+    targetOnly?: boolean;
+  }) => void;
   'doc-info': (props: { docId: string }) => void;
   'doc-selector': (props: {
     init: string[];

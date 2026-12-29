@@ -9,6 +9,7 @@ import { PageDetailEditor } from '@affine/core/components/page-detail-editor';
 import { PageNotFound } from '@affine/core/desktop/pages/404';
 import { DetailPageWrapper } from '@affine/core/desktop/pages/workspace/detail-page/detail-page-wrapper';
 import { PageHeader } from '@affine/core/mobile/components';
+import { MobileActionMenu } from '@affine/core/mobile/components/plugin-actions';
 import { AIButtonService } from '@affine/core/modules/ai-button';
 import { DocService } from '@affine/core/modules/doc';
 import { DocDisplayMetaService } from '@affine/core/modules/doc-display-meta';
@@ -21,7 +22,7 @@ import { ViewService } from '@affine/core/modules/workbench/services/view';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { i18nTime, useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
-import { PluginDocument } from '@affine-ext/host';
+import { PluginDocument, PluginDocumentHeader } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { EditIcon, ViewIcon as ViewIconBlocksuite } from '@blocksuite/icons/rc';
@@ -288,6 +289,7 @@ const MobileDetailPageHeader = ({
   const editor = useService(EditorService).editor;
   const isReadOnlyMode = useLiveData(editor.readOnlyMode$);
   const [showTitle, setShowTitle] = useState(getShouldShowTitle);
+  const doc = useService(DocService).doc;
 
   useEffect(() => {
     if (!trackScrollTitle) {
@@ -328,6 +330,16 @@ const MobileDetailPageHeader = ({
       back
       className={styles.header}
       contentClassName={styles.headerContent}
+      prefix={
+        <>
+          <PluginDocumentHeader
+            workspaceId={doc.workspace.id}
+            docId={doc.id}
+            compact
+          />
+          <MobileActionMenu surface="selection" docId={doc.id} />
+        </>
+      }
       suffix={
         <>
           {onToggleReadOnly && (

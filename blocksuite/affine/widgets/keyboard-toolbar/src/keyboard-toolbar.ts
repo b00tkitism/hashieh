@@ -7,6 +7,7 @@ import {
   PropTypes,
   requiredProperties,
   ShadowlessElement,
+  TextSelection,
 } from '@blocksuite/std';
 import { RANGE_SYNC_EXCLUDE_ATTR } from '@blocksuite/std/inline';
 import { effect, type Signal, signal } from '@preact/signals-core';
@@ -139,10 +140,22 @@ export class AffineKeyboardToolbar extends SignalWatcher(
         if (!block) return;
 
         const { y: y1 } = this.getBoundingClientRect();
-        const { bottom: y2 } = block.getBoundingClientRect();
+        // A single paragraph or code block can be taller than the screen.
+        // Keep the selected text above the keyboard, even in a long block.
+        const selection = this.std.selection.find(TextSelection);
+        const range =
+          selection &&
+          !selection.to &&
+          selection.from.blockId === selectedModels[0].id
+            ? this.std.range.textSelectionToRange(selection)
+            : null;
+        const text = range?.getBoundingClientRect();
+        const y2 = text?.height
+          ? text.bottom
+          : block.getBoundingClientRect().bottom;
         const gap = 8;
 
-        if (y2 < y1 + gap) return;
+        if (y2 <= y1 - gap) return;
 
         scrollTo({
           top: window.scrollY + y2 - y1 + gap,

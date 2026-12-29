@@ -1340,6 +1340,14 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.ai.chat-panel.send"](): string;
     /**
+      * `Show all quoted text`
+      */
+    ["com.affine.ai.chat-panel.expand-quote"](): string;
+    /**
+      * `Collapse quoted text`
+      */
+    ["com.affine.ai.chat-panel.collapse-quote"](): string;
+    /**
       * `Stop generating`
       */
     ["com.affine.ai.chat-panel.stop"](): string;
@@ -3013,6 +3021,10 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.editCollection.filters"](): string;
     /**
+      * `This collection changed elsewhere. Your draft is still here. Reset to review the latest version.`
+      */
+    ["com.affine.editCollection.changed"](): string;
+    /**
       * `Docs`
       */
     ["com.affine.editCollection.pages"](): string;
@@ -4390,6 +4402,58 @@ export function useAFFiNEI18N(): {
       * `Doc mode`
       */
     ["com.affine.page-properties.property.docPrimaryMode"](): string;
+    /**
+      * `Person`
+      */
+    ["com.affine.page-properties.property.person"](): string;
+    /**
+      * `Single choice`
+      */
+    ["com.affine.page-properties.property.select"](): string;
+    /**
+      * `Multiple choices`
+      */
+    ["com.affine.page-properties.property.multiSelect"](): string;
+    /**
+      * `Date range`
+      */
+    ["com.affine.page-properties.property.dateRange"](): string;
+    /**
+      * `Duration (ms)`
+      */
+    ["com.affine.page-properties.property.duration"](): string;
+    /**
+      * `Web address`
+      */
+    ["com.affine.page-properties.property.url"](): string;
+    /**
+      * `First choice`
+      */
+    ["com.affine.page-properties.property.option-one"](): string;
+    /**
+      * `Second choice`
+      */
+    ["com.affine.page-properties.property.option-two"](): string;
+    /**
+      * `Start date`
+      */
+    ["com.affine.page-properties.property.start-date"](): string;
+    /**
+      * `End date`
+      */
+    ["com.affine.page-properties.property.end-date"](): string;
+    /**
+      * `Check this value before saving.`
+      */
+    ["com.affine.page-properties.property.invalid-value"](): string;
+    /**
+      * `Overlaps`
+      */
+    ["com.affine.page-properties.property.overlap"](): string;
+    /**
+      * `Rename choice`
+      */
+    ["com.affine.page-properties.property.rename-choice"](): string;
     /**
       * `Text`
       */
@@ -6906,6 +6970,3686 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.plugins.sign-in.open"](): string;
     /**
+      * `Publish this note?`
+      */
+    ["com.affine.plugins.confirm.publish-title"](): string;
+    /**
+      * `Publish note`
+      */
+    ["com.affine.plugins.confirm.publish"](): string;
+    /**
+      * `Anyone with the link can read this note and future changes without signing in. People can forward the link or keep copies.`
+      */
+    ["com.affine.plugins.confirm.publish-message"](): string;
+    /**
+      * `Change the public view?`
+      */
+    ["com.affine.plugins.confirm.change-mode-title"](): string;
+    /**
+      * `Change view`
+      */
+    ["com.affine.plugins.confirm.change-mode"](): string;
+    /**
+      * `Anyone with the existing link can still read this note. Changing how it opens may reveal other content on the canvas.`
+      */
+    ["com.affine.plugins.confirm.change-mode-message"](): string;
+    /**
+      * `Copy the public link?`
+      */
+    ["com.affine.plugins.confirm.copy-link-title"](): string;
+    /**
+      * `Copy public link`
+      */
+    ["com.affine.plugins.confirm.copy-link"](): string;
+    /**
+      * `This replaces your clipboard. Anyone who receives this link can read the note without signing in.`
+      */
+    ["com.affine.plugins.confirm.copy-link-message"](): string;
+    /**
+      * `Revoke the public link?`
+      */
+    ["com.affine.plugins.confirm.revoke-link-title"](): string;
+    /**
+      * `Revoke link`
+      */
+    ["com.affine.plugins.confirm.revoke-link"](): string;
+    /**
+      * `People who only have the link will lose access. Other permissions and saved copies remain. Publishing again can make the same link work again.`
+      */
+    ["com.affine.plugins.confirm.revoke-link-message"](): string;
+    /**
+      * `Public link`
+      */
+    ["com.affine.plugins.confirm.public-url"](): string;
+    /**
+      * `Current public view`
+      */
+    ["com.affine.plugins.confirm.current-view"](): string;
+    /**
+      * `New public view`
+      */
+    ["com.affine.plugins.confirm.new-view"](): string;
+    /**
+      * `Set direct access to this note?`
+      */
+    ["com.affine.plugins.confirm.grant-title"](): string;
+    /**
+      * `Set access`
+      */
+    ["com.affine.plugins.confirm.grant"](): string;
+    /**
+      * `This person’s direct role will replace the member default for this note. Their other rights can still give them more access.`
+      */
+    ["com.affine.plugins.confirm.grant-message"](): string;
+    /**
+      * `Change access to this note?`
+      */
+    ["com.affine.plugins.confirm.grant-change-title"](): string;
+    /**
+      * `Change access`
+      */
+    ["com.affine.plugins.confirm.grant-change"](): string;
+    /**
+      * `The new direct role applies to this note only. Compare what this person can do before and after the change.`
+      */
+    ["com.affine.plugins.confirm.grant-change-message"](): string;
+    /**
+      * `Remove the direct role?`
+      */
+    ["com.affine.plugins.confirm.grant-revoke-title"](): string;
+    /**
+      * `Remove direct role`
+      */
+    ["com.affine.plugins.confirm.grant-revoke"](): string;
+    /**
+      * `The defaults will apply again. This person may still have access to the note.`
+      */
+    ["com.affine.plugins.confirm.grant-revoke-message"](): string;
+    /**
+      * `Direct role now`
+      */
+    ["com.affine.plugins.confirm.direct-current"](): string;
+    /**
+      * `Direct role after change`
+      */
+    ["com.affine.plugins.confirm.direct-after"](): string;
+    /**
+      * `Access now`
+      */
+    ["com.affine.plugins.confirm.effective-current"](): string;
+    /**
+      * `Access after change`
+      */
+    ["com.affine.plugins.confirm.effective-after"](): string;
+    /**
+      * `No direct role`
+      */
+    ["com.affine.plugins.confirm.role-unset"](): string;
+    /**
+      * `No access`
+      */
+    ["com.affine.plugins.confirm.role-none"](): string;
+    /**
+      * `Public reader`
+      */
+    ["com.affine.plugins.confirm.role-external"](): string;
+    /**
+      * `Reader`
+      */
+    ["com.affine.plugins.confirm.role-reader"](): string;
+    /**
+      * `Commenter`
+      */
+    ["com.affine.plugins.confirm.role-commenter"](): string;
+    /**
+      * `Editor`
+      */
+    ["com.affine.plugins.confirm.role-editor"](): string;
+    /**
+      * `Manager`
+      */
+    ["com.affine.plugins.confirm.role-manager"](): string;
+    /**
+      * `Owner`
+      */
+    ["com.affine.plugins.confirm.role-owner"](): string;
+    /**
+      * `Can manage permissions and permanently delete the note.`
+      */
+    ["com.affine.plugins.confirm.manage-note"](): string;
+    /**
+      * `Can edit the note.`
+      */
+    ["com.affine.plugins.confirm.edit-note"](): string;
+    /**
+      * `Can read and comment.`
+      */
+    ["com.affine.plugins.confirm.comment-note"](): string;
+    /**
+      * `Can read the note.`
+      */
+    ["com.affine.plugins.confirm.read-note"](): string;
+    /**
+      * `Removing this role gives this person more access through the default permissions.`
+      */
+    ["com.affine.plugins.confirm.gain-access"](): string;
+    /**
+      * `This account is unavailable. If it becomes active again, the defaults may give it more access.`
+      */
+    ["com.affine.plugins.confirm.inactive-revoke"](): string;
+    /**
+      * `Workspace member`
+      */
+    ["com.affine.plugins.confirm.member"](): string;
+    /**
+      * `Outside this workspace`
+      */
+    ["com.affine.plugins.confirm.outside"](): string;
+    /**
+      * `Unavailable member`
+      */
+    ["com.affine.plugins.confirm.inactive-member"](): string;
+    /**
+      * `Unavailable nonmember`
+      */
+    ["com.affine.plugins.confirm.inactive-outside"](): string;
+    /**
+      * `If reactivated`
+      */
+    ["com.affine.plugins.confirm.if-reactivated"](): string;
+    /**
+      * `See invitation link status`
+      */
+    ["com.affine.plugins.permission.name.invites-read"](): string;
+    /**
+      * `Manage invitation links`
+      */
+    ["com.affine.plugins.permission.name.invites-manage"](): string;
+    /**
+      * `Copy invitation links`
+      */
+    ["com.affine.plugins.permission.name.invites-copy"](): string;
+    /**
+      * `See whether a workspace invitation link is active and when it expires.`
+      */
+    ["com.affine.plugins.permission.invites-read"](): string;
+    /**
+      * `Ask you to create, replace or revoke a workspace invitation link.`
+      */
+    ["com.affine.plugins.permission.invites-manage"](): string;
+    /**
+      * `Ask you to copy a workspace invitation link to the clipboard.`
+      */
+    ["com.affine.plugins.permission.invites-copy"](): string;
+    /**
+      * `Move these blocks to another note?`
+      */
+    ["com.affine.plugins.confirm.move-title"](): string;
+    /**
+      * `Move blocks`
+      */
+    ["com.affine.plugins.confirm.move-action"](): string;
+    /**
+      * `Everyone who can read the destination may see this content. The original is removed only after the copy is saved. Check both notes if the move is interrupted.`
+      */
+    ["com.affine.plugins.confirm.move-effect"](): string;
+    /**
+      * `Destination note`
+      */
+    ["com.affine.plugins.confirm.move-target"](): string;
+    /**
+      * `Blocks to move`
+      */
+    ["com.affine.plugins.confirm.move-blocks"](): string;
+    /**
+      * `Give this extension a copy of the selection?`
+      */
+    ["com.affine.plugins.confirm.board-title"](): string;
+    /**
+      * `Give copy`
+      */
+    ["com.affine.plugins.confirm.board-action"](): string;
+    /**
+      * `The file includes selected items and the contents of selected frames and groups. The extension can keep this file even if you revoke access later.`
+      */
+    ["com.affine.plugins.confirm.board-effect"](): string;
+    /**
+      * `Selected items`
+      */
+    ["com.affine.plugins.confirm.board-items"](): string;
+    /**
+      * `File format`
+      */
+    ["com.affine.plugins.confirm.board-format"](): string;
+    /**
+      * `Extension action`
+      */
+    ["com.affine.plugins.confirm.board-command"](): string;
+    /**
+      * `Export selection`
+      */
+    ["com.affine.plugins.board-export"](): string;
+    /**
+      * `Selection actions`
+      */
+    ["com.affine.plugins.board-actions"](): string;
+    /**
+      * `Frame actions`
+      */
+    ["com.affine.plugins.board-frame"](): string;
+    /**
+      * `Attachment actions`
+      */
+    ["com.affine.plugins.attachment-actions"](): string;
+    /**
+      * `PDF page`
+      */
+    ["com.affine.plugins.pdf.page"](): string;
+    /**
+      * `PDF annotation`
+      */
+    ["com.affine.plugins.pdf.note"](): string;
+    /**
+      * `Give this extension a whiteboard file?`
+      */
+    ["com.affine.plugins.confirm.board-render-title"](): string;
+    /**
+      * `The file can include items outside the current view and inside frames and groups. The extension can keep the file even if you revoke access later.`
+      */
+    ["com.affine.plugins.confirm.board-render-effect"](): string;
+    /**
+      * `Requested items`
+      */
+    ["com.affine.plugins.confirm.board-render-items"](): string;
+    /**
+      * `Area (x, y, width, height)`
+      */
+    ["com.affine.plugins.confirm.board-area"](): string;
+    /**
+      * `Entire whiteboard`
+      */
+    ["com.affine.plugins.confirm.board-whole"](): string;
+    /**
+      * `Copy this selection?`
+      */
+    ["com.affine.plugins.confirm.clipboard-title"](): string;
+    /**
+      * `Copy selection`
+      */
+    ["com.affine.plugins.confirm.clipboard-action"](): string;
+    /**
+      * `This replaces your system clipboard with text, formatting, files and note references. Other apps can read the copy.`
+      */
+    ["com.affine.plugins.confirm.clipboard-effect"](): string;
+    /**
+      * `Files`
+      */
+    ["com.affine.plugins.confirm.clipboard-files"](): string;
+    /**
+      * `Referenced notes`
+      */
+    ["com.affine.plugins.confirm.clipboard-references"](): string;
+    /**
+      * `Export this page?`
+      */
+    ["com.affine.plugins.confirm.transfer-export-title"](): string;
+    /**
+      * `Export`
+      */
+    ["com.affine.plugins.confirm.transfer-export-action"](): string;
+    /**
+      * `Print this page?`
+      */
+    ["com.affine.plugins.confirm.transfer-print-title"](): string;
+    /**
+      * `Open print dialog`
+      */
+    ["com.affine.plugins.confirm.transfer-print-action"](): string;
+    /**
+      * `Save a copy of this page on this device. The extension receives no file contents.`
+      */
+    ["com.affine.plugins.confirm.transfer-export-message"](): string;
+    /**
+      * `Open the system print dialog with this page. Choose a destination there.`
+      */
+    ["com.affine.plugins.confirm.transfer-print-message"](): string;
+    /**
+      * `Import this archive?`
+      */
+    ["com.affine.plugins.confirm.transfer-import-title"](): string;
+    /**
+      * `Import`
+      */
+    ["com.affine.plugins.confirm.transfer-import-action"](): string;
+    /**
+      * `Create new notes in this workspace from the selected AFFiNE archive. Existing notes stay unchanged.`
+      */
+    ["com.affine.plugins.confirm.transfer-import-message"](): string;
+    /**
+      * `Format`
+      */
+    ["com.affine.plugins.confirm.transfer-format"](): string;
+    /**
+      * `File`
+      */
+    ["com.affine.plugins.confirm.transfer-file"](): string;
+    /**
+      * `Notes`
+      */
+    ["com.affine.plugins.confirm.transfer-count"](): string;
+    /**
+      * `Files`
+      */
+    ["com.affine.plugins.confirm.transfer-assets"](): string;
+    /**
+      * `Warnings`
+      */
+    ["com.affine.plugins.confirm.transfer-warnings"](): string;
+    /**
+      * `The PDF is a picture of the rendered page.`
+      */
+    ["com.affine.plugins.confirm.transfer-raster"](): string;
+    /**
+      * `Page layout may differ. Whiteboard content and interactive elements are omitted.`
+      */
+    ["com.affine.plugins.confirm.transfer-visual"](): string;
+    /**
+      * `The archive includes page content and attached files. Workspace settings are excluded.`
+      */
+    ["com.affine.plugins.confirm.transfer-archive"](): string;
+    /**
+      * `Workspace-wide archive data will be skipped.`
+      */
+    ["com.affine.plugins.confirm.transfer-workspace"](): string;
+    /**
+      * `The archive contains extension data attached to these notes.`
+      */
+    ["com.affine.plugins.confirm.transfer-records"](): string;
+    /**
+      * `Links`
+      */
+    ["com.affine.plugins.confirm.clipboard-links"](): string;
+    /**
+      * `Row actions`
+      */
+    ["com.affine.plugins.database-row-actions"](): string;
+    /**
+      * `Cell actions`
+      */
+    ["com.affine.plugins.database-cell-actions"](): string;
+    /**
+      * `More row and cell actions`
+      */
+    ["com.affine.plugins.database-more-actions"](): string;
+    /**
+      * `Document extensions`
+      */
+    ["com.affine.plugins.document-header"](): string;
+    /**
+      * `Document path`
+      */
+    ["com.affine.plugins.document-trail"](): string;
+    /**
+      * `Close this pane?`
+      */
+    ["com.affine.plugins.confirm.layout-pane"](): string;
+    /**
+      * `Close this tab?`
+      */
+    ["com.affine.plugins.confirm.layout-tab"](): string;
+    /**
+      * `Close`
+      */
+    ["com.affine.plugins.confirm.layout-close"](): string;
+    /**
+      * `The listed views will close. Your notes stay in this workspace.`
+      */
+    ["com.affine.plugins.confirm.layout-effect"](): string;
+    /**
+      * `View`
+      */
+    ["com.affine.plugins.confirm.layout-view"](): string;
+    /**
+      * `All docs`
+      */
+    ["com.affine.plugins.confirm.layout-all"](): string;
+    /**
+      * `Trash`
+      */
+    ["com.affine.plugins.confirm.layout-trash"](): string;
+    /**
+      * `Tags`
+      */
+    ["com.affine.plugins.confirm.layout-tags"](): string;
+    /**
+      * `Collections`
+      */
+    ["com.affine.plugins.confirm.layout-collections"](): string;
+    /**
+      * `More actions`
+      */
+    ["com.affine.plugins.sidebar-actions"](): string;
+    /**
+      * `Pick up`
+      */
+    ["com.affine.plugins.sidebar-pick"](): string;
+    /**
+      * `Drop here`
+      */
+    ["com.affine.plugins.sidebar-drop"](): string;
+    /**
+      * `Cancel drop`
+      */
+    ["com.affine.plugins.sidebar-cancel"](): string;
+    /**
+      * `Use current note`
+      */
+    ["com.affine.plugins.sidebar-current-note"](): string;
+    /**
+      * `Choose where to drop this item`
+      */
+    ["com.affine.plugins.sidebar-picked"](): string;
+    /**
+      * `Item dropped`
+      */
+    ["com.affine.plugins.sidebar-dropped"](): string;
+    /**
+      * `Open a workspace page`
+      */
+    ["com.affine.plugins.native-command-open"](): string;
+    /**
+      * `Show or hide a sidebar`
+      */
+    ["com.affine.plugins.native-command-sidebar"](): string;
+    /**
+      * `Read sidebar visibility`
+      */
+    ["com.affine.plugins.native-command-sidebar-state"](): string;
+    /**
+      * `Open quick search`
+      */
+    ["com.affine.plugins.native-command-search"](): string;
+    /**
+      * `Extension column`
+      */
+    ["com.affine.plugins.all-docs-field"](): string;
+    /**
+      * `Extension filter`
+      */
+    ["com.affine.plugins.all-docs-filter"](): string;
+    /**
+      * `Extension order`
+      */
+    ["com.affine.plugins.all-docs-sort"](): string;
+    /**
+      * `Default`
+      */
+    ["com.affine.plugins.all-docs-default"](): string;
+    /**
+      * `Ascending`
+      */
+    ["com.affine.plugins.all-docs-asc"](): string;
+    /**
+      * `Descending`
+      */
+    ["com.affine.plugins.all-docs-desc"](): string;
+    /**
+      * `This setting changed while you were editing. Reset the field to use its latest value.`
+      */
+    ["com.affine.plugins.setting.changed-elsewhere"](): string;
+    /**
+      * `Use current value`
+      */
+    ["com.affine.plugins.setting.use-current"](): string;
+    /**
+      * `Record preview`
+      */
+    ["com.affine.plugins.preview-record"](): string;
+    /**
+      * `Note preview`
+      */
+    ["com.affine.plugins.preview-note"](): string;
+    /**
+      * `Block preview`
+      */
+    ["com.affine.plugins.preview-block"](): string;
+    /**
+      * `More ways to create`
+      */
+    ["com.affine.plugins.mobile-create"](): string;
+    /**
+      * `Selection actions`
+      */
+    ["com.affine.plugins.mobile-selection"](): string;
+    /**
+      * `Extension shortcuts`
+      */
+    ["com.affine.plugins.mobile-navigation"](): string;
+    /**
+      * `Share actions`
+      */
+    ["com.affine.plugins.mobile-share"](): string;
+    /**
+      * `More actions in {{name}}`
+      */
+    ["com.affine.plugins.menu-section"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `This action is unavailable. Reopen the menu and try again.`
+      */
+    ["com.affine.plugins.menu-failed"](): string;
+    /**
+      * `Choose a workspace`
+      */
+    ["com.affine.plugins.workspace-choose"](): string;
+    /**
+      * `Switch workspace`
+      */
+    ["com.affine.plugins.workspace-open"](): string;
+    /**
+      * `Create workspace`
+      */
+    ["com.affine.plugins.workspace-create"](): string;
+    /**
+      * `Share the selected workspace’s name and ID with this extension.`
+      */
+    ["com.affine.plugins.workspace-choose-detail"](): string;
+    /**
+      * `Leave your current workspace and open the selected workspace.`
+      */
+    ["com.affine.plugins.workspace-open-detail"](): string;
+    /**
+      * `Create an empty workspace on this device. Your current workspace will stay open.`
+      */
+    ["com.affine.plugins.workspace-create-local"](): string;
+    /**
+      * `Create an empty workspace on this server. Your workspace name will be sent to the server. Your current workspace will stay open.`
+      */
+    ["com.affine.plugins.workspace-create-cloud"](): string;
+    /**
+      * `Current workspace`
+      */
+    ["com.affine.plugins.workspace-current"](): string;
+    /**
+      * `Destination`
+      */
+    ["com.affine.plugins.workspace-destination"](): string;
+    /**
+      * `Workspace name`
+      */
+    ["com.affine.plugins.workspace-name"](): string;
+    /**
+      * `Search workspaces`
+      */
+    ["com.affine.plugins.workspace-search"](): string;
+    /**
+      * `On this device`
+      */
+    ["com.affine.plugins.workspace-local"](): string;
+    /**
+      * `Cloud`
+      */
+    ["com.affine.plugins.workspace-cloud"](): string;
+    /**
+      * `Previous page`
+      */
+    ["com.affine.plugins.workspace-previous"](): string;
+    /**
+      * `Next page`
+      */
+    ["com.affine.plugins.workspace-next"](): string;
+    /**
+      * `No matching workspaces`
+      */
+    ["com.affine.plugins.workspace-empty"](): string;
+    /**
+      * `Review workspace`
+      */
+    ["com.affine.plugins.workspace-review"](): string;
+    /**
+      * `Retry synchronization?`
+      */
+    ["com.affine.plugins.confirm.sync-title"](): string;
+    /**
+      * `Retry`
+      */
+    ["com.affine.plugins.confirm.sync-retry"](): string;
+    /**
+      * `Retry saving this note on this device. Existing edits are kept.`
+      */
+    ["com.affine.plugins.confirm.sync-local"](): string;
+    /**
+      * `Ask the server to accept this note’s pending changes again. Existing local edits are kept.`
+      */
+    ["com.affine.plugins.confirm.sync-note"](): string;
+    /**
+      * `Request a fresh list of accessible notes from the server and resume normal synchronization. No local data is cleared.`
+      */
+    ["com.affine.plugins.confirm.sync-workspace"](): string;
+    /**
+      * `Save workspace backup`
+      */
+    ["com.affine.plugins.backup-export"](): string;
+    /**
+      * `Save this entire local workspace, including notes, files, trash and extension records. Anyone with the backup can read it.`
+      */
+    ["com.affine.plugins.backup-export-detail"](): string;
+    /**
+      * `Import workspace backup`
+      */
+    ["com.affine.plugins.backup-import"](): string;
+    /**
+      * `Import the selected database as a new local workspace. The original file and current workspace will stay unchanged.`
+      */
+    ["com.affine.plugins.backup-import-detail"](): string;
+    /**
+      * `Recover archived workspace`
+      */
+    ["com.affine.plugins.backup-recover"](): string;
+    /**
+      * `Create a new local workspace from this archive. The original archive and current workspace will stay unchanged.`
+      */
+    ["com.affine.plugins.backup-recover-detail"](): string;
+    /**
+      * `Choose an archived workspace`
+      */
+    ["com.affine.plugins.backup-choose"](): string;
+    /**
+      * `Backup file`
+      */
+    ["com.affine.plugins.backup-file"](): string;
+    /**
+      * `Archived workspace`
+      */
+    ["com.affine.plugins.backup-archive"](): string;
+    /**
+      * `Loading archived workspaces…`
+      */
+    ["com.affine.plugins.backup-loading"](): string;
+    /**
+      * `Could not load archived workspaces.`
+      */
+    ["com.affine.plugins.backup-error"](): string;
+    /**
+      * `Allow a system-wide shortcut?`
+      */
+    ["com.affine.plugins.confirm.shortcut-title"](): string;
+    /**
+      * `Allow shortcut`
+      */
+    ["com.affine.plugins.confirm.shortcut-allow"](): string;
+    /**
+      * `These keys will run the command even while you use other apps. They stay active until this workspace closes or you remove them in extension settings.`
+      */
+    ["com.affine.plugins.confirm.shortcut-detail"](): string;
+    /**
+      * `Command`
+      */
+    ["com.affine.plugins.confirm.shortcut-action"](): string;
+    /**
+      * `System-wide`
+      */
+    ["com.affine.plugins.shortcut.global"](): string;
+    /**
+      * `Use Ctrl or Command with Shift and F1–F12, or add Alt and use a letter instead of a function key.`
+      */
+    ["com.affine.plugins.shortcut.global-hint"](): string;
+    /**
+      * `Those keys are already in use or unavailable. Choose another shortcut.`
+      */
+    ["com.affine.plugins.shortcut.global-conflict"](): string;
+    /**
+      * `Review a Readwise import?`
+      */
+    ["com.affine.plugins.confirm.integration-title"](): string;
+    /**
+      * `Open Readwise review`
+      */
+    ["com.affine.plugins.confirm.integration-action"](): string;
+    /**
+      * `Readwise will be contacted using the connection saved for this workspace. Review the highlights and choose whether to import them. Existing notes may change according to your Readwise settings. The extension cannot see your highlights. Selected highlights and notes are imported as plain text with the tags from your Readwise settings.`
+      */
+    ["com.affine.plugins.confirm.integration-message"](): string;
+    /**
+      * `Add a tray action`
+      */
+    ["com.affine.plugins.confirm.native-tray-title"](): string;
+    /**
+      * `Show this command in the app’s tray menu while this workspace is open.`
+      */
+    ["com.affine.plugins.confirm.native-tray-detail"](): string;
+    /**
+      * `Show an app badge`
+      */
+    ["com.affine.plugins.confirm.native-badge-title"](): string;
+    /**
+      * `Display this count on the app icon while this workspace is open.`
+      */
+    ["com.affine.plugins.confirm.native-badge-detail"](): string;
+    /**
+      * `Badge count`
+      */
+    ["com.affine.plugins.confirm.native-badge-count"](): string;
+    /**
+      * `Enable an app link`
+      */
+    ["com.affine.plugins.confirm.native-link-title"](): string;
+    /**
+      * `Opening this exact link can request this command. You will be asked each time.`
+      */
+    ["com.affine.plugins.confirm.native-link-detail"](): string;
+    /**
+      * `App link`
+      */
+    ["com.affine.plugins.confirm.native-link-url"](): string;
+    /**
+      * `Add a launcher shortcut`
+      */
+    ["com.affine.plugins.confirm.native-shortcut-title"](): string;
+    /**
+      * `Show this command on the Android launcher. You will be asked before it runs.`
+      */
+    ["com.affine.plugins.confirm.native-shortcut-detail"](): string;
+    /**
+      * `Run an external action`
+      */
+    ["com.affine.plugins.confirm.native-run-title"](): string;
+    /**
+      * `An app link or launcher shortcut requested this command. Only run it if you intended to.`
+      */
+    ["com.affine.plugins.confirm.native-run-detail"](): string;
+    /**
+      * `Run command`
+      */
+    ["com.affine.plugins.confirm.native-run"](): string;
+    /**
+      * `Receive a shared file`
+      */
+    ["com.affine.plugins.confirm.native-file-title"](): string;
+    /**
+      * `Let the extension read this file from the Android share sheet once.`
+      */
+    ["com.affine.plugins.confirm.native-file-detail"](): string;
+    /**
+      * `Shared file`
+      */
+    ["com.affine.plugins.confirm.native-file"](): string;
+    /**
+      * `Receive file`
+      */
+    ["com.affine.plugins.confirm.native-receive"](): string;
+    /**
+      * `Remember this folder?`
+      */
+    ["com.affine.plugins.confirm.directory-title"](): string;
+    /**
+      * `Allow folder access`
+      */
+    ["com.affine.plugins.confirm.directory-allow"](): string;
+    /**
+      * `Allow this extension to list, read and monitor the files directly in this folder on this device, including in later sessions. You can turn off folder access in extension settings.`
+      */
+    ["com.affine.plugins.confirm.directory-message"](): string;
+    /**
+      * `Folder to forget`
+      */
+    ["com.affine.plugins.confirm.directory-before"](): string;
+    /**
+      * `Selected folder`
+      */
+    ["com.affine.plugins.confirm.directory-after"](): string;
+    /**
+      * `Chat extensions`
+      */
+    ["com.affine.plugins.ai-interface.open"](): string;
+    /**
+      * `Context sources`
+      */
+    ["com.affine.plugins.ai-interface.context"](): string;
+    /**
+      * `Prompt actions`
+      */
+    ["com.affine.plugins.ai-interface.action"](): string;
+    /**
+      * `Artifacts`
+      */
+    ["com.affine.plugins.ai-interface.artifact"](): string;
+    /**
+      * `Add to quoted context`
+      */
+    ["com.affine.plugins.ai-interface.add-context"](): string;
+    /**
+      * `Add to draft`
+      */
+    ["com.affine.plugins.ai-interface.add-prompt"](): string;
+    /**
+      * `Review insertion`
+      */
+    ["com.affine.plugins.ai-interface.insert"](): string;
+    /**
+      * `This adds text to the draft. You decide whether to send it.`
+      */
+    ["com.affine.plugins.ai-interface.draft"](): string;
+    /**
+      * `Review the proposed addition to the current note before applying it.`
+      */
+    ["com.affine.plugins.ai-interface.review"](): string;
+    /**
+      * `This contribution is unavailable. Reopen it to try again.`
+      */
+    ["com.affine.plugins.ai-interface.unavailable"](): string;
+    /**
+      * `The draft or its permissions changed. Open the contribution again.`
+      */
+    ["com.affine.plugins.ai-interface.changed"](): string;
+    /**
+      * `Reconnect to use chat extensions.`
+      */
+    ["com.affine.plugins.ai-interface.offline"](): string;
+    /**
+      * `The AI allowance is exhausted. Check your workspace’s AI settings.`
+      */
+    ["com.affine.plugins.ai-interface.quota"](): string;
+    /**
+      * `Choose chat text`
+      */
+    ["com.affine.plugins.conversation-choose"](): string;
+    /**
+      * `All visible messages`
+      */
+    ["com.affine.plugins.conversation-all"](): string;
+    /**
+      * `You`
+      */
+    ["com.affine.plugins.conversation-user"](): string;
+    /**
+      * `Assistant`
+      */
+    ["com.affine.plugins.conversation-assistant"](): string;
+    /**
+      * `Share chat text`
+      */
+    ["com.affine.plugins.conversation-review"](): string;
+    /**
+      * `Share only the text shown here. The extension can reopen this chat and learn when it opens, closes or changes. New text, files and tool activity stay private.`
+      */
+    ["com.affine.plugins.conversation-detail"](): string;
+    /**
+      * `Share selected text`
+      */
+    ["com.affine.plugins.conversation-share"](): string;
+    /**
+      * `Select one message or the whole conversation.`
+      */
+    ["com.affine.plugins.conversation-select"](): string;
+    /**
+      * `Clear selection`
+      */
+    ["com.affine.plugins.control-clear"](): string;
+    /**
+      * `Selection unavailable. Choose again.`
+      */
+    ["com.affine.plugins.control-missing"](): string;
+    /**
+      * `Choose a related note`
+      */
+    ["com.affine.plugins.control-pick-note"](): string;
+    /**
+      * `Filter notes on this page`
+      */
+    ["com.affine.plugins.control-search-page"](): string;
+    /**
+      * `No matching notes on this page`
+      */
+    ["com.affine.plugins.control-empty-page"](): string;
+    /**
+      * `Selection cancelled`
+      */
+    ["com.affine.plugins.control-cancelled"](): string;
+    /**
+      * `AI controls and history`
+      */
+    ["com.affine.plugins.ai-controls.title"](): string;
+    /**
+      * `On this device, for this account across workspaces. Text, chat and semantic search requests count even if they fail or stop. Resets at midnight UTC.`
+      */
+    ["com.affine.plugins.ai-controls.scope"](): string;
+    /**
+      * `Daily requests (0–10,000)`
+      */
+    ["com.affine.plugins.ai-controls.budget"](): string;
+    /**
+      * `Requests today`
+      */
+    ["com.affine.plugins.ai-controls.used"](): string;
+    /**
+      * `Approved models`
+      */
+    ["com.affine.plugins.ai-controls.models"](): string;
+    /**
+      * `Use AFFiNE’s automatic or preferred model`
+      */
+    ["com.affine.plugins.ai-controls.automatic"](): string;
+    /**
+      * `Only use the models I select. Semantic search is unavailable with this option.`
+      */
+    ["com.affine.plugins.ai-controls.restrict"](): string;
+    /**
+      * `Load available models`
+      */
+    ["com.affine.plugins.ai-controls.load"](): string;
+    /**
+      * `No managed models available for this workspace.`
+      */
+    ["com.affine.plugins.ai-controls.none"](): string;
+    /**
+      * `Recent activity`
+      */
+    ["com.affine.plugins.ai-controls.history"](): string;
+    /**
+      * `Generate text`
+      */
+    ["com.affine.plugins.ai-controls.text"](): string;
+    /**
+      * `Generate chat reply`
+      */
+    ["com.affine.plugins.ai-controls.chat"](): string;
+    /**
+      * `Semantic search`
+      */
+    ["com.affine.plugins.ai-controls.search"](): string;
+    /**
+      * `Request started`
+      */
+    ["com.affine.plugins.ai-controls.started"](): string;
+    /**
+      * `Cancelled`
+      */
+    ["com.affine.plugins.ai-controls.cancelled"](): string;
+    /**
+      * `Settings changed elsewhere. Refresh before saving.`
+      */
+    ["com.affine.plugins.ai-controls.conflict"](): string;
+    /**
+      * `AI controls are unavailable. Try again.`
+      */
+    ["com.affine.plugins.ai-controls.unavailable"](): string;
+    /**
+      * `Check runtime status`
+      */
+    ["com.affine.plugins.runtime.check"](): string;
+    /**
+      * `Checking runtime status…`
+      */
+    ["com.affine.plugins.runtime.checking"](): string;
+    /**
+      * `Device {{device}} · Workspace {{workspace}}`
+      */
+    ["com.affine.plugins.runtime.connection"](options: Readonly<{
+        device: string;
+        workspace: string;
+    }>): string;
+    /**
+      * `Waiting tasks {{queued}} · Running {{running}} · Stalled {{stalled}}`
+      */
+    ["com.affine.plugins.runtime.queue"](options: Readonly<{
+        queued: string;
+        running: string;
+        stalled: string;
+    }>): string;
+    /**
+      * `Schedule retries {{attempted}} · Waiting to retry {{waiting}}`
+      */
+    ["com.affine.plugins.runtime.retries"](options: Readonly<{
+        attempted: string;
+        waiting: string;
+    }>): string;
+    /**
+      * `Failed event deliveries {{dropped}}`
+      */
+    ["com.affine.plugins.runtime.events"](options: {
+        readonly dropped: string;
+    }): string;
+    /**
+      * `Device storage {{usage}}`
+      */
+    ["com.affine.plugins.runtime.device"](options: {
+        readonly usage: string;
+    }): string;
+    /**
+      * `Local collections {{usage}}`
+      */
+    ["com.affine.plugins.runtime.local-data"](options: {
+        readonly usage: string;
+    }): string;
+    /**
+      * `At least {{usage}}`
+      */
+    ["com.affine.plugins.runtime.partial"](options: {
+        readonly usage: string;
+    }): string;
+    /**
+      * `Unavailable features on this client`
+      */
+    ["com.affine.plugins.runtime.features"](): string;
+    /**
+      * `Online`
+      */
+    ["com.affine.plugins.runtime.online"](): string;
+    /**
+      * `Offline`
+      */
+    ["com.affine.plugins.runtime.offline"](): string;
+    /**
+      * `Local workspace`
+      */
+    ["com.affine.plugins.runtime.local"](): string;
+    /**
+      * `Connecting`
+      */
+    ["com.affine.plugins.runtime.connecting"](): string;
+    /**
+      * `Reconnecting`
+      */
+    ["com.affine.plugins.runtime.reconnecting"](): string;
+    /**
+      * `Unknown`
+      */
+    ["com.affine.plugins.runtime.unknown"](): string;
+    /**
+      * `Access unavailable`
+      */
+    ["com.affine.plugins.runtime.denied"](): string;
+    /**
+      * `Unavailable`
+      */
+    ["com.affine.plugins.runtime.unavailable"](): string;
+    /**
+      * `Open the workspace and check again.`
+      */
+    ["com.affine.plugins.runtime.refresh"](): string;
+    /**
+      * `Reconnect this device, then check workspace sync.`
+      */
+    ["com.affine.plugins.runtime.reconnect"](): string;
+    /**
+      * `Review plugin permissions before checking again.`
+      */
+    ["com.affine.plugins.runtime.permissions"](): string;
+    /**
+      * `Let queued work finish. Restart the plugin if a task stays stalled.`
+      */
+    ["com.affine.plugins.runtime.tasks"](): string;
+    /**
+      * `Refresh the affected view. Check plugin errors for failed listeners.`
+      */
+    ["com.affine.plugins.runtime.event-help"](): string;
+    /**
+      * `Review local plugin data and available space on this device.`
+      */
+    ["com.affine.plugins.runtime.storage-help"](): string;
+    /**
+      * `Use the desktop app for backups and system shortcuts.`
+      */
+    ["com.affine.plugins.runtime.desktop"](): string;
+    /**
+      * `Open a mobile client for mobile menu actions.`
+      */
+    ["com.affine.plugins.runtime.mobile"](): string;
+    /**
+      * `Use a supported desktop or Android app for native actions.`
+      */
+    ["com.affine.plugins.runtime.native"](): string;
+    /**
+      * `Read-only fallback`
+      */
+    ["com.affine.plugins.compatibility.title"](): string;
+    /**
+      * `Required features missing`
+      */
+    ["com.affine.plugins.compatibility.missing"](): string;
+    /**
+      * `Required features`
+      */
+    ["com.affine.plugins.compatibility.required"](): string;
+    /**
+      * `This version cannot run here. Standard note text stays available. Extension fields and settings are kept for a compatible client.`
+      */
+    ["com.affine.plugins.compatibility.content"](): string;
+    /**
+      * `Update AFFiNE or choose a compatible extension version. Reload and check approval in Settings.`
+      */
+    ["com.affine.plugins.compatibility.update"](): string;
+    /**
+      * `Use a supported device or open a compatible extension version. Reload and check approval in Settings.`
+      */
+    ["com.affine.plugins.compatibility.platform"](): string;
+    /**
+      * `Restore access to the required device features or use another client, then reload AFFiNE.`
+      */
+    ["com.affine.plugins.compatibility.runtime"](): string;
+    /**
+      * `Access history`
+      */
+    ["com.affine.plugins.audit.title"](): string;
+    /**
+      * `Recent activity for this extension on this device and account. History omits note contents, addresses beyond the host name and port, credentials and message bodies.`
+      */
+    ["com.affine.plugins.audit.scope"](): string;
+    /**
+      * `Filter access history`
+      */
+    ["com.affine.plugins.audit.filter"](): string;
+    /**
+      * `All activity`
+      */
+    ["com.affine.plugins.audit.all"](): string;
+    /**
+      * `Permissions`
+      */
+    ["com.affine.plugins.audit.grants"](): string;
+    /**
+      * `Sensitive actions`
+      */
+    ["com.affine.plugins.audit.actions"](): string;
+    /**
+      * `Destinations`
+      */
+    ["com.affine.plugins.audit.network"](): string;
+    /**
+      * `Failures and refusals`
+      */
+    ["com.affine.plugins.audit.problems"](): string;
+    /**
+      * `Refresh history`
+      */
+    ["com.affine.plugins.audit.refresh"](): string;
+    /**
+      * `Clear history`
+      */
+    ["com.affine.plugins.audit.clear"](): string;
+    /**
+      * `Clear this extension’s history on this device for your account? This cannot be undone.`
+      */
+    ["com.affine.plugins.audit.confirm"](): string;
+    /**
+      * `Clear this history`
+      */
+    ["com.affine.plugins.audit.confirm-clear"](): string;
+    /**
+      * `No matching activity.`
+      */
+    ["com.affine.plugins.audit.empty"](): string;
+    /**
+      * `History is unavailable or incomplete. Check your device storage and try again.`
+      */
+    ["com.affine.plugins.audit.error"](): string;
+    /**
+      * `Required access at activation`
+      */
+    ["com.affine.plugins.audit.activation"](): string;
+    /**
+      * `Permission`
+      */
+    ["com.affine.plugins.audit.permission"](): string;
+    /**
+      * `Reviewed change`
+      */
+    ["com.affine.plugins.audit.review"](): string;
+    /**
+      * `Web request`
+      */
+    ["com.affine.plugins.audit.fetch"](): string;
+    /**
+      * `Socket connection`
+      */
+    ["com.affine.plugins.audit.socket"](): string;
+    /**
+      * `Open external link`
+      */
+    ["com.affine.plugins.audit.external"](): string;
+    /**
+      * `Workspace action`
+      */
+    ["com.affine.plugins.audit.workspace"](): string;
+    /**
+      * `Desktop backup`
+      */
+    ["com.affine.plugins.audit.backup"](): string;
+    /**
+      * `Requested`
+      */
+    ["com.affine.plugins.audit.started"](): string;
+    /**
+      * `Allowed`
+      */
+    ["com.affine.plugins.audit.granted"](): string;
+    /**
+      * `Refused`
+      */
+    ["com.affine.plugins.audit.refused"](): string;
+    /**
+      * `Revoked`
+      */
+    ["com.affine.plugins.audit.revoked"](): string;
+    /**
+      * `Approved`
+      */
+    ["com.affine.plugins.audit.approved"](): string;
+    /**
+      * `Cancelled`
+      */
+    ["com.affine.plugins.audit.cancelled"](): string;
+    /**
+      * `Failed`
+      */
+    ["com.affine.plugins.audit.failed"](): string;
+    /**
+      * `Completed`
+      */
+    ["com.affine.plugins.audit.finished"](): string;
+    /**
+      * `Skipped`
+      */
+    ["com.affine.plugins.audit.skipped"](): string;
+    /**
+      * `Redirected`
+      */
+    ["com.affine.plugins.audit.redirect"](): string;
+    /**
+      * `Show more activity`
+      */
+    ["com.affine.plugins.audit.more"](): string;
+    /**
+      * `History changed. Refresh and review it before clearing.`
+      */
+    ["com.affine.plugins.audit.changed"](): string;
+    /**
+      * `Isolated command`
+      */
+    ["com.affine.plugins.isolated.title"](): string;
+    /**
+      * `This extension uses a restricted program in a separate worker. It cannot access notes, files, accounts or the network.`
+      */
+    ["com.affine.plugins.isolated.description"](): string;
+    /**
+      * `Private values on this device`
+      */
+    ["com.affine.plugins.isolated.storage-title"](): string;
+    /**
+      * `Read saved values for this package and propose changes for your confirmation.`
+      */
+    ["com.affine.plugins.isolated.storage"](): string;
+    /**
+      * `Result`
+      */
+    ["com.affine.plugins.isolated.output"](): string;
+    /**
+      * `Private value`
+      */
+    ["com.affine.plugins.isolated.key"](): string;
+    /**
+      * `Current value`
+      */
+    ["com.affine.plugins.isolated.before"](): string;
+    /**
+      * `Proposed value`
+      */
+    ["com.affine.plugins.isolated.after"](): string;
+    /**
+      * `Save on this device`
+      */
+    ["com.affine.plugins.isolated.save"](): string;
+    /**
+      * `Close`
+      */
+    ["com.affine.plugins.isolated.close"](): string;
+    /**
+      * `Package digest`
+      */
+    ["com.affine.plugins.isolated.digest"](): string;
+    /**
+      * `The saved value changed. Run the command again.`
+      */
+    ["com.affine.plugins.isolated.changed"](): string;
+    /**
+      * `Isolated commands are unavailable here. Reload or switch to a supported client.`
+      */
+    ["com.affine.plugins.isolated.unavailable"](): string;
+    /**
+      * `Sign-in`
+      */
+    ["com.affine.plugins.audit.signin"](): string;
+    /**
+      * `Approve access to notes`
+      */
+    ["com.affine.plugins.permission.name.notes-scoped"](): string;
+    /**
+      * `Allow only approved notes and actions for up to 15 minutes or until you switch this permission off.`
+      */
+    ["com.affine.plugins.permission.notes-scoped"](): string;
+    /**
+      * `Read approved notes`
+      */
+    ["com.affine.plugins.permission.name.read-scoped"](): string;
+    /**
+      * `Read titles and plain text only for notes in an approved scope. Extensions still run in the app, so install only extensions you trust.`
+      */
+    ["com.affine.plugins.permission.read-scoped"](): string;
+    /**
+      * `Select note access`
+      */
+    ["com.affine.plugins.scope.choose"](): string;
+    /**
+      * `Allow access to these notes?`
+      */
+    ["com.affine.plugins.scope.review"](): string;
+    /**
+      * `Allow for 15 minutes`
+      */
+    ["com.affine.plugins.scope.allow"](): string;
+    /**
+      * `Access ends when this workspace closes or you turn off the note permission. Sharing and export still need your approval each time.`
+      */
+    ["com.affine.plugins.scope.effect"](): string;
+    /**
+      * `Current note`
+      */
+    ["com.affine.plugins.scope.current"](): string;
+    /**
+      * `Selected notes`
+      */
+    ["com.affine.plugins.scope.selected"](): string;
+    /**
+      * `Folder and subfolders`
+      */
+    ["com.affine.plugins.scope.folder"](): string;
+    /**
+      * `Collection`
+      */
+    ["com.affine.plugins.scope.collection"](): string;
+    /**
+      * `Entire workspace`
+      */
+    ["com.affine.plugins.scope.workspace"](): string;
+    /**
+      * `Read titles and plain text`
+      */
+    ["com.affine.plugins.scope.read"](): string;
+    /**
+      * `Append text`
+      */
+    ["com.affine.plugins.scope.write"](): string;
+    /**
+      * `Request an export`
+      */
+    ["com.affine.plugins.scope.export"](): string;
+    /**
+      * `Request public links`
+      */
+    ["com.affine.plugins.scope.share"](): string;
+    /**
+      * `Request role changes`
+      */
+    ["com.affine.plugins.scope.manage"](): string;
+    /**
+      * `Notes included`
+      */
+    ["com.affine.plugins.scope.contents"](): string;
+    /**
+      * `Allowed actions`
+      */
+    ["com.affine.plugins.scope.actions"](): string;
+    /**
+      * `Next`
+      */
+    ["com.affine.plugins.scope.next"](): string;
+    /**
+      * `Previous`
+      */
+    ["com.affine.plugins.scope.previous"](): string;
+    /**
+      * `Review selection`
+      */
+    ["com.affine.plugins.scope.continue"](): string;
+    /**
+      * `No notes available`
+      */
+    ["com.affine.plugins.scope.empty"](): string;
+    /**
+      * `Find by title`
+      */
+    ["com.affine.plugins.scope.search"](): string;
+    /**
+      * `Active note access`
+      */
+    ["com.affine.plugins.scope.active"](): string;
+    /**
+      * `End access`
+      */
+    ["com.affine.plugins.scope.revoke"](): string;
+    /**
+      * `New notes added later are excluded. Notes removed from this scope lose access.`
+      */
+    ["com.affine.plugins.scope.dynamic"](): string;
+    /**
+      * `Includes links to individual notes in this folder and its subfolders. Tag and collection shortcuts are excluded.`
+      */
+    ["com.affine.plugins.scope.folder-detail"](): string;
+    /**
+      * `Includes all readable notes in this workspace, including future notes.`
+      */
+    ["com.affine.plugins.scope.whole"](): string;
+    /**
+      * `Expires`
+      */
+    ["com.affine.plugins.scope.expires"](): string;
+    /**
+      * `Choose up to 20 notes.`
+      */
+    ["com.affine.plugins.scope.select-limit"](): string;
+    /**
+      * `Note access`
+      */
+    ["com.affine.plugins.scope.status"](): string;
+    /**
+      * `Append text`
+      */
+    ["com.affine.plugins.scope.append"](): string;
+    /**
+      * `The first 20 readable notes are shown. Approval includes all readable notes now in the selected folder or collection.`
+      */
+    ["com.affine.plugins.scope.sample"](): string;
+    /**
+      * `No approved notes available.`
+      */
+    ["com.affine.plugins.scope.no-notes"](): string;
+    /**
+      * `Change shared record access?`
+      */
+    ["com.affine.plugins.confirm.record-title"](): string;
+    /**
+      * `Apply record access`
+      */
+    ["com.affine.plugins.confirm.record-confirm"](): string;
+    /**
+      * `This workspace will use the listed extension build, record definitions and access rules. Existing records stay on the server. Members still need workspace access.`
+      */
+    ["com.affine.plugins.confirm.record-detail"](): string;
+    /**
+      * `Current policy`
+      */
+    ["com.affine.plugins.confirm.record-before"](): string;
+    /**
+      * `Proposed policy`
+      */
+    ["com.affine.plugins.confirm.record-after"](): string;
+    /**
+      * `Role and actions`
+      */
+    ["com.affine.plugins.confirm.record-role"](): string;
+    /**
+      * `Who receives this role`
+      */
+    ["com.affine.plugins.confirm.record-binding"](): string;
+    /**
+      * `Access restriction`
+      */
+    ["com.affine.plugins.confirm.record-restriction"](): string;
+    /**
+      * `Record definition`
+      */
+    ["com.affine.plugins.confirm.record-definition"](): string;
+    /**
+      * `Enabled`
+      */
+    ["com.affine.plugins.confirm.record-enabled"](): string;
+    /**
+      * `Disabled`
+      */
+    ["com.affine.plugins.confirm.record-disabled"](): string;
+    /**
+      * `No existing approval`
+      */
+    ["com.affine.plugins.confirm.record-none"](): string;
+    /**
+      * `Native workspace role`
+      */
+    ["com.affine.plugins.confirm.record-everyone"](): string;
+    /**
+      * `No one`
+      */
+    ["com.affine.plugins.confirm.record-nobody"](): string;
+    /**
+      * `Review record changes`
+      */
+    ["com.affine.plugins.confirm.bulk-title"](): string;
+    /**
+      * `Apply changes`
+      */
+    ["com.affine.plugins.confirm.bulk-apply"](): string;
+    /**
+      * `Each record is checked and saved separately. A failure does not roll back earlier changes.`
+      */
+    ["com.affine.plugins.confirm.bulk-detail"](): string;
+    /**
+      * `Create record`
+      */
+    ["com.affine.plugins.confirm.bulk-create"](): string;
+    /**
+      * `Update record`
+      */
+    ["com.affine.plugins.confirm.bulk-update"](): string;
+    /**
+      * `Restore previous values`
+      */
+    ["com.affine.plugins.confirm.bulk-undo"](): string;
+    /**
+      * `Type`
+      */
+    ["com.affine.plugins.confirm.record-type"](): string;
+    /**
+      * `Record`
+      */
+    ["com.affine.plugins.confirm.record-row"](): string;
+    /**
+      * `Field`
+      */
+    ["com.affine.plugins.confirm.record-field"](): string;
+    /**
+      * `Read another workspace`
+      */
+    ["com.affine.plugins.permission.name.workspaces-cross"](): string;
+    /**
+      * `Read only notes you choose in another workspace for up to 15 minutes and ask before copying a note or its files here.`
+      */
+    ["com.affine.plugins.permission.workspaces-cross"](): string;
+    /**
+      * `Source workspace`
+      */
+    ["com.affine.plugins.scope.source"](): string;
+    /**
+      * `Choose a workspace to read from`
+      */
+    ["com.affine.plugins.scope.pick-source"](): string;
+    /**
+      * `Select a different workspace, then choose the notes this extension may read. You will stay in your current workspace.`
+      */
+    ["com.affine.plugins.scope.source-detail"](): string;
+    /**
+      * `Request copies here`
+      */
+    ["com.affine.plugins.scope.copy"](): string;
+    /**
+      * `Copy this note into the current workspace?`
+      */
+    ["com.affine.plugins.scope.copy-title"](): string;
+    /**
+      * `This creates a new note with its blocks and files. People who can read the destination note can see the copied content. The original stays in its workspace.`
+      */
+    ["com.affine.plugins.scope.copy-effect"](): string;
+    /**
+      * `Copy note`
+      */
+    ["com.affine.plugins.scope.copy-button"](): string;
+    /**
+      * `Included files`
+      */
+    ["com.affine.plugins.scope.copy-files"](): string;
+    /**
+      * `Size in bytes`
+      */
+    ["com.affine.plugins.scope.copy-size"](): string;
+    /**
+      * `Content preview`
+      */
+    ["com.affine.plugins.scope.copy-preview"](): string;
+    /**
+      * `The note also contains data saved by extensions.`
+      */
+    ["com.affine.plugins.scope.copy-records"](): string;
+    /**
+      * `Copy between workspaces`
+      */
+    ["com.affine.plugins.scope.copy-request"](): string;
+    /**
+      * `Export extension records?`
+      */
+    ["com.affine.plugins.confirm.record-archive-title"](): string;
+    /**
+      * `The file contains all visible fields for the listed types and their attached files. Keep this archive private.`
+      */
+    ["com.affine.plugins.confirm.record-archive-detail"](): string;
+    /**
+      * `Restore attached files?`
+      */
+    ["com.affine.plugins.confirm.record-archive-import-title"](): string;
+    /**
+      * `The listed files will be retained by this extension in the selected workspace. Record changes need separate approval.`
+      */
+    ["com.affine.plugins.confirm.record-archive-import-detail"](): string;
+    /**
+      * `Record types`
+      */
+    ["com.affine.plugins.confirm.record-archive-types"](): string;
+    /**
+      * `Records`
+      */
+    ["com.affine.plugins.confirm.record-archive-rows"](): string;
+    /**
+      * `Attached files`
+      */
+    ["com.affine.plugins.confirm.record-archive-files"](): string;
+    /**
+      * `Bytes`
+      */
+    ["com.affine.plugins.confirm.record-archive-bytes"](): string;
+    /**
+      * `Save archive`
+      */
+    ["com.affine.plugins.confirm.record-archive-save"](): string;
+    /**
+      * `Restore files`
+      */
+    ["com.affine.plugins.confirm.record-archive-restore"](): string;
+    /**
+      * `Included blocks`
+      */
+    ["com.affine.plugins.scope.copy-blocks"](): string;
+    /**
+      * `The excerpt shows only page text. The copy also includes tables, databases, embedded blocks and whiteboard content when present.`
+      */
+    ["com.affine.plugins.scope.copy-full"](): string;
+    /**
+      * `Some records have a protected workflow state. A new workspace may require an administrator to restore them.`
+      */
+    ["com.affine.plugins.confirm.record-archive-transition"](): string;
+    /**
+      * `Cyclic references may need a second reviewed step.`
+      */
+    ["com.affine.plugins.confirm.record-archive-reference"](): string;
+    /**
+      * `Workspace extension policy`
+      */
+    ["com.affine.plugins.workspace-extensions.title"](): string;
+    /**
+      * `Rules apply to this workspace. Everyone still reviews installation and changes to permissions.`
+      */
+    ["com.affine.plugins.workspace-extensions.help"](): string;
+    /**
+      * `Checking the workspace policy…`
+      */
+    ["com.affine.plugins.workspace-extensions.checking"](): string;
+    /**
+      * `Extensions are paused until this workspace policy can be checked.`
+      */
+    ["com.affine.plugins.workspace-extensions.unavailable"](): string;
+    /**
+      * `Offline. Previously approved extensions can run. Reconnect to install or change an extension.`
+      */
+    ["com.affine.plugins.workspace-extensions.offline"](): string;
+    /**
+      * `This server does not support extension policies.`
+      */
+    ["com.affine.plugins.workspace-extensions.legacy"](): string;
+    /**
+      * `Check again`
+      */
+    ["com.affine.plugins.workspace-extensions.retry"](): string;
+    /**
+      * `Other extensions`
+      */
+    ["com.affine.plugins.workspace-extensions.otherwise"](): string;
+    /**
+      * `Allow`
+      */
+    ["com.affine.plugins.workspace-extensions.allow"](): string;
+    /**
+      * `Restrict`
+      */
+    ["com.affine.plugins.workspace-extensions.restrict"](): string;
+    /**
+      * `Recommend`
+      */
+    ["com.affine.plugins.workspace-extensions.recommend"](): string;
+    /**
+      * `Recommended by your workspace`
+      */
+    ["com.affine.plugins.workspace-extensions.recommended"](): string;
+    /**
+      * `Restricted by your workspace`
+      */
+    ["com.affine.plugins.workspace-extensions.blocked"](): string;
+    /**
+      * `Exact version`
+      */
+    ["com.affine.plugins.workspace-extensions.exact"](): string;
+    /**
+      * `All versions`
+      */
+    ["com.affine.plugins.workspace-extensions.all"](): string;
+    /**
+      * `Extension ID`
+      */
+    ["com.affine.plugins.workspace-extensions.extension"](): string;
+    /**
+      * `Rule`
+      */
+    ["com.affine.plugins.workspace-extensions.decision"](): string;
+    /**
+      * `An exact allow or recommendation excludes other versions. An exact restriction only excludes that version.`
+      */
+    ["com.affine.plugins.workspace-extensions.details"](): string;
+    /**
+      * `Add rule`
+      */
+    ["com.affine.plugins.workspace-extensions.add"](): string;
+    /**
+      * `Remove rule`
+      */
+    ["com.affine.plugins.workspace-extensions.remove"](): string;
+    /**
+      * `Review changes`
+      */
+    ["com.affine.plugins.workspace-extensions.review"](): string;
+    /**
+      * `Apply workspace policy`
+      */
+    ["com.affine.plugins.workspace-extensions.confirm"](): string;
+    /**
+      * `Review all rules for this workspace. Restricted extensions and anything that depends on them will stop. Stored data stays in place.`
+      */
+    ["com.affine.plugins.workspace-extensions.effect"](): string;
+    /**
+      * `Current policy`
+      */
+    ["com.affine.plugins.workspace-extensions.before"](): string;
+    /**
+      * `Proposed policy`
+      */
+    ["com.affine.plugins.workspace-extensions.after"](): string;
+    /**
+      * `Enter unique extension IDs and valid exact versions.`
+      */
+    ["com.affine.plugins.workspace-extensions.invalid"](): string;
+    /**
+      * `This policy changed. Check it again before applying your changes.`
+      */
+    ["com.affine.plugins.workspace-extensions.stale"](): string;
+    /**
+      * `Could not confirm the change. Check the current policy before retrying.`
+      */
+    ["com.affine.plugins.workspace-extensions.failed"](): string;
+    /**
+      * `Workspace policy saved.`
+      */
+    ["com.affine.plugins.workspace-extensions.success"](): string;
+    /**
+      * `Edit policy`
+      */
+    ["com.affine.plugins.workspace-extensions.edit"](): string;
+    /**
+      * `Discard changes`
+      */
+    ["com.affine.plugins.workspace-extensions.discard"](): string;
+    /**
+      * `Reload to resume previously restricted extensions.`
+      */
+    ["com.affine.plugins.workspace-extensions.pending"](): string;
+    /**
+      * `Apply all record changes together?`
+      */
+    ["com.affine.plugins.confirm.atomic-title"](): string;
+    /**
+      * `Apply all changes`
+      */
+    ["com.affine.plugins.confirm.atomic-apply"](): string;
+    /**
+      * `If a record changed or a check fails, the server will leave every record unchanged.`
+      */
+    ["com.affine.plugins.confirm.atomic-detail"](): string;
+    /**
+      * `Export extension storage?`
+      */
+    ["com.affine.plugins.confirm.storage-archive-title"](): string;
+    /**
+      * `Save only the selected sections from this account and workspace. Keep this archive private.`
+      */
+    ["com.affine.plugins.confirm.storage-archive-detail"](): string;
+    /**
+      * `Restore extension storage?`
+      */
+    ["com.affine.plugins.confirm.storage-restore-title"](): string;
+    /**
+      * `Restore missing entries in this section. Existing data stays in place. Shared entries are visible to other workspace members.`
+      */
+    ["com.affine.plugins.confirm.storage-restore-detail"](): string;
+    /**
+      * `Restore entries`
+      */
+    ["com.affine.plugins.confirm.storage-restore"](): string;
+    /**
+      * `This device`
+      */
+    ["com.affine.plugins.confirm.storage-device"](): string;
+    /**
+      * `Local collections`
+      */
+    ["com.affine.plugins.confirm.storage-local"](): string;
+    /**
+      * `Synced account data`
+      */
+    ["com.affine.plugins.confirm.storage-user"](): string;
+    /**
+      * `Shared workspace data`
+      */
+    ["com.affine.plugins.confirm.storage-workspace"](): string;
+    /**
+      * `Selected notes`
+      */
+    ["com.affine.plugins.confirm.storage-documents"](): string;
+    /**
+      * `Workspace files`
+      */
+    ["com.affine.plugins.confirm.storage-files"](): string;
+    /**
+      * `Prior versions`
+      */
+    ["com.affine.plugins.confirm.storage-history"](): string;
+    /**
+      * `Review saved record view`
+      */
+    ["com.affine.plugins.confirm.view-title"](): string;
+    /**
+      * `Private to this account`
+      */
+    ["com.affine.plugins.confirm.view-private"](): string;
+    /**
+      * `Shared with authorized workspace members`
+      */
+    ["com.affine.plugins.confirm.view-shared"](): string;
+    /**
+      * `Save view`
+      */
+    ["com.affine.plugins.confirm.view-add"](): string;
+    /**
+      * `Remove view`
+      */
+    ["com.affine.plugins.confirm.view-remove"](): string;
+    /**
+      * `View name`
+      */
+    ["com.affine.plugins.confirm.view-name"](): string;
+    /**
+      * `Default view`
+      */
+    ["com.affine.plugins.confirm.view-default"](): string;
+    /**
+      * `Columns`
+      */
+    ["com.affine.plugins.confirm.view-columns"](): string;
+    /**
+      * `Filters, grouping and sort`
+      */
+    ["com.affine.plugins.confirm.view-query"](): string;
+    /**
+      * `Layout`
+      */
+    ["com.affine.plugins.confirm.view-layout"](): string;
+    /**
+      * `Check the view definition and audience. This changes how records are displayed. Record permissions still apply.`
+      */
+    ["com.affine.plugins.confirm.view-effect"](): string;
+    /**
+      * `Remove this view and its default setting. Existing links will stop working. The records stay in place.`
+      */
+    ["com.affine.plugins.confirm.view-delete"](): string;
+    /**
+      * `Table`
+      */
+    ["com.affine.plugins.confirm.view-table"](): string;
+    /**
+      * `Cards`
+      */
+    ["com.affine.plugins.confirm.view-cards"](): string;
+    /**
+      * `List`
+      */
+    ["com.affine.plugins.confirm.view-list"](): string;
+    /**
+      * `Board`
+      */
+    ["com.affine.plugins.confirm.view-board"](): string;
+    /**
+      * `Upgrade record schema?`
+      */
+    ["com.affine.plugins.confirm.migration-title"](): string;
+    /**
+      * `Validate every row, then apply the schema changes together. An interruption leaves the current schema in place.`
+      */
+    ["com.affine.plugins.confirm.migration-detail"](): string;
+    /**
+      * `Upgrade schema`
+      */
+    ["com.affine.plugins.confirm.migration-apply"](): string;
+    /**
+      * `Restore the previous schema?`
+      */
+    ["com.affine.plugins.confirm.migration-rollback-title"](): string;
+    /**
+      * `Reverse the last schema change only if its records have stayed unchanged.`
+      */
+    ["com.affine.plugins.confirm.migration-rollback-detail"](): string;
+    /**
+      * `Restore schema`
+      */
+    ["com.affine.plugins.confirm.migration-rollback"](): string;
+    /**
+      * `Schema version`
+      */
+    ["com.affine.plugins.confirm.migration-version"](): string;
+    /**
+      * `Renamed fields`
+      */
+    ["com.affine.plugins.confirm.migration-renames"](): string;
+    /**
+      * `Optional fields`
+      */
+    ["com.affine.plugins.confirm.migration-additions"](): string;
+    /**
+      * `Validated rows`
+      */
+    ["com.affine.plugins.confirm.migration-progress"](): string;
+    /**
+      * `Delete this record?`
+      */
+    ["com.affine.plugins.confirm.record-remove-title"](): string;
+    /**
+      * `Delete record`
+      */
+    ["com.affine.plugins.confirm.record-remove-apply"](): string;
+    /**
+      * `Remove this record and its attachments. Its ID cannot be reused. Authorized history may retain earlier values for 30 days.`
+      */
+    ["com.affine.plugins.confirm.record-remove-detail"](): string;
+    /**
+      * `Remove this record and its attachments from this device. Its ID cannot be reused.`
+      */
+    ["com.affine.plugins.confirm.record-remove-local"](): string;
+    /**
+      * `Record version`
+      */
+    ["com.affine.plugins.confirm.record-remove-revision"](): string;
+    /**
+      * `Review synchronization checkpoint`
+      */
+    ["com.affine.plugins.confirm.record-sync"](): string;
+    /**
+      * `Source`
+      */
+    ["com.affine.plugins.confirm.sync-source"](): string;
+    /**
+      * `Checkpoint`
+      */
+    ["com.affine.plugins.confirm.sync-cursor"](): string;
+    /**
+      * `Link external ID`
+      */
+    ["com.affine.plugins.confirm.sync-bind"](): string;
+    /**
+      * `Unlink external ID`
+      */
+    ["com.affine.plugins.confirm.sync-unbind"](): string;
+    /**
+      * `Origin`
+      */
+    ["com.affine.plugins.confirm.sync-origin"](): string;
+    /**
+      * `Review record relationships`
+      */
+    ["com.affine.plugins.confirm.edge-title"](): string;
+    /**
+      * `Add link`
+      */
+    ["com.affine.plugins.confirm.edge-link"](): string;
+    /**
+      * `Remove link`
+      */
+    ["com.affine.plugins.confirm.edge-unlink"](): string;
+    /**
+      * `Links`
+      */
+    ["com.affine.plugins.confirm.edge-count"](): string;
+    /**
+      * `Relationship`
+      */
+    ["com.affine.plugins.confirm.edge-name"](): string;
+    /**
+      * `From`
+      */
+    ["com.affine.plugins.confirm.edge-from"](): string;
+    /**
+      * `To`
+      */
+    ["com.affine.plugins.confirm.edge-to"](): string;
+    /**
+      * `Record`
+      */
+    ["com.affine.plugins.confirm.edge-record"](): string;
+    /**
+      * `Note`
+      */
+    ["com.affine.plugins.confirm.edge-note"](): string;
+    /**
+      * `Block`
+      */
+    ["com.affine.plugins.confirm.edge-block"](): string;
+    /**
+      * `Missing block`
+      */
+    ["com.affine.plugins.confirm.edge-missing"](): string;
+    /**
+      * `Members with access to both endpoints can see this link. Removing it keeps the original items intact.`
+      */
+    ["com.affine.plugins.confirm.edge-effect"](): string;
+    /**
+      * `A shared upgrade keeps the previous synchronization positions for rollback. Older positions and links expire. Rolling back removes positions created for the newer version.`
+      */
+    ["com.affine.plugins.confirm.migration-checkpoints"](): string;
+    /**
+      * `Review record request`
+      */
+    ["com.affine.plugins.confirm.approval-title"](): string;
+    /**
+      * `Submit request`
+      */
+    ["com.affine.plugins.confirm.approval-submit"](): string;
+    /**
+      * `Replace request`
+      */
+    ["com.affine.plugins.confirm.approval-revise"](): string;
+    /**
+      * `Approve request`
+      */
+    ["com.affine.plugins.confirm.approval-accept"](): string;
+    /**
+      * `Reject request`
+      */
+    ["com.affine.plugins.confirm.approval-reject"](): string;
+    /**
+      * `Withdraw decision`
+      */
+    ["com.affine.plugins.confirm.approval-withdraw"](): string;
+    /**
+      * `Cancel request`
+      */
+    ["com.affine.plugins.confirm.approval-cancel"](): string;
+    /**
+      * `Request`
+      */
+    ["com.affine.plugins.confirm.approval-target"](): string;
+    /**
+      * `Eligible reviewers`
+      */
+    ["com.affine.plugins.confirm.approval-reviewers"](): string;
+    /**
+      * `Approvals required`
+      */
+    ["com.affine.plugins.confirm.approval-count"](): string;
+    /**
+      * `Expires`
+      */
+    ["com.affine.plugins.confirm.approval-deadline"](): string;
+    /**
+      * `Reason`
+      */
+    ["com.affine.plugins.confirm.approval-reason"](): string;
+    /**
+      * `Requested by`
+      */
+    ["com.affine.plugins.confirm.approval-requester"](): string;
+    /**
+      * `Approval applies the reviewed updates once enough eligible reviewers agree.`
+      */
+    ["com.affine.plugins.confirm.approval-detail"](): string;
+    /**
+      * `Discard this draft?`
+      */
+    ["com.affine.plugins.confirm.record-discard-title"](): string;
+    /**
+      * `Discard draft`
+      */
+    ["com.affine.plugins.confirm.record-discard-apply"](): string;
+    /**
+      * `Delete this draft from this device. This cannot undo a change already sent to the server.`
+      */
+    ["com.affine.plugins.confirm.record-discard-detail"](): string;
+    /**
+      * `Replacing this request clears all earlier decisions. Reviewers must decide again.`
+      */
+    ["com.affine.plugins.confirm.approval-revise-detail"](): string;
+    /**
+      * `Review broken record links`
+      */
+    ["com.affine.plugins.confirm.edge-prune-title"](): string;
+    /**
+      * `Remove broken links`
+      */
+    ["com.affine.plugins.confirm.edge-prune"](): string;
+    /**
+      * `Remove only links to permanently deleted notes. Trashed and restricted notes keep their links.`
+      */
+    ["com.affine.plugins.confirm.edge-prune-effect"](): string;
+    /**
+      * `Review service account`
+      */
+    ["com.affine.plugins.confirm.connection-title"](): string;
+    /**
+      * `Link account`
+      */
+    ["com.affine.plugins.confirm.connection-link"](): string;
+    /**
+      * `Save new authorization`
+      */
+    ["com.affine.plugins.confirm.connection-renew"](): string;
+    /**
+      * `Revoke connection`
+      */
+    ["com.affine.plugins.confirm.connection-revoke"](): string;
+    /**
+      * `The service may use the approved fields while clients are closed. Outbound delivery requires separate approval.`
+      */
+    ["com.affine.plugins.confirm.connection-detail"](): string;
+    /**
+      * `Revoking this connection blocks new events and deliveries.`
+      */
+    ["com.affine.plugins.confirm.connection-stop"](): string;
+    /**
+      * `Service`
+      */
+    ["com.affine.plugins.confirm.connection-service"](): string;
+    /**
+      * `Service account`
+      */
+    ["com.affine.plugins.confirm.connection-account"](): string;
+    /**
+      * `Incoming create fields`
+      */
+    ["com.affine.plugins.confirm.connection-in"](): string;
+    /**
+      * `Outgoing export fields`
+      */
+    ["com.affine.plugins.confirm.connection-out"](): string;
+    /**
+      * `Approved HTTPS destination`
+      */
+    ["com.affine.plugins.confirm.connection-origin"](): string;
+    /**
+      * `Next incoming sequence`
+      */
+    ["com.affine.plugins.confirm.connection-next"](): string;
+    /**
+      * `Review external submissions`
+      */
+    ["com.affine.plugins.confirm.submission-title"](): string;
+    /**
+      * `Enable submissions`
+      */
+    ["com.affine.plugins.confirm.submission-enable"](): string;
+    /**
+      * `Revoke endpoint`
+      */
+    ["com.affine.plugins.confirm.submission-revoke"](): string;
+    /**
+      * `Endpoint`
+      */
+    ["com.affine.plugins.confirm.submission-endpoint"](): string;
+    /**
+      * `Accepted fields`
+      */
+    ["com.affine.plugins.confirm.submission-fields"](): string;
+    /**
+      * `Values set by the server`
+      */
+    ["com.affine.plugins.confirm.submission-fixed"](): string;
+    /**
+      * `Generated by the server`
+      */
+    ["com.affine.plugins.confirm.submission-generated"](): string;
+    /**
+      * `Who can submit`
+      */
+    ["com.affine.plugins.confirm.submission-audience"](): string;
+    /**
+      * `Signed-in accounts`
+      */
+    ["com.affine.plugins.confirm.submission-signed-in"](): string;
+    /**
+      * `Only this verified email`
+      */
+    ["com.affine.plugins.confirm.submission-invited"](): string;
+    /**
+      * `Anyone, including anonymous visitors`
+      */
+    ["com.affine.plugins.confirm.submission-anonymous"](): string;
+    /**
+      * `Expires`
+      */
+    ["com.affine.plugins.confirm.submission-expires"](): string;
+    /**
+      * `Maximum submissions`
+      */
+    ["com.affine.plugins.confirm.submission-limit"](): string;
+    /**
+      * `Record creator`
+      */
+    ["com.affine.plugins.confirm.submission-owner"](): string;
+    /**
+      * `Matching submissions create records under your account until the limit or expiry. Callers receive only a receipt. No uploads or follow-up access.`
+      */
+    ["com.affine.plugins.confirm.submission-effect"](): string;
+    /**
+      * `New submissions and retries will stop. This permanently deletes the form settings and receipts. Accepted records remain.`
+      */
+    ["com.affine.plugins.confirm.submission-stop"](): string;
+    /**
+      * `None`
+      */
+    ["com.affine.plugins.confirm.submission-none"](): string;
+    /**
+      * `Review scheduled work`
+      */
+    ["com.affine.plugins.confirm.job-title"](): string;
+    /**
+      * `Approve schedule`
+      */
+    ["com.affine.plugins.confirm.job-schedule"](): string;
+    /**
+      * `Pause schedule`
+      */
+    ["com.affine.plugins.confirm.job-pause"](): string;
+    /**
+      * `Resume schedule`
+      */
+    ["com.affine.plugins.confirm.job-resume"](): string;
+    /**
+      * `Cancel schedule`
+      */
+    ["com.affine.plugins.confirm.job-cancel"](): string;
+    /**
+      * `Cancel run`
+      */
+    ["com.affine.plugins.confirm.job-cancel-run"](): string;
+    /**
+      * `Retry run`
+      */
+    ["com.affine.plugins.confirm.job-retry"](): string;
+    /**
+      * `The server can run these actions under your workspace account even when all your devices are offline. Pausing or cancelling stops pending runs. Completed changes stay in place.`
+      */
+    ["com.affine.plugins.confirm.job-detail"](): string;
+    /**
+      * `Schedule`
+      */
+    ["com.affine.plugins.confirm.job-target"](): string;
+    /**
+      * `Run`
+      */
+    ["com.affine.plugins.confirm.job-run"](): string;
+    /**
+      * `First run`
+      */
+    ["com.affine.plugins.confirm.job-start"](): string;
+    /**
+      * `Stop after`
+      */
+    ["com.affine.plugins.confirm.job-expiry"](): string;
+    /**
+      * `Time zone`
+      */
+    ["com.affine.plugins.confirm.job-zone"](): string;
+    /**
+      * `Repeat`
+      */
+    ["com.affine.plugins.confirm.job-repeat"](): string;
+    /**
+      * `Daily at local time`
+      */
+    ["com.affine.plugins.confirm.job-daily"](): string;
+    /**
+      * `Once`
+      */
+    ["com.affine.plugins.confirm.job-once"](): string;
+    /**
+      * `Interval in minutes`
+      */
+    ["com.affine.plugins.confirm.job-minutes"](): string;
+    /**
+      * `Missed runs`
+      */
+    ["com.affine.plugins.confirm.job-missed"](): string;
+    /**
+      * `Skip late runs`
+      */
+    ["com.affine.plugins.confirm.job-skip"](): string;
+    /**
+      * `Run the latest once`
+      */
+    ["com.affine.plugins.confirm.job-latest"](): string;
+    /**
+      * `Maximum attempts per run`
+      */
+    ["com.affine.plugins.confirm.job-attempts"](): string;
+    /**
+      * `Read selected fields`
+      */
+    ["com.affine.plugins.confirm.job-lookup"](): string;
+    /**
+      * `Create a record`
+      */
+    ["com.affine.plugins.confirm.job-create"](): string;
+    /**
+      * `Update a record`
+      */
+    ["com.affine.plugins.confirm.job-update"](): string;
+    /**
+      * `Notify subscribers`
+      */
+    ["com.affine.plugins.confirm.job-notify"](): string;
+    /**
+      * `Send selected fields`
+      */
+    ["com.affine.plugins.confirm.job-request"](): string;
+    /**
+      * `Fields`
+      */
+    ["com.affine.plugins.confirm.job-fields"](): string;
+    /**
+      * `From step`
+      */
+    ["com.affine.plugins.confirm.job-from"](): string;
+    /**
+      * `Only if`
+      */
+    ["com.affine.plugins.confirm.job-condition"](): string;
+    /**
+      * `Record activity`
+      */
+    ["com.affine.plugins.record-notice.heading"](): string;
+    /**
+      * `A record changed`
+      */
+    ["com.affine.plugins.record-notice.message"](): string;
+    /**
+      * `Open record`
+      */
+    ["com.affine.plugins.record-notice.open"](): string;
+    /**
+      * `Mark as read`
+      */
+    ["com.affine.plugins.record-notice.read"](): string;
+    /**
+      * `Mark as unread`
+      */
+    ["com.affine.plugins.record-notice.unread"](): string;
+    /**
+      * `More activity`
+      */
+    ["com.affine.plugins.record-notice.more"](): string;
+    /**
+      * `This record is unavailable`
+      */
+    ["com.affine.plugins.record-notice.unavailable"](): string;
+    /**
+      * `Close record`
+      */
+    ["com.affine.plugins.record-notice.close"](): string;
+    /**
+      * `Record`
+      */
+    ["com.affine.plugins.record-notice.record"](): string;
+    /**
+      * `Delete other notifications`
+      */
+    ["com.affine.plugins.record-notice.delete-other"](): string;
+    /**
+      * `Review record delivery`
+      */
+    ["com.affine.plugins.confirm.delivery-title"](): string;
+    /**
+      * `Save subscription`
+      */
+    ["com.affine.plugins.confirm.delivery-follow"](): string;
+    /**
+      * `Approve delivery`
+      */
+    ["com.affine.plugins.confirm.delivery-send"](): string;
+    /**
+      * `Mute delivery`
+      */
+    ["com.affine.plugins.confirm.delivery-mute"](): string;
+    /**
+      * `Stop delivery`
+      */
+    ["com.affine.plugins.confirm.delivery-remove"](): string;
+    /**
+      * `Notify this account about future changes. Previews will hide the record contents. Changing this subscription clears earlier notices.`
+      */
+    ["com.affine.plugins.confirm.delivery-personal"](): string;
+    /**
+      * `Send the listed fields and record identifiers to this service after a change commits. Delivery can continue while all devices are offline.`
+      */
+    ["com.affine.plugins.confirm.delivery-external"](): string;
+    /**
+      * `Stop pending and future deliveries for this rule. Earlier inbox entries for this subscription will be cleared. Already sent messages cannot be recalled.`
+      */
+    ["com.affine.plugins.confirm.delivery-stop"](): string;
+    /**
+      * `Delivery rule`
+      */
+    ["com.affine.plugins.confirm.delivery-route"](): string;
+    /**
+      * `Workspace account`
+      */
+    ["com.affine.plugins.confirm.delivery-account"](): string;
+    /**
+      * `Records`
+      */
+    ["com.affine.plugins.confirm.delivery-records"](): string;
+    /**
+      * `All permitted records of this type`
+      */
+    ["com.affine.plugins.confirm.delivery-all"](): string;
+    /**
+      * `Channels`
+      */
+    ["com.affine.plugins.confirm.delivery-channels"](): string;
+    /**
+      * `Inbox`
+      */
+    ["com.affine.plugins.confirm.delivery-inbox"](): string;
+    /**
+      * `Desktop while open`
+      */
+    ["com.affine.plugins.confirm.delivery-desktop"](): string;
+    /**
+      * `Mobile while open`
+      */
+    ["com.affine.plugins.confirm.delivery-mobile"](): string;
+    /**
+      * `Email if configured`
+      */
+    ["com.affine.plugins.confirm.delivery-email"](): string;
+    /**
+      * `Events`
+      */
+    ["com.affine.plugins.confirm.delivery-events"](): string;
+    /**
+      * `Created`
+      */
+    ["com.affine.plugins.confirm.delivery-create"](): string;
+    /**
+      * `Updated`
+      */
+    ["com.affine.plugins.confirm.delivery-update"](): string;
+    /**
+      * `Deleted (identifier only)`
+      */
+    ["com.affine.plugins.confirm.delivery-delete"](): string;
+    /**
+      * `Scheduled alerts`
+      */
+    ["com.affine.plugins.confirm.delivery-scheduled"](): string;
+    /**
+      * `Previous settings`
+      */
+    ["com.affine.plugins.confirm.delivery-prior"](): string;
+    /**
+      * `New settings`
+      */
+    ["com.affine.plugins.confirm.delivery-revised"](): string;
+    /**
+      * `Connection`
+      */
+    ["com.affine.plugins.confirm.delivery-connection"](): string;
+    /**
+      * `Authorization ends`
+      */
+    ["com.affine.plugins.confirm.delivery-until"](): string;
+    /**
+      * `Create an invitation link?`
+      */
+    ["com.affine.plugins.confirm.invite-generate-title"](): string;
+    /**
+      * `Create link`
+      */
+    ["com.affine.plugins.confirm.invite-generate"](): string;
+    /**
+      * `Anyone with the link can request to join. People already invited by email can join directly.`
+      */
+    ["com.affine.plugins.confirm.invite-use"](): string;
+    /**
+      * `Replace the invitation link?`
+      */
+    ["com.affine.plugins.confirm.invite-renew-title"](): string;
+    /**
+      * `Replace link`
+      */
+    ["com.affine.plugins.confirm.invite-renew"](): string;
+    /**
+      * `The old link will stop working immediately. Pending requests stay open.`
+      */
+    ["com.affine.plugins.confirm.invite-renew-message"](): string;
+    /**
+      * `Copy the invitation link?`
+      */
+    ["com.affine.plugins.confirm.invite-copy-title"](): string;
+    /**
+      * `Copy link`
+      */
+    ["com.affine.plugins.confirm.invite-copy"](): string;
+    /**
+      * `The invitation address will replace the contents of your clipboard.`
+      */
+    ["com.affine.plugins.confirm.invite-copy-message"](): string;
+    /**
+      * `Revoke the invitation link?`
+      */
+    ["com.affine.plugins.confirm.invite-revoke-title"](): string;
+    /**
+      * `Revoke link`
+      */
+    ["com.affine.plugins.confirm.invite-revoke"](): string;
+    /**
+      * `The link will stop working immediately. Members keep their access. Requests and email invitations stay open.`
+      */
+    ["com.affine.plugins.confirm.invite-revoke-message"](): string;
+    /**
+      * `Server`
+      */
+    ["com.affine.plugins.confirm.server"](): string;
+    /**
+      * `Current link expires`
+      */
+    ["com.affine.plugins.confirm.invite-expires"](): string;
+    /**
+      * `New link lasts`
+      */
+    ["com.affine.plugins.confirm.invite-lifetime"](): string;
+    /**
+      * `See pending membership`
+      */
+    ["com.affine.plugins.permission.name.membership-read"](): string;
+    /**
+      * `Read pending workspace invitations and requests to join, including names, roles and dates.`
+      */
+    ["com.affine.plugins.permission.membership-read"](): string;
+    /**
+      * `Request email invitations`
+      */
+    ["com.affine.plugins.permission.name.membership-invite"](): string;
+    /**
+      * `Ask you to confirm each invitation before sending it to one email address.`
+      */
+    ["com.affine.plugins.permission.membership-invite"](): string;
+    /**
+      * `Request membership changes`
+      */
+    ["com.affine.plugins.permission.name.membership-manage"](): string;
+    /**
+      * `Ask you each time before approving or declining a request, cancelling an invitation, removing a member or changing a role.`
+      */
+    ["com.affine.plugins.permission.membership-manage"](): string;
+    /**
+      * `Invite this person by email?`
+      */
+    ["com.affine.plugins.confirm.member-invite-title"](): string;
+    /**
+      * `Send invitation`
+      */
+    ["com.affine.plugins.confirm.member-invite"](): string;
+    /**
+      * `This email invitation reserves one available seat. If the person accepts, they can open notes shared with members.`
+      */
+    ["com.affine.plugins.confirm.member-invite-message"](): string;
+    /**
+      * `Approve this request to join?`
+      */
+    ["com.affine.plugins.confirm.member-approve-title"](): string;
+    /**
+      * `Approve request`
+      */
+    ["com.affine.plugins.confirm.member-approve"](): string;
+    /**
+      * `This person will use an available seat, join immediately and receive a notification. They can open notes shared with members.`
+      */
+    ["com.affine.plugins.confirm.member-approve-message"](): string;
+    /**
+      * `Decline this request to join?`
+      */
+    ["com.affine.plugins.confirm.member-decline-title"](): string;
+    /**
+      * `Decline request`
+      */
+    ["com.affine.plugins.confirm.member-decline"](): string;
+    /**
+      * `The person will be notified that their request was declined. They can ask to join again.`
+      */
+    ["com.affine.plugins.confirm.member-decline-message"](): string;
+    /**
+      * `Cancel this pending invitation?`
+      */
+    ["com.affine.plugins.confirm.member-cancel-title"](): string;
+    /**
+      * `Cancel invitation`
+      */
+    ["com.affine.plugins.confirm.member-cancel"](): string;
+    /**
+      * `The person can no longer join with this invitation. Other invitations and the workspace invitation link stay open.`
+      */
+    ["com.affine.plugins.confirm.member-cancel-message"](): string;
+    /**
+      * `Remove this workspace member?`
+      */
+    ["com.affine.plugins.confirm.member-remove-title"](): string;
+    /**
+      * `Remove member`
+      */
+    ["com.affine.plugins.confirm.member-remove"](): string;
+    /**
+      * `This person will be notified and loses membership immediately. Public links and separate access to individual notes may still work.`
+      */
+    ["com.affine.plugins.confirm.member-remove-message"](): string;
+    /**
+      * `Change this member’s role?`
+      */
+    ["com.affine.plugins.confirm.member-role-title"](): string;
+    /**
+      * `Change role`
+      */
+    ["com.affine.plugins.confirm.member-role"](): string;
+    /**
+      * `Administrators can manage members, workspace settings and access to notes. This change takes effect immediately.`
+      */
+    ["com.affine.plugins.confirm.member-promote-message"](): string;
+    /**
+      * `This person loses administrator rights immediately. They remain a member and keep any separate permissions on notes.`
+      */
+    ["com.affine.plugins.confirm.member-demote-message"](): string;
+    /**
+      * `Person`
+      */
+    ["com.affine.plugins.confirm.member-person"](): string;
+    /**
+      * `Email address`
+      */
+    ["com.affine.plugins.confirm.member-email"](): string;
+    /**
+      * `Current workspace role`
+      */
+    ["com.affine.plugins.confirm.member-before"](): string;
+    /**
+      * `New workspace role`
+      */
+    ["com.affine.plugins.confirm.member-after"](): string;
+    /**
+      * `Administrator`
+      */
+    ["com.affine.plugins.confirm.member-admin"](): string;
+    /**
+      * `Collaborator`
+      */
+    ["com.affine.plugins.confirm.member-collaborator"](): string;
+    /**
+      * `Read note history`
+      */
+    ["com.affine.plugins.permission.name.history-read"](): string;
+    /**
+      * `See earlier content and its authors, open read-only previews and compare versions.`
+      */
+    ["com.affine.plugins.permission.history-read"](): string;
+    /**
+      * `Request a previous version`
+      */
+    ["com.affine.plugins.permission.name.history-restore"](): string;
+    /**
+      * `Ask you each time before restoring an earlier note for everyone with access.`
+      */
+    ["com.affine.plugins.permission.history-restore"](): string;
+    /**
+      * `Change your default templates?`
+      */
+    ["com.affine.plugins.confirm.template-title"](): string;
+    /**
+      * `Save my defaults`
+      */
+    ["com.affine.plugins.confirm.template-action"](): string;
+    /**
+      * `Only your preferences in this workspace will change. When no journal template is selected, new journals use your page template if automatic use is on.`
+      */
+    ["com.affine.plugins.confirm.template-message"](): string;
+    /**
+      * `Current page template`
+      */
+    ["com.affine.plugins.confirm.template-now-page"](): string;
+    /**
+      * `New page template`
+      */
+    ["com.affine.plugins.confirm.template-next-page"](): string;
+    /**
+      * `Current journal template`
+      */
+    ["com.affine.plugins.confirm.template-now-journal"](): string;
+    /**
+      * `New journal template`
+      */
+    ["com.affine.plugins.confirm.template-next-journal"](): string;
+    /**
+      * `Automatic use now`
+      */
+    ["com.affine.plugins.confirm.template-now-auto"](): string;
+    /**
+      * `Automatic use after saving`
+      */
+    ["com.affine.plugins.confirm.template-next-auto"](): string;
+    /**
+      * `No template selected`
+      */
+    ["com.affine.plugins.confirm.template-none"](): string;
+    /**
+      * `Template unavailable`
+      */
+    ["com.affine.plugins.confirm.template-hidden"](): string;
+    /**
+      * `On`
+      */
+    ["com.affine.plugins.confirm.template-on"](): string;
+    /**
+      * `Off`
+      */
+    ["com.affine.plugins.confirm.template-off"](): string;
+    /**
+      * `Change your editor preferences?`
+      */
+    ["com.affine.plugins.confirm.editor-title"](): string;
+    /**
+      * `Save my preference`
+      */
+    ["com.affine.plugins.confirm.editor-save"](): string;
+    /**
+      * `This setting applies to all workspaces on this device.`
+      */
+    ["com.affine.plugins.confirm.editor-device"](): string;
+    /**
+      * `This setting syncs across all workspaces and devices using the editor account shown here.`
+      */
+    ["com.affine.plugins.confirm.editor-account"](): string;
+    /**
+      * `New whiteboards you create will share this theme with other readers. Existing whiteboards keep their theme.`
+      */
+    ["com.affine.plugins.confirm.editor-board-effect"](): string;
+    /**
+      * `A width set on a note takes priority over your default.`
+      */
+    ["com.affine.plugins.confirm.editor-width-effect"](): string;
+    /**
+      * `Setting`
+      */
+    ["com.affine.plugins.confirm.editor-setting"](): string;
+    /**
+      * `Current choice`
+      */
+    ["com.affine.plugins.confirm.editor-before"](): string;
+    /**
+      * `New choice`
+      */
+    ["com.affine.plugins.confirm.editor-after"](): string;
+    /**
+      * `Editor account`
+      */
+    ["com.affine.plugins.confirm.editor-profile"](): string;
+    /**
+      * `Show the option to add an icon`
+      */
+    ["com.affine.plugins.confirm.editor-icons"](): string;
+    /**
+      * `Show note details`
+      */
+    ["com.affine.plugins.confirm.editor-info"](): string;
+    /**
+      * `Show backlinks`
+      */
+    ["com.affine.plugins.confirm.editor-backlinks"](): string;
+    /**
+      * `Use full page width by default`
+      */
+    ["com.affine.plugins.confirm.editor-wide"](): string;
+    /**
+      * `Show line numbers in code blocks`
+      */
+    ["com.affine.plugins.confirm.editor-lines"](): string;
+    /**
+      * `Theme for new whiteboards`
+      */
+    ["com.affine.plugins.confirm.editor-theme"](): string;
+    /**
+      * `Follow the system theme`
+      */
+    ["com.affine.plugins.confirm.editor-auto"](): string;
+    /**
+      * `Use the app theme at creation`
+      */
+    ["com.affine.plugins.confirm.editor-specified"](): string;
+    /**
+      * `Dark`
+      */
+    ["com.affine.plugins.confirm.editor-dark"](): string;
+    /**
+      * `Light`
+      */
+    ["com.affine.plugins.confirm.editor-light"](): string;
+    /**
+      * `Editor font size`
+      */
+    ["com.affine.plugins.confirm.editor-size"](): string;
+    /**
+      * `Sans serif`
+      */
+    ["com.affine.plugins.confirm.editor-sans"](): string;
+    /**
+      * `Monospace`
+      */
+    ["com.affine.plugins.confirm.editor-mono"](): string;
+    /**
+      * `No backlinks yet`
+      */
+    ["com.affine.plugins.backlinks.empty"](): string;
+    /**
+      * `The search index is still updating. Refresh to see the latest links.`
+      */
+    ["com.affine.plugins.backlinks.indexing"](): string;
+    /**
+      * `These links are no longer available. Refresh to try again.`
+      */
+    ["com.affine.plugins.backlinks.error"](): string;
+    /**
+      * `Linked note`
+      */
+    ["com.affine.plugins.backlinks.link"](): string;
+    /**
+      * `Database row`
+      */
+    ["com.affine.plugins.backlinks.row"](): string;
+    /**
+      * `Cell`
+      */
+    ["com.affine.plugins.backlinks.cell"](): string;
+    /**
+      * `Note card`
+      */
+    ["com.affine.plugins.backlinks.card"](): string;
+    /**
+      * `Embedded note`
+      */
+    ["com.affine.plugins.backlinks.embed"](): string;
+    /**
+      * `Next page`
+      */
+    ["com.affine.plugins.backlinks.next"](): string;
+    /**
+      * `Replace this match?`
+      */
+    ["com.affine.plugins.confirm.find-title"](): string;
+    /**
+      * `Replace text`
+      */
+    ["com.affine.plugins.confirm.find-change"](): string;
+    /**
+      * `Remove text`
+      */
+    ["com.affine.plugins.confirm.find-remove"](): string;
+    /**
+      * `Only this occurrence will change. New text keeps the formatting of its first character. The change is saved on this device and syncs in shared workspaces.`
+      */
+    ["com.affine.plugins.confirm.find-effect"](): string;
+    /**
+      * `Matched text`
+      */
+    ["com.affine.plugins.confirm.find-before"](): string;
+    /**
+      * `Replacement`
+      */
+    ["com.affine.plugins.confirm.find-after"](): string;
+    /**
+      * `Delete this occurrence`
+      */
+    ["com.affine.plugins.confirm.find-empty"](): string;
+    /**
+      * `Surrounding text`
+      */
+    ["com.affine.plugins.confirm.find-context"](): string;
+    /**
+      * `Match number`
+      */
+    ["com.affine.plugins.confirm.find-position"](): string;
+    /**
+      * `Extension results`
+      */
+    ["com.affine.plugins.global-search.heading"](): string;
+    /**
+      * `Filter`
+      */
+    ["com.affine.plugins.global-search.filter"](): string;
+    /**
+      * `All`
+      */
+    ["com.affine.plugins.global-search.all"](): string;
+    /**
+      * `Searching…`
+      */
+    ["com.affine.plugins.global-search.loading"](): string;
+    /**
+      * `No matches`
+      */
+    ["com.affine.plugins.global-search.empty"](): string;
+    /**
+      * `More results`
+      */
+    ["com.affine.plugins.global-search.more"](): string;
+    /**
+      * `Previous results`
+      */
+    ["com.affine.plugins.global-search.back"](): string;
+    /**
+      * `Search unavailable`
+      */
+    ["com.affine.plugins.global-search.failed"](): string;
+    /**
+      * `Reconnect to check access`
+      */
+    ["com.affine.plugins.global-search.offline"](): string;
+    /**
+      * `Try again`
+      */
+    ["com.affine.plugins.global-search.retry"](): string;
+    /**
+      * `Results changed. Choose again.`
+      */
+    ["com.affine.plugins.global-search.changed"](): string;
+    /**
+      * `The action failed`
+      */
+    ["com.affine.plugins.global-search.error"](): string;
+    /**
+      * `Working…`
+      */
+    ["com.affine.plugins.global-search.acting"](): string;
+    /**
+      * `Done`
+      */
+    ["com.affine.plugins.global-search.done"](): string;
+    /**
+      * `Refresh results`
+      */
+    ["com.affine.plugins.global-search.refresh"](): string;
+    /**
+      * `Add an embed?`
+      */
+    ["com.affine.plugins.confirm.embed-title"](): string;
+    /**
+      * `Change this embed?`
+      */
+    ["com.affine.plugins.confirm.embed-update"](): string;
+    /**
+      * `Add embed`
+      */
+    ["com.affine.plugins.confirm.embed-add"](): string;
+    /**
+      * `Change embed`
+      */
+    ["com.affine.plugins.confirm.embed-save"](): string;
+    /**
+      * `Readers of this note may connect to the external website when they open the preview.`
+      */
+    ["com.affine.plugins.confirm.embed-site"](): string;
+    /**
+      * `Readers who already have access can see the live note here. Sharing permissions stay the same.`
+      */
+    ["com.affine.plugins.confirm.embed-note"](): string;
+    /**
+      * `Show this formatted text to readers of this note.`
+      */
+    ["com.affine.plugins.confirm.embed-html"](): string;
+    /**
+      * `Current content`
+      */
+    ["com.affine.plugins.confirm.embed-current"](): string;
+    /**
+      * `New content`
+      */
+    ["com.affine.plugins.confirm.embed-next"](): string;
+    /**
+      * `Block location`
+      */
+    ["com.affine.plugins.confirm.embed-location"](): string;
+    /**
+      * `Caption`
+      */
+    ["com.affine.plugins.confirm.embed-caption"](): string;
+    /**
+      * `Replace this mention?`
+      */
+    ["com.affine.plugins.confirm.mention-update"](): string;
+    /**
+      * `Current mention`
+      */
+    ["com.affine.plugins.confirm.mention-old"](): string;
+    /**
+      * `Replace and notify`
+      */
+    ["com.affine.plugins.confirm.mention-replace"](): string;
+    /**
+      * `Only the new recipient will be notified and may receive an email. Earlier notifications and access stay unchanged.`
+      */
+    ["com.affine.plugins.confirm.mention-update-effect"](): string;
+    /**
+      * `Insert in text?`
+      */
+    ["com.affine.plugins.confirm.inline-add"](): string;
+    /**
+      * `Change this item in the text?`
+      */
+    ["com.affine.plugins.confirm.inline-change"](): string;
+    /**
+      * `Apply change`
+      */
+    ["com.affine.plugins.confirm.inline-save"](): string;
+    /**
+      * `The note will show the new item at the marked position. Access stays the same.`
+      */
+    ["com.affine.plugins.confirm.inline-effect"](): string;
+    /**
+      * `The footnote can contact this site for a preview when a reader opens it.`
+      */
+    ["com.affine.plugins.confirm.inline-website"](): string;
+    /**
+      * `Note reference`
+      */
+    ["com.affine.plugins.confirm.inline-reference"](): string;
+    /**
+      * `Footnote`
+      */
+    ["com.affine.plugins.confirm.inline-footnote"](): string;
+    /**
+      * `Formula`
+      */
+    ["com.affine.plugins.confirm.inline-formula"](): string;
+    /**
+      * `Display text`
+      */
+    ["com.affine.plugins.confirm.inline-label"](): string;
+    /**
+      * `Position in text`
+      */
+    ["com.affine.plugins.confirm.inline-position"](): string;
+    /**
+      * `Restore this version?`
+      */
+    ["com.affine.plugins.confirm.history-title"](): string;
+    /**
+      * `Restore version`
+      */
+    ["com.affine.plugins.confirm.history-action"](): string;
+    /**
+      * `Everyone with access will see this older content, including earlier extension data. The current version will be saved in history. Permissions stay the same. Some links or comments may lose their targets.`
+      */
+    ["com.affine.plugins.confirm.history-message"](): string;
+    /**
+      * `This note is public. Anyone with the public link will also see the restored content.`
+      */
+    ["com.affine.plugins.confirm.history-public"](): string;
+    /**
+      * `Version to restore`
+      */
+    ["com.affine.plugins.confirm.history-date"](): string;
+    /**
+      * `Earlier title`
+      */
+    ["com.affine.plugins.confirm.history-previous-title"](): string;
+    /**
+      * `Saved by`
+      */
+    ["com.affine.plugins.confirm.history-author"](): string;
+    /**
+      * `Author unavailable`
+      */
+    ["com.affine.plugins.confirm.history-unknown"](): string;
+    /**
+      * `Earlier version · Read only`
+      */
+    ["com.affine.plugins.history.preview"](): string;
+    /**
+      * `Request mentions`
+      */
+    ["com.affine.plugins.permission.name.mentions-notify"](): string;
+    /**
+      * `Ask you before inserting a mention and notifying a member in a note or comment.`
+      */
+    ["com.affine.plugins.permission.mentions-notify"](): string;
+    /**
+      * `Mention a member in this note?`
+      */
+    ["com.affine.plugins.confirm.mention-note"](): string;
+    /**
+      * `Post a comment with a mention?`
+      */
+    ["com.affine.plugins.confirm.mention-comment"](): string;
+    /**
+      * `Reply with a mention?`
+      */
+    ["com.affine.plugins.confirm.mention-reply"](): string;
+    /**
+      * `Mention and notify`
+      */
+    ["com.affine.plugins.confirm.mention-action"](): string;
+    /**
+      * `Post and notify`
+      */
+    ["com.affine.plugins.confirm.mention-post"](): string;
+    /**
+      * `The people shown will receive a notification and may get an email. Their access stays the same.`
+      */
+    ["com.affine.plugins.confirm.mention-message"](): string;
+    /**
+      * `This note has a public link.`
+      */
+    ["com.affine.plugins.confirm.mention-public"](): string;
+    /**
+      * `Mention and notify`
+      */
+    ["com.affine.plugins.confirm.mention-recipient"](): string;
+    /**
+      * `Also notified`
+      */
+    ["com.affine.plugins.confirm.mention-others"](): string;
+    /**
+      * `Block`
+      */
+    ["com.affine.plugins.confirm.mention-location"](): string;
+    /**
+      * `Reply to thread`
+      */
+    ["com.affine.plugins.confirm.mention-thread"](): string;
+    /**
+      * `Text with the mention`
+      */
+    ["com.affine.plugins.confirm.mention-text"](): string;
+    /**
+      * `Read the note catalog`
+      */
+    ["com.affine.plugins.permission.name.notes-read"](): string;
+    /**
+      * `Read the titles, tags, properties and favorite status of notes available to you.`
+      */
+    ["com.affine.plugins.permission.notes-read"](): string;
+    /**
+      * `Manage personal favorites`
+      */
+    ["com.affine.plugins.permission.name.favorites-write"](): string;
+    /**
+      * `Add, remove and reorder items in your personal favorites.`
+      */
+    ["com.affine.plugins.permission.favorites-write"](): string;
+    /**
+      * `Change template defaults`
+      */
+    ["com.affine.plugins.permission.name.templates-manage"](): string;
+    /**
+      * `Ask you before changing your personal page or journal template settings.`
+      */
+    ["com.affine.plugins.permission.templates-manage"](): string;
+    /**
+      * `Read template defaults`
+      */
+    ["com.affine.plugins.permission.name.templates-read"](): string;
+    /**
+      * `See your personal template selections and automatic use in this workspace.`
+      */
+    ["com.affine.plugins.permission.templates-read"](): string;
+    /**
+      * `Change editor preferences`
+      */
+    ["com.affine.plugins.permission.name.appearance-manage"](): string;
+    /**
+      * `Ask before changing personal display settings across all your workspaces.`
+      */
+    ["com.affine.plugins.permission.appearance-manage"](): string;
+    /**
+      * `Read editor preferences`
+      */
+    ["com.affine.plugins.permission.name.appearance-read"](): string;
+    /**
+      * `See your personal display settings across all your workspaces.`
+      */
+    ["com.affine.plugins.permission.appearance-read"](): string;
+    /**
+      * `Contribute to global search`
+      */
+    ["com.affine.plugins.permission.name.search-provide"](): string;
+    /**
+      * `See what you type in global search and offer results, previews, filters and actions.`
+      */
+    ["com.affine.plugins.permission.search-provide"](): string;
+    /**
+      * `Embed content from websites`
+      */
+    ["com.affine.plugins.permission.name.embeds-external"](): string;
+    /**
+      * `Ask you to review the address and approve each new or changed website preview.`
+      */
+    ["com.affine.plugins.permission.embeds-external"](): string;
+    /**
+      * `Suggest choices in the editor`
+      */
+    ["com.affine.plugins.permission.name.editor-suggest"](): string;
+    /**
+      * `Read potentially private mention and link searches as you type and suggest items to insert.`
+      */
+    ["com.affine.plugins.permission.editor-suggest"](): string;
+    /**
+      * `See open editors`
+      */
+    ["com.affine.plugins.permission.name.editor-observe"](): string;
+    /**
+      * `See which notes are open in editors and previews, their view modes and which one has focus.`
+      */
+    ["com.affine.plugins.permission.editor-observe"](): string;
+    /**
+      * `Export whiteboards`
+      */
+    ["com.affine.plugins.permission.name.canvas-export"](): string;
+    /**
+      * `Ask for your approval each time it receives a file showing all or part of a whiteboard, including frame and group contents.`
+      */
+    ["com.affine.plugins.permission.canvas-export"](): string;
+    /**
+      * `Read open PDFs`
+      */
+    ["com.affine.plugins.permission.name.pdf-read"](): string;
+    /**
+      * `Read the current page, region and selected text in an open PDF, with separate write permission required for annotations.`
+      */
+    ["com.affine.plugins.permission.pdf-read"](): string;
+    /**
+      * `Copy note content`
+      */
+    ["com.affine.plugins.permission.name.clipboard-copy"](): string;
+    /**
+      * `Ask each time to copy blocks or your selection to the system clipboard, including formatting, references and attached files.`
+      */
+    ["com.affine.plugins.permission.clipboard-copy"](): string;
+    /**
+      * `Export or print notes`
+      */
+    ["com.affine.plugins.permission.name.notes-export"](): string;
+    /**
+      * `Ask each time to print a page or save a PDF, image or archive to a destination you choose on this device.`
+      */
+    ["com.affine.plugins.permission.notes-export"](): string;
+    /**
+      * `Import notes`
+      */
+    ["com.affine.plugins.permission.name.notes-import"](): string;
+    /**
+      * `Ask for your approval each time it creates notes in this workspace from an archive you select.`
+      */
+    ["com.affine.plugins.permission.notes-import"](): string;
+    /**
+      * `Read workspace layout`
+      */
+    ["com.affine.plugins.permission.name.workbench-read"](): string;
+    /**
+      * `See which workspace panels are open and how views are arranged.`
+      */
+    ["com.affine.plugins.permission.workbench-read"](): string;
+    /**
+      * `Navigate the workspace`
+      */
+    ["com.affine.plugins.permission.name.workbench-navigate"](): string;
+    /**
+      * `Open workspace pages and show or hide sidebars.`
+      */
+    ["com.affine.plugins.permission.workbench-navigate"](): string;
+    /**
+      * `Arrange tabs and panes`
+      */
+    ["com.affine.plugins.permission.name.workbench-manage"](): string;
+    /**
+      * `Focus, move, split or resize workspace views and ask before closing them.`
+      */
+    ["com.affine.plugins.permission.workbench-manage"](): string;
+    /**
+      * `Open settings`
+      */
+    ["com.affine.plugins.permission.name.settings-open"](): string;
+    /**
+      * `Open approved app settings and show sections for this extension’s own preferences.`
+      */
+    ["com.affine.plugins.permission.settings-open"](): string;
+    /**
+      * `Choose and open workspaces`
+      */
+    ["com.affine.plugins.permission.name.workspaces-open"](): string;
+    /**
+      * `Request a workspace choice and ask before switching to it.`
+      */
+    ["com.affine.plugins.permission.workspaces-open"](): string;
+    /**
+      * `Request a new workspace`
+      */
+    ["com.affine.plugins.permission.name.workspaces-create"](): string;
+    /**
+      * `Ask you to create an empty workspace on this device or a server you choose.`
+      */
+    ["com.affine.plugins.permission.workspaces-create"](): string;
+    /**
+      * `Read sync status`
+      */
+    ["com.affine.plugins.permission.name.sync-read"](): string;
+    /**
+      * `Read connection, pending changes and delivery status for this workspace and authorized notes.`
+      */
+    ["com.affine.plugins.permission.sync-read"](): string;
+    /**
+      * `Request a sync retry`
+      */
+    ["com.affine.plugins.permission.name.sync-retry"](): string;
+    /**
+      * `Ask you before retrying an approved note save or refreshing workspace synchronization.`
+      */
+    ["com.affine.plugins.permission.sync-retry"](): string;
+    /**
+      * `Read workspace profile`
+      */
+    ["com.affine.plugins.permission.name.workspaces-profile"](): string;
+    /**
+      * `Read the current workspace name, icon, ownership and effective settings.`
+      */
+    ["com.affine.plugins.permission.workspaces-profile"](): string;
+    /**
+      * `Read cloud storage limits`
+      */
+    ["com.affine.plugins.permission.name.storage-limits"](): string;
+    /**
+      * `Read storage usage, capacity and attachment limits for your account and the current workspace.`
+      */
+    ["com.affine.plugins.permission.storage-limits"](): string;
+    /**
+      * `Export a workspace backup`
+      */
+    ["com.affine.plugins.permission.name.workspaces-export"](): string;
+    /**
+      * `Ask each time to save a full local backup, including files, trash and extension records, to a destination you choose.`
+      */
+    ["com.affine.plugins.permission.workspaces-export"](): string;
+    /**
+      * `Import or recover workspaces`
+      */
+    ["com.affine.plugins.permission.name.workspaces-import"](): string;
+    /**
+      * `Ask you to choose and approve each backup import or archive recovery into a new local workspace.`
+      */
+    ["com.affine.plugins.permission.workspaces-import"](): string;
+    /**
+      * `Read calendar names and times`
+      */
+    ["com.affine.plugins.permission.name.calendar-read"](): string;
+    /**
+      * `Read enabled calendar names and busy times while keeping event names, guests and locations private.`
+      */
+    ["com.affine.plugins.permission.calendar-read"](): string;
+    /**
+      * `Request global shortcuts`
+      */
+    ["com.affine.plugins.permission.name.shortcuts-system"](): string;
+    /**
+      * `Ask you to approve each new or changed keyboard shortcut that runs a command from any app while this workspace stays open.`
+      */
+    ["com.affine.plugins.permission.shortcuts-system"](): string;
+    /**
+      * `Read integration status`
+      */
+    ["com.affine.plugins.permission.name.integrations-read"](): string;
+    /**
+      * `Check whether a supported service is connected to this workspace while keeping credentials in the app.`
+      */
+    ["com.affine.plugins.permission.integrations-read"](): string;
+    /**
+      * `Request service imports`
+      */
+    ["com.affine.plugins.permission.name.integrations-sync"](): string;
+    /**
+      * `Ask to retrieve material from a connected service for you to review and select before any notes change.`
+      */
+    ["com.affine.plugins.permission.integrations-sync"](): string;
+    /**
+      * `Request device actions`
+      */
+    ["com.affine.plugins.permission.name.native-actions"](): string;
+    /**
+      * `Request approval for each app link, shortcut, tray command or badge, with confirmation before links and launcher shortcuts run.`
+      */
+    ["com.affine.plugins.permission.native-actions"](): string;
+    /**
+      * `Receive a shared file`
+      */
+    ["com.affine.plugins.permission.name.files-shared"](): string;
+    /**
+      * `Ask you to approve access to one file you sent to the app through the Android share sheet.`
+      */
+    ["com.affine.plugins.permission.files-shared"](): string;
+    /**
+      * `Remember a local folder`
+      */
+    ["com.affine.plugins.permission.name.files-directory"](): string;
+    /**
+      * `Read and watch files in a folder you choose across sessions until you turn off access and the app forgets the extension’s saved folders.`
+      */
+    ["com.affine.plugins.permission.files-directory"](): string;
+    /**
+      * `Selected chat text`
+      */
+    ["com.affine.plugins.permission.name.ai-conversations"](): string;
+    /**
+      * `Read chat text you select and approve, reopen that chat and learn when it opens, closes or changes.`
+      */
+    ["com.affine.plugins.permission.ai-conversations"](): string;
+    /**
+      * `Chat extensions`
+      */
+    ["com.affine.plugins.permission.name.ai-interface"](): string;
+    /**
+      * `Offer context, draft text and previews in chat so you can choose what to add and what to send.`
+      */
+    ["com.affine.plugins.permission.ai-interface"](): string;
+    /**
+      * `Read structured records`
+      */
+    ["com.affine.plugins.permission.name.records-read"](): string;
+    /**
+      * `Read records of this extension that you can access in the open workspace.`
+      */
+    ["com.affine.plugins.permission.records-read"](): string;
+    /**
+      * `Export structured records`
+      */
+    ["com.affine.plugins.permission.name.records-export"](): string;
+    /**
+      * `Export this extension’s records, references and files from the open workspace after your approval.`
+      */
+    ["com.affine.plugins.permission.records-export"](): string;
+    /**
+      * `Edit structured records`
+      */
+    ["com.affine.plugins.permission.name.records-write"](): string;
+    /**
+      * `Create and edit records of this extension within your workspace permissions.`
+      */
+    ["com.affine.plugins.permission.records-write"](): string;
+    /**
+      * `Manage record definitions`
+      */
+    ["com.affine.plugins.permission.name.records-manage"](): string;
+    /**
+      * `Set the fields and validation rules for this extension in the current workspace.`
+      */
+    ["com.affine.plugins.permission.records-manage"](): string;
+    /**
+      * `Approve shared record access`
+      */
+    ["com.affine.plugins.permission.name.records-authorize"](): string;
+    /**
+      * `Review and change access to this extension’s shared records with a workspace administrator’s confirmation.`
+      */
+    ["com.affine.plugins.permission.records-authorize"](): string;
+    /**
+      * `Read attached record files`
+      */
+    ["com.affine.plugins.permission.name.records-files-read"](): string;
+    /**
+      * `Read files attached to the record fields you can view.`
+      */
+    ["com.affine.plugins.permission.records-files-read"](): string;
+    /**
+      * `Attach files to records`
+      */
+    ["com.affine.plugins.permission.name.records-files-write"](): string;
+    /**
+      * `Save files for attachment to records you are allowed to edit.`
+      */
+    ["com.affine.plugins.permission.records-files-write"](): string;
+    /**
+      * `Export extension storage`
+      */
+    ["com.affine.plugins.permission.name.storage-export"](): string;
+    /**
+      * `Save selected data owned by this extension to an archive after your approval.`
+      */
+    ["com.affine.plugins.permission.storage-export"](): string;
+    /**
+      * `Restore extension storage`
+      */
+    ["com.affine.plugins.permission.name.storage-import"](): string;
+    /**
+      * `Ask to restore missing entries from a selected archive to this extension.`
+      */
+    ["com.affine.plugins.permission.storage-import"](): string;
+    /**
+      * `Read record history`
+      */
+    ["com.affine.plugins.permission.name.records-history"](): string;
+    /**
+      * `Read permitted earlier record values and the accounts that changed them.`
+      */
+    ["com.affine.plugins.permission.records-history"](): string;
+    /**
+      * `Share record views`
+      */
+    ["com.affine.plugins.permission.name.records-share"](): string;
+    /**
+      * `Share or remove approved record views for people with access.`
+      */
+    ["com.affine.plugins.permission.records-share"](): string;
+    /**
+      * `Delete structured records`
+      */
+    ["com.affine.plugins.permission.name.records-delete"](): string;
+    /**
+      * `Remove approved records and their attached files after you review each deletion.`
+      */
+    ["com.affine.plugins.permission.records-delete"](): string;
+    /**
+      * `Keep offline record drafts`
+      */
+    ["com.affine.plugins.permission.name.records-drafts"](): string;
+    /**
+      * `Keep pending record edits for this account on this device until you review or discard them.`
+      */
+    ["com.affine.plugins.permission.records-drafts"](): string;
+    /**
+      * `Manage record checkpoints`
+      */
+    ["com.affine.plugins.permission.name.records-sync"](): string;
+    /**
+      * `Save reviewed synchronization positions and link authorized records to external identifiers.`
+      */
+    ["com.affine.plugins.permission.records-sync"](): string;
+    /**
+      * `Review record requests`
+      */
+    ["com.affine.plugins.permission.name.records-approve"](): string;
+    /**
+      * `Propose record changes or review requests from other members and confirm each decision here.`
+      */
+    ["com.affine.plugins.permission.records-approve"](): string;
+    /**
+      * `Schedule record changes`
+      */
+    ["com.affine.plugins.permission.name.records-jobs"](): string;
+    /**
+      * `Review scheduled actions that can read or change records while all your devices are offline.`
+      */
+    ["com.affine.plugins.permission.records-jobs"](): string;
+    /**
+      * `Manage service connections`
+      */
+    ["com.affine.plugins.permission.name.records-connections"](): string;
+    /**
+      * `Review connections to services approved for this workspace and choose which record fields they can use.`
+      */
+    ["com.affine.plugins.permission.records-connections"](): string;
+    /**
+      * `Send record notifications`
+      */
+    ["com.affine.plugins.permission.name.records-notify"](): string;
+    /**
+      * `Allow reviewed record alerts for members who choose to receive them.`
+      */
+    ["com.affine.plugins.permission.records-notify"](): string;
+    /**
+      * `Manage external submissions`
+      */
+    ["com.affine.plugins.permission.name.records-submissions"](): string;
+    /**
+      * `Review and manage external submission endpoints that create records on your behalf.`
+      */
+    ["com.affine.plugins.permission.records-submissions"](): string;
+    /**
+      * `Read title and cell drafts`
+      */
+    ["com.affine.plugins.permission.name.editor-fields"](): string;
+    /**
+      * `Read title, table cell and database cell text as you type to suggest changes that still require write permission.`
+      */
+    ["com.affine.plugins.permission.editor-fields"](): string;
+    /**
+      * `Read notifications`
+      */
+    ["com.affine.plugins.permission.name.inbox-read"](): string;
+    /**
+      * `Read your notifications in this workspace, including note titles, sender IDs and unread counts.`
+      */
+    ["com.affine.plugins.permission.inbox-read"](): string;
+    /**
+      * `Mark notifications as read`
+      */
+    ["com.affine.plugins.permission.name.inbox-write"](): string;
+    /**
+      * `Mark individual notifications as read on all your devices.`
+      */
+    ["com.affine.plugins.permission.inbox-write"](): string;
+    /**
       * `Allow {{name}} to contact {{host}}?`
       */
     ["com.affine.plugins.permission.server"](options: Readonly<{
@@ -6954,6 +10698,104 @@ export function useAFFiNEI18N(): {
       * `The AI chooses what is sent, and text in a note can influence it.`
       */
     ["com.affine.plugins.permission.ai-tools-network"](): string;
+    /**
+      * `Requested by`
+      */
+    ["com.affine.plugins.confirm.plugin"](): string;
+    /**
+      * `Signed in as`
+      */
+    ["com.affine.plugins.confirm.account"](): string;
+    /**
+      * `Workspace`
+      */
+    ["com.affine.plugins.confirm.workspace"](): string;
+    /**
+      * `Note`
+      */
+    ["com.affine.plugins.confirm.doc"](): string;
+    /**
+      * `Permanently delete this note?`
+      */
+    ["com.affine.plugins.confirm.delete-title"](): string;
+    /**
+      * `Delete permanently`
+      */
+    ["com.affine.plugins.confirm.delete"](): string;
+    /**
+      * `In Trash since`
+      */
+    ["com.affine.plugins.confirm.trashed"](): string;
+    /**
+      * `This removes the note from Trash on this device. You cannot undo this.`
+      */
+    ["com.affine.plugins.confirm.delete-local"](): string;
+    /**
+      * `Everyone loses access, including people using shared links. The note, its history and all comments will be deleted permanently. This cannot be undone.`
+      */
+    ["com.affine.plugins.confirm.delete-shared"](): string;
+    /**
+      * `Choose a member`
+      */
+    ["com.affine.plugins.people.title"](): string;
+    /**
+      * `Search members by name`
+      */
+    ["com.affine.plugins.people.search"](): string;
+    /**
+      * `No members found`
+      */
+    ["com.affine.plugins.people.none"](): string;
+    /**
+      * `Looking for members…`
+      */
+    ["com.affine.plugins.people.loading"](): string;
+    /**
+      * `Members on this page ({{total}})`
+      */
+    ["com.affine.plugins.people.results"](options: {
+        readonly total: string;
+    }): string;
+    /**
+      * `Previous`
+      */
+    ["com.affine.plugins.people.previous"](): string;
+    /**
+      * `Next`
+      */
+    ["com.affine.plugins.people.next"](): string;
+    /**
+      * `Cancel`
+      */
+    ["com.affine.plugins.people.cancel"](): string;
+    /**
+      * `It sees your role, allowed actions, sharing, AI and URL preview settings, plus member roles if allowed to see members.`
+      */
+    ["com.affine.plugins.permission.access-read"](): string;
+    /**
+      * `It can ask you to permanently delete a note in Trash, which you must confirm each time and cannot undo.`
+      */
+    ["com.affine.plugins.permission.docs-delete"](): string;
+    /**
+      * `See which notes are public and how they are displayed.`
+      */
+    ["com.affine.plugins.permission.links-read"](): string;
+    /**
+      * `Ask you to publish a note, change its display mode or revoke its link.`
+      */
+    ["com.affine.plugins.permission.links-publish"](): string;
+    /**
+      * `Ask you to copy a public note link to the clipboard.`
+      */
+    ["com.affine.plugins.permission.links-copy"](): string;
+    /**
+      * `See who has access to a note, what they can do and the default permissions.`
+      */
+    ["com.affine.plugins.permission.grants-read"](): string;
+    /**
+      * `Ask you to grant, change or remove someone’s direct access to one note.`
+      */
+    ["com.affine.plugins.permission.grants-manage"](): string;
     /**
       * `It sees the names and pictures of the other members.`
       */
@@ -7050,6 +10892,34 @@ export function useAFFiNEI18N(): {
       * `Contact servers from AI chat`
       */
     ["com.affine.plugins.permission.name.ai-tools-network"](): string;
+    /**
+      * `Read roles and settings`
+      */
+    ["com.affine.plugins.permission.name.access-read"](): string;
+    /**
+      * `Ask to delete notes permanently`
+      */
+    ["com.affine.plugins.permission.name.docs-delete"](): string;
+    /**
+      * `Read publication status`
+      */
+    ["com.affine.plugins.permission.name.links-read"](): string;
+    /**
+      * `Manage public links`
+      */
+    ["com.affine.plugins.permission.name.links-publish"](): string;
+    /**
+      * `Copy public links`
+      */
+    ["com.affine.plugins.permission.name.links-copy"](): string;
+    /**
+      * `Read note permissions`
+      */
+    ["com.affine.plugins.permission.name.grants-read"](): string;
+    /**
+      * `Manage note permissions`
+      */
+    ["com.affine.plugins.permission.name.grants-manage"](): string;
     /**
       * `See who is in your workspaces`
       */
@@ -9648,6 +13518,24 @@ export function useAFFiNEI18N(): {
       */
     ["com.affine.settings.workspace.experimental-features.enable-ai-send-detailed-object.description"](): string;
     /**
+      * `Couldn’t save this change. Check workspace access and try again.`
+      */
+    ["com.affine.settings.workspace.profile-unavailable"](): string;
+    /**
+      * `The workspace name changed to “{{name}}”. Choose the name to keep.`
+      */
+    ["com.affine.settings.workspace.profile-conflict"](options: {
+        readonly name: string;
+    }): string;
+    /**
+      * `Use new name`
+      */
+    ["com.affine.settings.workspace.profile-reload"](): string;
+    /**
+      * `Keep my draft`
+      */
+    ["com.affine.settings.workspace.profile-keep"](): string;
+    /**
       * `Only an owner can edit the workspace avatar and name. Changes will be shown for everyone.`
       */
     ["com.affine.settings.workspace.not-owner"](): string;
@@ -11727,6 +15615,12 @@ export function useAFFiNEI18N(): {
       * `Delete`
       */
     ["com.affine.integration.readwise.disconnect.delete"](): string;
+    /**
+      * `Updates since {{lastImportedAt}}`
+      */
+    ["com.affine.integration.readwise.import.review-from-last"](options: {
+        readonly lastImportedAt: string;
+    }): string;
     /**
       * `Highlights to be imported this time`
       */

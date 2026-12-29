@@ -33,8 +33,13 @@ const PluginHttp =
     >
   >('PluginHttp');
 
+const PluginActions = registerPlugin<{
+  action: NonNullable<NativeClient['nativeActions']>;
+}>('PluginActions');
+
 /** What this app lends to editor plugins. */
 export const pluginClient: NativeClient = {
+  nativeActions: operation => PluginActions.action(operation),
   async secrets(request) {
     if (request.type === 'encrypted') {
       // Every supported Android version has a Keystore.

@@ -5,6 +5,7 @@ import {
 import { focusTextModel } from '@blocksuite/affine-rich-text';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { Command, EditorHost } from '@blocksuite/std';
+import { captureTextSplit } from '@blocksuite/store';
 
 export const splitCalloutCommand: Command<{
   blockId: string;
@@ -47,6 +48,7 @@ export const splitCalloutCommand: Command<{
     focusTextModel(std, currentModel.id);
   } else if (matchModels(currentModel, [ParagraphBlockModel])) {
     // User is in a paragraph within the callout's children
+    const finish = captureTextSplit(doc, currentModel.id, inlineIndex);
     const afterText = currentModel.props.text.split(inlineIndex);
 
     // Update the current paragraph's text to keep only the part before cursor
@@ -70,6 +72,7 @@ export const splitCalloutCommand: Command<{
       );
 
       if (newParagraphId) {
+        finish(newParagraphId);
         host.updateComplete
           .then(() => {
             focusTextModel(std, newParagraphId);

@@ -4,8 +4,12 @@ import type {
   DatabaseBlockModel,
   ParagraphBlockModel,
 } from '@blocksuite/affine-model';
+import { orderedDatabaseViews } from '@blocksuite/affine-model';
 import { getSelectedModelsCommand } from '@blocksuite/affine-shared/commands';
-import { FeatureFlagService } from '@blocksuite/affine-shared/services';
+import {
+  FeatureFlagService,
+  UserProvider,
+} from '@blocksuite/affine-shared/services';
 import {
   insertPositionToIndex,
   type InsertToPosition,
@@ -28,6 +32,7 @@ import { type BlockModel } from '@blocksuite/store';
 import { computed, type ReadonlySignal, signal } from '@preact/signals-core';
 
 import { getIcon } from './block-icons.js';
+import { EditorHostKey } from './context/host-context.js';
 import { extensionBase, shownView, storedType } from './extension-types.js';
 import {
   databaseBlockProperties,
@@ -57,6 +62,14 @@ type SpacialProperty = {
   valueSet: (rowId: string, propertyId: string, value: unknown) => void;
   valueGet: (rowId: string, propertyId: string) => unknown;
 };
+
+// Establish one shared cell map when the row enters the database. If each
+// peer created its own map on first edit, even different columns would
+// compete for the same register and one edit would be lost on sync.
+function initializeRow(model: DatabaseBlockModel, id: string) {
+  if (id === '__proto__' || id === 'constructor' || id === 'prototype') return;
+  if (!model.props.cells[id]) model.props.cells[id] = Object.create(null);
+}
 
 export class DatabaseBlockDataSource extends DataSourceBase {
   override get parentProvider() {
@@ -212,7 +225,11 @@ export class DatabaseBlockDataSource extends DataSourceBase {
 
   viewDataList$: ReadonlySignal<DataViewDataType[]> = computed(() => {
     const known = DatabaseBlockDataSource.extensionViews.value;
-    const views = this._model.props.views$.value as DataViewDataType[];
+    const views = orderedDatabaseViews(
+      this._model.props.views$.value as DataViewDataType[],
+      this._model.props.viewOrder$?.value,
+      view => view.id
+    );
     return known.length ? views.map(view => shownView(view, known)) : views;
   });
 
@@ -227,6 +244,15 @@ export class DatabaseBlockDataSource extends DataSourceBase {
 
   get doc() {
     return this._model.store;
+  }
+
+  get sessionScope() {
+    const user = this.serviceGet(EditorHostKey)?.std.getOptional(UserProvider);
+    const account = user?.currentUserInfo$.value?.id;
+    const scope = account
+      ? 'account:' + account
+      : 'session:' + this.doc.spaceDoc.clientID;
+    return [scope, this.doc.workspace.id, this.doc.id, this.blockId];
   }
 
   get blockId() {
@@ -610,7 +636,24 @@ export class DatabaseBlockDataSource extends DataSourceBase {
       typeof insertPosition === 'number'
         ? insertPosition
         : insertPositionToIndex(insertPosition, this._model.children);
-    return this.doc.addBlock('affine:paragraph', {}, this._model.id, index);
+    let row: string | undefined;
+    this.doc.transact(() => {
+      const id = this.doc.addBlock(
+        'affine:paragraph',
+        {},
+        this._model.id,
+        index
+      );
+      initializeRow(this._model, id);
+      row = id;
+    });
+    if (!row) {
+      throw new BlockSuiteError(
+        ErrorCode.DatabaseBlockError,
+        'Could not add a database row'
+      );
+    }
+    return row;
   }
 
   rowDelete(ids: string[]): void {
@@ -639,16 +682,13 @@ export class DatabaseBlockDataSource extends DataSourceBase {
   viewDataAdd(viewData: DataViewDataType): string {
     this._model.store.captureSync();
     this._model.store.transact(() => {
-      this._model.props.views = [
-        ...this._model.props.views,
-        {
-          ...viewData,
-          ...storedType(
-            viewData.mode,
-            DatabaseBlockDataSource.extensionViews.value
-          ),
-        },
-      ];
+      this._model.props.views.push({
+        ...viewData,
+        ...storedType(
+          viewData.mode,
+          DatabaseBlockDataSource.extensionViews.value
+        ),
+      });
     });
     return viewData.id;
   }
@@ -749,7 +789,11 @@ export const convertToDatabase = (host: EditorHost, viewType: string) => {
   }
   const datasource = new DatabaseBlockDataSource(databaseModel);
   datasource.viewManager.viewAdd(viewType);
-  host.store.moveBlocks(selectedModels, databaseModel);
+  host.store.transact(() => {
+    host.store.moveBlocks(selectedModels, databaseModel);
+    for (const row of databaseModel.yBlock.get('sys:children').toArray())
+      initializeRow(databaseModel, row);
+  });
 
   const selectionManager = host.selection;
   selectionManager.clear();

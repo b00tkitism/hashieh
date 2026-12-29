@@ -1,10 +1,19 @@
+mod catalog;
 mod comments;
+mod document_grants;
 mod execute;
 mod history;
+mod inbox;
+mod invitation_link;
 mod lifecycle;
 mod members;
+pub(super) mod membership;
+mod mentions;
 mod publish;
 mod replies;
+mod reviewed_history;
+mod reviewed_note;
+mod reviewed_publication;
 mod roles;
 
 use affine_core::access_control::{CommandAuthorizationDecision, DomainCommand};
@@ -42,6 +51,10 @@ pub(super) enum DomainCommandInputV1 {
     #[serde(flatten)]
     notification: CommentNotification,
   },
+  ReplaceCommentSnapshot {
+    #[serde(flatten)]
+    input: comments::SnapshotEdit,
+  },
   UpdateComment {
     actor_user_id: String,
     id: String,
@@ -72,6 +85,51 @@ pub(super) enum DomainCommandInputV1 {
     actor_user_id: String,
     id: String,
   },
+  AdoptInvitationLink {
+    workspace_id: String,
+    invite_id: String,
+    inviter_user_id: String,
+    #[serde(deserialize_with = "reviewed_note::timestamp")]
+    expires_at: i64,
+  },
+  ReadPendingMemberships {
+    actor_user_id: String,
+    workspace_id: String,
+    after: Option<String>,
+    limit: u8,
+  },
+  ReviewedMembership {
+    actor_user_id: String,
+    workspace_id: String,
+    change: membership::Change,
+    expected: Option<Box<membership::Review>>,
+  },
+  WorkspaceInvitationLink {
+    actor_user_id: String,
+    workspace_id: String,
+    operation: invitation_link::Request,
+  },
+  ReadDocumentAccess {
+    actor_user_id: String,
+    workspace_id: String,
+    doc_id: String,
+    after: Option<String>,
+    limit: u8,
+  },
+  ReviewedDocumentGrant {
+    actor_user_id: String,
+    workspace_id: String,
+    doc_id: String,
+    change: document_grants::Change,
+    expected: Option<Box<document_grants::Review>>,
+  },
+  ReviewedPublication {
+    actor_user_id: String,
+    workspace_id: String,
+    doc_id: String,
+    action: reviewed_publication::Action,
+    expected: Option<reviewed_publication::Review>,
+  },
   PublishDoc {
     actor_user_id: String,
     workspace_id: String,
@@ -93,6 +151,30 @@ pub(super) enum DomainCommandInputV1 {
     update: String,
     assert_permission: bool,
     expected_permission_generation: Option<i64>,
+  },
+  DocumentCatalog {
+    actor_user_id: String,
+    workspace_id: String,
+    after: Option<String>,
+    only: Option<Vec<String>>,
+    limit: u8,
+  },
+  NotificationInbox {
+    actor_user_id: String,
+    workspace_id: String,
+    operation: inbox::Operation,
+  },
+  NativeMention {
+    actor_user_id: String,
+    workspace_id: String,
+    doc_id: String,
+    operation: mentions::Operation,
+  },
+  PageHistory {
+    actor_user_id: String,
+    workspace_id: String,
+    doc_id: String,
+    operation: reviewed_history::Operation,
   },
   RecoverDoc {
     actor_user_id: String,
@@ -150,11 +232,20 @@ pub(super) struct DocLifecycleInput {
 }
 
 #[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub(super) enum DocLifecycle {
   Trash,
   Restore,
   Delete,
+  ReviewDeletion,
+  // An older runtime must reject this variant, never treat it as an
+  // unconditional deletion with unknown optional fields.
+  DeleteTrashed {
+    trashed_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    reviewed_at: DateTime<Utc>,
+    root_updated_at: Option<DateTime<Utc>>,
+  },
 }
 
 pub(super) async fn authorize_domain(

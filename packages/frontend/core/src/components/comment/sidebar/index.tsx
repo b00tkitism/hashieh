@@ -268,6 +268,11 @@ const CommentItem = ({
   const isReplyingToThisComment = pendingReply?.commentId === comment.id;
 
   const commentRef = useRef<HTMLDivElement>(null);
+  const target = useLiveData(entity.revealedComment$);
+  const revealed = target?.id === comment.id;
+  useEffect(() => {
+    if (revealed) commentRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [revealed, target]);
 
   // Loading state for any async operation
   const [isMutating, setIsMutating] = useState(false);
@@ -480,7 +485,8 @@ const CommentItem = ({
       onClick={handleClick}
       data-comment-id={comment.id}
       data-resolved={comment.resolved}
-      data-highlighting={highlighting || menuOpen}
+      data-highlighting={highlighting || menuOpen || revealed}
+      aria-current={revealed || undefined}
       className={styles.commentItem}
       ref={commentRef}
     >
@@ -594,6 +600,7 @@ const CommentList = ({ entity }: { entity: DocCommentEntity }) => {
   const t = useI18n();
 
   const docMode = useLiveData(entity.docMode$);
+  const highlighted = useLiveData(entity.revealedComment$)?.id;
 
   // Filter state management
   const [filterState, setFilterState] = useState<CommentFilterState>({
@@ -654,9 +661,20 @@ const CommentList = ({ entity }: { entity: DocCommentEntity }) => {
         );
       });
     }
+    // A link may target a resolved or filtered thread. Show the entire
+    // thread while highlighted, without changing the remembered filters.
+    if (highlighted) {
+      const current = comments.find(comment => comment.id === highlighted);
+      if (current && !filteredComments.includes(current))
+        filteredComments = [
+          ...filteredComments.filter(comment => comment.id !== highlighted),
+          current,
+        ];
+    }
     return filteredComments.toSorted((a, b) => b.createdAt - a.createdAt);
   }, [
     comments,
+    highlighted,
     filterState.showResolvedComments,
     filterState.onlyMyReplies,
     filterState.onlyCurrentMode,
@@ -1038,6 +1056,7 @@ export const CommentSidebar = () => {
     // dismiss the highlight when ESC is pressed
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        entity?.revealedComment$.next(null);
         entity?.highlightComment(null);
         entity?.dismissDraftEditing();
       }
@@ -1045,6 +1064,7 @@ export const CommentSidebar = () => {
     const handleContainerClick = (event: MouseEvent) => {
       const target = event.target as HTMLElement;
       if (!target.closest('[data-comment-id]')) {
+        entity?.revealedComment$.next(null);
         entity?.highlightComment(null);
         entity?.dismissDraftEditing();
       }
@@ -1062,6 +1082,7 @@ export const CommentSidebar = () => {
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       container?.removeEventListener('click', handleContainerClick);
+      entity?.revealedComment$.next(null);
       entity?.highlightComment(null);
     };
   }, [entity]);

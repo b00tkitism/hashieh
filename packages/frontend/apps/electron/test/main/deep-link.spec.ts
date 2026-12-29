@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -120,4 +122,44 @@ describe('plugin sign-in callbacks', () => {
     );
     expect(mocks.authenticate).toHaveBeenCalledTimes(1);
   });
+});
+
+test('only an exact active action address reaches its owner, isolated from sign-in, logs and navigation', async () => {
+  const emit = start();
+  const sender = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+  });
+  const source = { sender } as unknown as Electron.IpcMainInvokeEvent;
+  const id = crypto.randomUUID();
+  const command = 'review.command';
+  const action = 'affine://plugin/' + plugin + '/action/' + command;
+  const invoke = pluginHandlers.nativeAction;
+  expect(
+    await invoke(source, {
+      type: 'bind',
+      kind: 'deepLink',
+      id,
+      plugin,
+      command,
+      title: 'Review',
+    })
+  ).toEqual({ status: 'bound' });
+  try {
+    const pressed = vi.fn();
+    const waiting = invoke(source, { type: 'wait', id }).then(pressed);
+    emit('open-url', { preventDefault: vi.fn() }, action + '?state=ignored');
+    emit('open-url', { preventDefault: vi.fn() }, action + '#fragment');
+    await vi.waitFor(() =>
+      expect(mocks.showMainWindow).toHaveBeenCalledTimes(2)
+    );
+    expect(pressed).not.toHaveBeenCalled();
+    emit('open-url', { preventDefault: vi.fn() }, action);
+    await waiting;
+    expect(pressed).toHaveBeenCalledWith({ status: 'pressed' });
+    expect(opened()).toEqual([]);
+    expect(mocks.authenticate).not.toHaveBeenCalled();
+    expect(JSON.stringify(mocks.log.mock.calls)).not.toContain(command);
+  } finally {
+    await invoke(source, { type: 'release', id });
+  }
 });

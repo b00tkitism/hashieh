@@ -1,3 +1,7 @@
+import type {
+  CommentEntryQuery,
+  RealtimeRequestInputOf,
+} from '@affine/realtime';
 import { Injectable } from '@nestjs/common';
 
 import {
@@ -20,6 +24,29 @@ export class CommentService {
     private readonly models: Models,
     private readonly runtime: BackendRuntimeProvider
   ) {}
+
+  async entries(input: CommentEntryQuery) {
+    return this.models.comment.entries(input);
+  }
+
+  async replaceSnapshot({
+    accountId,
+    ...input
+  }: RealtimeRequestInputOf<'comment.snapshot.replace'>) {
+    const result = await this.runtime.executeDomainCommandV1({
+      command: 'replace_comment_snapshot',
+      actorUserId: accountId,
+      ...input,
+    });
+    if (result.status === 'stale') return { status: 'stale' as const };
+    if (
+      result.status !== 'updated' ||
+      typeof result.updatedAt !== 'number' ||
+      !Number.isSafeInteger(result.updatedAt)
+    )
+      throw new Error('Invalid comment edit response');
+    return { status: 'updated' as const, updatedAt: result.updatedAt };
+  }
 
   async createComment(
     actorUserId: string,

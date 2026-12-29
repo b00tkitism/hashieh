@@ -4903,6 +4903,82 @@ export type UpdateWorkspaceCalendarsMutation = {
   };
 };
 
+export type WorkspaceCalendarAvailabilityQueryVariables = Exact<{
+  workspaceId: Scalars['String']['input'];
+  from: Scalars['DateTime']['input'];
+  to: Scalars['DateTime']['input'];
+}>;
+
+export type WorkspaceCalendarAvailabilityQuery = {
+  __typename?: 'Query';
+  currentUser: { __typename?: 'UserType'; id: string } | null;
+  workspace: {
+    __typename?: 'WorkspaceType';
+    id: string;
+    calendars: Array<{
+      __typename?: 'WorkspaceCalendarObjectType';
+      id: string;
+      workspaceId: string;
+      enabled: boolean;
+      items: Array<{
+        __typename?: 'WorkspaceCalendarItemObjectType';
+        subscriptionId: string;
+        enabled: boolean;
+      }>;
+      events: Array<{
+        __typename?: 'CalendarEventObjectType';
+        id: string;
+        subscriptionId: string;
+        status: string | null;
+        startAtUtc: string;
+        endAtUtc: string;
+        originalTimezone: string | null;
+        allDay: boolean;
+      }>;
+    }>;
+  };
+};
+
+export type WorkspaceCalendarSubscriptionsQueryVariables = Exact<{
+  workspaceId: Scalars['String']['input'];
+}>;
+
+export type WorkspaceCalendarSubscriptionsQuery = {
+  __typename?: 'Query';
+  currentUser: {
+    __typename?: 'UserType';
+    id: string;
+    calendarAccounts: Array<{
+      __typename?: 'CalendarAccountObjectType';
+      id: string;
+      status: string;
+      calendars: Array<{
+        __typename?: 'CalendarSubscriptionObjectType';
+        id: string;
+        accountId: string;
+        displayName: string | null;
+        timezone: string | null;
+        enabled: boolean;
+      }>;
+    }>;
+  } | null;
+  workspace: {
+    __typename?: 'WorkspaceType';
+    id: string;
+    calendars: Array<{
+      __typename?: 'WorkspaceCalendarObjectType';
+      id: string;
+      workspaceId: string;
+      enabled: boolean;
+      items: Array<{
+        __typename?: 'WorkspaceCalendarItemObjectType';
+        subscriptionId: string;
+        enabled: boolean;
+      }>;
+    }>;
+  };
+};
+
 export type WorkspaceCalendarsQueryVariables = Exact<{
   workspaceId: Scalars['String']['input'];
 }>;
@@ -8116,6 +8192,16 @@ export type Queries =
       name: 'calendarProvidersQuery';
       variables: CalendarProvidersQueryVariables;
       response: CalendarProvidersQuery;
+    }
+  | {
+      name: 'workspaceCalendarAvailabilityQuery';
+      variables: WorkspaceCalendarAvailabilityQueryVariables;
+      response: WorkspaceCalendarAvailabilityQuery;
+    }
+  | {
+      name: 'workspaceCalendarSubscriptionsQuery';
+      variables: WorkspaceCalendarSubscriptionsQueryVariables;
+      response: WorkspaceCalendarSubscriptionsQuery;
     }
   | {
       name: 'workspaceCalendarsQuery';

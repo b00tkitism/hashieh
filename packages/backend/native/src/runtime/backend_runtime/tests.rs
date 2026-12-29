@@ -2503,6 +2503,7 @@ async fn strict_seat_reservation_serializes_last_seats() {
   .await
   .unwrap();
   let input = |suffix: &str| types::RuntimeSeatReservationInput {
+    membership_review: None,
     workspace_id: workspace_id.to_string(),
     actor_user_id: user_id.to_string(),
     targets: vec![
@@ -2547,6 +2548,8 @@ async fn strict_seat_reservation_serializes_last_seats() {
   assert!(
     runtime
       .activate_workspace_seat_v1(types::RuntimeSeatActivationInput {
+        membership_review: None,
+        invite_link_id: None,
         workspace_id: workspace_id.to_string(),
         actor_user_id: self_invitation.user_id.clone(),
         target_user_id: self_invitation.user_id.clone(),
@@ -2565,6 +2568,8 @@ async fn strict_seat_reservation_serializes_last_seats() {
   assert!(
     runtime
       .activate_workspace_seat_v1(types::RuntimeSeatActivationInput {
+        membership_review: None,
+        invite_link_id: None,
         workspace_id: workspace_id.to_string(),
         actor_user_id: user_id.to_string(),
         target_user_id: managed_invitation.user_id.clone(),
@@ -2583,6 +2588,8 @@ async fn strict_seat_reservation_serializes_last_seats() {
   assert!(
     runtime
       .activate_workspace_seat_v1(types::RuntimeSeatActivationInput {
+        membership_review: None,
+        invite_link_id: None,
         workspace_id: workspace_id.to_string(),
         actor_user_id: user_id.to_string(),
         target_user_id: managed_invitation.user_id.clone(),
@@ -2623,6 +2630,8 @@ async fn strict_seat_reservation_serializes_last_seats() {
   assert!(
     runtime
       .activate_workspace_seat_v1(types::RuntimeSeatActivationInput {
+        membership_review: None,
+        invite_link_id: None,
         workspace_id: workspace_id.to_string(),
         actor_user_id: user_id.to_string(),
         target_user_id: managed_invitation.user_id.clone(),
@@ -2654,6 +2663,8 @@ async fn strict_seat_reservation_serializes_last_seats() {
   assert!(
     runtime
       .activate_workspace_seat_v1(types::RuntimeSeatActivationInput {
+        membership_review: None,
+        invite_link_id: None,
         workspace_id: workspace_id.to_string(),
         actor_user_id: user_id.to_string(),
         target_user_id: managed_invitation.user_id.clone(),
@@ -2736,11 +2747,13 @@ async fn strict_seat_crossed_owner_target_locks_do_not_deadlock() {
   let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
     tokio::join!(
       runtime.reserve_workspace_review_seat_v1(types::RuntimeSeatReviewInput {
+        invite_link_id: None,
         workspace_id: workspace_a.to_string(),
         target_user_id: user_b.to_string(),
         inviter_user_id: user_a.to_string(),
       }),
       runtime.reserve_workspace_review_seat_v1(types::RuntimeSeatReviewInput {
+        invite_link_id: None,
         workspace_id: workspace_b.to_string(),
         target_user_id: user_a.to_string(),
         inviter_user_id: user_b.to_string(),

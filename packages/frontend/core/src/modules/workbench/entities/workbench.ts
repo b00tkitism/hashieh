@@ -35,6 +35,8 @@ export class Workbench extends Entity {
 
   readonly activeViewIndex$ = new LiveData(this.defaultState.activeViewIndex);
   readonly basename$ = new LiveData(this.defaultState.basename);
+  // Initial route synchronization overwrites earlier view history changes.
+  readonly routerReady$ = new LiveData(false);
 
   readonly views$: LiveData<View[]> = new LiveData(
     this.defaultState.views.map(meta => {

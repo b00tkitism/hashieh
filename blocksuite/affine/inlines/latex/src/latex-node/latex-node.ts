@@ -179,11 +179,12 @@ export class AffineLatexNode extends SignalWatcher(
   protected override updated(changedProperties: PropertyValues<this>) {
     super.updated(changedProperties);
 
-    if (!changedProperties.has('delta') || this._isEditorOpen) {
-      return;
-    }
-
+    if (!changedProperties.has('delta')) return;
     const latex = this.deltaLatex;
+    if (this._isEditorOpen) {
+      if (this.latex$.peek() === latex) return;
+      this._editorAbortController?.abort();
+    }
     if (this.latex$.peek() !== latex) {
       this.latex$.value = latex;
     }
@@ -230,25 +231,28 @@ export class AffineLatexNode extends SignalWatcher(
       },
     });
 
+    const original = this.deltaLatex;
     this._isEditorOpen = true;
     this._editorAbortController.signal.addEventListener(
       'abort',
       () => {
         this._isEditorOpen = false;
         portal.remove();
+        // Closing an old draft must not overwrite a newer inline formula,
+        // including a transaction received before Lit has rendered its delta.
+        if (
+          !this.isConnected ||
+          this.readonly ||
+          original !== this.deltaLatex ||
+          this.editor.getDeltaByRangeIndex(this.startOffset + 1)?.attributes
+            ?.latex !== original
+        )
+          return;
         const latex = this.latexEditorSignal.peek();
         this.latex$.value = latex;
 
-        if (latex !== this.deltaLatex) {
-          this.editor.formatText(
-            {
-              index: this.startOffset,
-              length: this.endOffset - this.startOffset,
-            },
-            {
-              latex,
-            }
-          );
+        if (latex !== original) {
+          // The latex$ subscriber already applied the one format change.
           this.editor.setInlineRange({
             index: this.endOffset,
             length: 0,

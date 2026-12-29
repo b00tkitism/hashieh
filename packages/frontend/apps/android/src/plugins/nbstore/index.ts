@@ -93,6 +93,24 @@ export const NbStoreNativeDBApis: NativeDBApis = {
       docId,
     });
   },
+  deleteLocalTrash: async (
+    id,
+    docId,
+    rootId,
+    updatedAt,
+    rootUpdatedAt,
+    rootUpdate
+  ) => {
+    const { timestamp } = await NbStore.deleteLocalTrash({
+      id,
+      docId,
+      rootId,
+      updatedAt: updatedAt.getTime(),
+      rootUpdatedAt: rootUpdatedAt.getTime(),
+      rootUpdate: await uint8ArrayToBase64(rootUpdate),
+    });
+    return timestamp ? new Date(timestamp) : null;
+  },
   getDocClocks: async function (
     id: string,
     after?: Date | undefined | null

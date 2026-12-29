@@ -102,6 +102,17 @@ interface GroupedWorkerOps {
     workspaceState: [void, PeerWorkspaceState | null];
     createDoc: [string, DocClock];
     refreshWorkspaceState: [void, void];
+    retryWorkspaceInventory: [{ workspaceId: string; accountId: string }, void];
+    refusedDelivery: [
+      {
+        workspaceId: string;
+        accountId: string;
+        docId: string;
+        reason: string;
+        ticket?: string;
+      },
+      string | null,
+    ];
     state: [void, DocSyncState];
     docState: [string, DocSyncDocState];
     waitForSynced: [string | null, void];
@@ -239,6 +250,7 @@ export type WorkerManagerOps = {
     {
       [Topic in RealtimeTopicName]: {
         endpoint?: string;
+        endOnDisconnect?: boolean;
         topic: Topic;
         input: RealtimeTopicInputOf<Topic>;
       };

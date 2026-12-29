@@ -36,12 +36,12 @@ impl HousekeepingStore {
     let result = sqlx::query(
       r#"
       DELETE FROM snapshot_histories
-      WHERE (workspace_id, guid, timestamp) IN (
+      WHERE expired_at <= CURRENT_TIMESTAMP AND (workspace_id, guid, timestamp) IN (
         SELECT workspace_id, guid, timestamp
         FROM snapshot_histories
         WHERE expired_at <= CURRENT_TIMESTAMP
         ORDER BY expired_at ASC
-        LIMIT $1
+        LIMIT $1 FOR UPDATE SKIP LOCKED
       )
       "#,
     )

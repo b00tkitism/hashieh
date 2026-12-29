@@ -291,6 +291,63 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn local_deletion_migration_keeps_existing_notes_and_accepts_prior_exports() {
+    let storage = SqliteDocStorage::new(":memory:".to_string());
+    let mut migrations = get_migrator().migrations.to_vec();
+    migrations.truncate(5);
+    let prior = Migrator {
+      migrations: Cow::Owned(migrations),
+      ..Migrator::DEFAULT
+    };
+    prior.run(&storage.pool).await.unwrap();
+    let time = chrono::DateTime::from_timestamp_millis(1000).unwrap().naive_utc();
+    sqlx::query("INSERT INTO clocks(doc_id,timestamp) VALUES('keep',$1)")
+      .bind(time)
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    sqlx::query("INSERT INTO snapshots(doc_id,updated_at,data) VALUES('keep',$1,X'0000')")
+      .bind(time)
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    // A conflicting, unrelated table makes the new migration fail. The
+    // old schema and note remain readable until the conflict is resolved.
+    sqlx::query("CREATE TABLE local_deletions(placeholder TEXT)")
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    assert!(storage.connect().await.is_err());
+    prior.run(&storage.pool).await.unwrap();
+    let old_data: Vec<u8> = sqlx::query_scalar("SELECT data FROM snapshots WHERE doc_id='keep'")
+      .fetch_one(&storage.pool)
+      .await
+      .unwrap();
+    assert_eq!(old_data, vec![0, 0]);
+    sqlx::query("DROP TABLE local_deletions")
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    storage.connect().await.unwrap();
+    assert!(matches!(
+      prior.run(&storage.pool).await,
+      Err(sqlx::migrate::MigrateError::VersionMissing(6))
+    ));
+    storage.connect().await.unwrap();
+    let read = storage.get_doc("keep".into()).await.unwrap().unwrap();
+    assert_eq!(read.timestamp, time);
+    assert_eq!(read.bin.as_ref(), &[0, 0]);
+    assert!(storage.push_update("keep".into(), [0, 0]).await.is_ok());
+    assert!(
+      sqlx::query("SELECT doc_id FROM local_deletions")
+        .fetch_all(&storage.pool)
+        .await
+        .unwrap()
+        .is_empty()
+    );
+  }
+
+  #[tokio::test]
   async fn connect_repairs_whitespace_only_migration_checksum_mismatch() {
     // Simulate a DB migrated with an older `add_idx_snapshots` SQL that had a
     // trailing space.

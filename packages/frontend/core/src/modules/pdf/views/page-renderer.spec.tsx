@@ -4,6 +4,7 @@
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { LiveData } from '@toeverything/infra';
 import { useEffect } from 'react';
+import { of } from 'rxjs';
 import { afterEach, expect, test, vi } from 'vitest';
 
 import type { PDF } from '../entities/pdf';
@@ -30,7 +31,9 @@ vi.mock('@affine/component', () => ({
     callback: (entry: { isIntersecting: boolean }) => void
   ) => callback({ isIntersecting: true }),
 }));
-vi.mock('@affine/i18n', () => ({ useI18n: () => ({}) }));
+vi.mock('@affine/i18n', () => ({
+  useI18n: () => ({ 'com.affine.plugins.pdf.page': () => 'PDF page' }),
+}));
 vi.mock('../cache/bitmap-cache', () => ({
   cacheBitmap: async () => {},
   getReusableBitmap: async () => undefined,
@@ -47,6 +50,10 @@ test('a plugin overlay stays while a resized page is drawn again', async () => {
   const images: LiveData<ImageBitmap | null>[] = [];
   const pdf = {
     id: 'blob',
+    renderer: {
+      ob$: () =>
+        of([{ x: 5, y: 10, width: 70, height: 15, text: 'Selected text' }]),
+    },
     page: () => {
       const bitmap$ = new LiveData<ImageBitmap | null>(null);
       images.push(bitmap$);
@@ -79,6 +86,11 @@ test('a plugin overlay stays while a resized page is drawn again', async () => {
   expect(view.queryByTestId('overlay')).toBeNull();
   await draw();
   const overlay = view.getByTestId('overlay');
+  const text = view.getByRole('document', { name: 'PDF page 4' });
+  expect(text.textContent).toBe('Selected text');
+  expect(
+    view.container.querySelector('[data-affine-pdf-annotations="3"]')
+  ).toBeTruthy();
 
   view.rerender(page(150));
   await waitFor(() => expect(images).toHaveLength(2));

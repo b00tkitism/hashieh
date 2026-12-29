@@ -3197,6 +3197,187 @@ test('cloud inventory replaces membership, fences stale installs and preserves e
   }
 });
 
+test('an inventory repair fetches changed notes first without pulling unchanged notes again', async () => {
+  const options = { id: 'foreground-invalidation', type: 'workspace' as const };
+  const local = new IndexedDBDocStorage({ ...options, flavour: 'local' });
+  const metadata = new IndexedDBDocSyncStorage({
+    ...options,
+    flavour: 'local',
+  });
+  const remote = new IndexedDBDocStorage({ ...options, flavour: 'remote' });
+  const storages = [local, metadata, remote];
+  storages.forEach(storage => storage.connection.connect());
+  await Promise.all(
+    storages.map(storage => storage.connection.waitForConnected())
+  );
+  const peer = new DocSyncPeer('remote', local, metadata, remote);
+  const mine = new YDoc();
+  const started = deferred();
+  const proceed = deferred();
+  const abort = new AbortController();
+  const pull = remote.getDocDiff.bind(remote);
+  const order: string[] = [];
+  const clocks = new Map<string, Date>();
+  const notify = (docId: string, timestamp: Date, origin?: string) =>
+    peer.events.remoteUpdated({
+      docId,
+      update: new Uint8Array(),
+      remoteClock: timestamp,
+      origin,
+    });
+  let running: Promise<void> | undefined;
+  try {
+    mine.getMap('body').set('n', 1);
+    // An upload acknowledgement can advance the stored remote clock even
+    // if this client never received an earlier edit by another writer.
+    const other = new YDoc();
+    other.getMap('body').set('additional', true);
+    const both = mergeUpdates([
+      encodeStateAsUpdate(mine),
+      encodeStateAsUpdate(other),
+    ]);
+    other.destroy();
+    for (const docId of [
+      'a',
+      'b',
+      'stable',
+      'z',
+      '0-missing',
+      '0-present',
+      'cached',
+    ]) {
+      const acknowledged = docId === '0-present' || docId === 'cached';
+      const row = await remote.pushDocUpdate({
+        docId,
+        bin: acknowledged ? both : encodeStateAsUpdate(mine),
+      });
+      clocks.set(docId, row.timestamp);
+      if (acknowledged || docId === '0-missing')
+        await metadata.setPeerPulledRemoteClock('remote', row);
+      if (acknowledged) {
+        const saved = await local.pushDocUpdate({
+          docId,
+          bin: encodeStateAsUpdate(mine),
+        });
+        await metadata.setPeerPushedClock('remote', saved);
+      }
+    }
+    // Deliver only the inventory announcement for the incoming edit below.
+    vi.spyOn(remote, 'subscribeDocUpdate').mockReturnValue(() => {});
+    vi.spyOn(remote, 'getDocDiff').mockImplementation(async (id, state) => {
+      order.push(id);
+      if (id === 'b') {
+        started.resolve();
+        await proceed.promise;
+      }
+      return pull(id, state);
+    });
+    // z, stable and a have connected. b holds the worker for a fresh announcement.
+    const priority = peer.addPriority('a', 100);
+    running = peer.mainLoop(abort.signal);
+    await started.promise;
+    priority();
+    order.length = 0;
+    for (const [id, clock] of clocks) {
+      if (id !== 'b') notify(id, clock, 'cloud:invalidation');
+    }
+    // Other work may not be deduplicated just because its timestamp matches.
+    notify('z', clocks.get('z')!);
+    mine.getMap('body').set('n', 2);
+    const fresh = await remote.pushDocUpdate({
+      docId: 'a',
+      bin: encodeStateAsUpdate(mine),
+    });
+    expect(fresh.timestamp.getTime()).toBeGreaterThan(
+      clocks.get('a')!.getTime()
+    );
+    notify('a', fresh.timestamp, 'cloud:invalidation');
+    proceed.resolve();
+    await vi.waitFor(async () => {
+      for (const id of clocks.keys())
+        expect((await firstValueFrom(peer.docState$(id))).synced).toBe(true);
+    });
+    for (const id of ['0-present', 'cached'])
+      expectYjsEqual((await local.getDoc(id))!.bin, {
+        body: { n: 1, additional: true },
+      });
+    expect(order).toEqual(['a', 'z', 'cached', '0-present', '0-missing']);
+    expectYjsEqual((await local.getDoc('a'))!.bin, { body: { n: 2 } });
+    expectYjsEqual((await local.getDoc('0-missing'))!.bin, { body: { n: 1 } });
+  } finally {
+    proceed.resolve();
+    abort.abort();
+    await running;
+    mine.destroy();
+    storages.forEach(storage => storage.connection.disconnect());
+  }
+});
+
+test('delivery waits promote only pending work and release individual waits on cancel', async () => {
+  const options = { id: 'foreground-delivery', type: 'workspace' as const };
+  const local = new IndexedDBDocStorage({ ...options, flavour: 'local' });
+  const metadata = new IndexedDBDocSyncStorage({
+    ...options,
+    flavour: 'local',
+  });
+  const remote = new IndexedDBDocStorage({ ...options, flavour: 'remote' });
+  const storages = [local, metadata, remote];
+  storages.forEach(storage => storage.connection.connect());
+  await Promise.all(
+    storages.map(storage => storage.connection.waitForConnected())
+  );
+  const sync = new DocSyncImpl({ local, remotes: { cloud: remote } }, metadata);
+  const mine = new YDoc();
+  const started = deferred();
+  const proceed = deferred();
+  const order: string[] = [];
+  const save = remote.pushDocUpdate.bind(remote);
+  vi.spyOn(remote, 'pushDocUpdate').mockImplementation(
+    async (update, origin) => {
+      order.push(update.docId);
+      if (update.docId === 'open') {
+        started.resolve();
+        await proceed.promise;
+      }
+      return save(update, origin);
+    }
+  );
+  const release = sync.addPriority('open', 100);
+  const controller = new AbortController();
+  const waiting = new AbortController();
+  try {
+    mine.getMap('body').set('n', 1);
+    for (const docId of ['open', 'z', 'b', 'a']) {
+      await local.pushDocUpdate({ docId, bin: encodeStateAsUpdate(mine) });
+    }
+    sync.start();
+    await started.promise;
+    // At equal priority the queue processes z before b before a.
+    const wait = (id: string, signal: AbortSignal) =>
+      sync.waitForSynced(id, signal, { delivered: true });
+    const first = wait('a', controller.signal);
+    const duplicate = wait('a', waiting.signal);
+    const cancelled = wait('b', waiting.signal);
+    waiting.abort();
+    await Promise.all([
+      expect(duplicate).rejects.toBeDefined(),
+      expect(cancelled).rejects.toBeDefined(),
+    ]);
+    proceed.resolve();
+    await first;
+    await sync.waitForSynced(undefined, controller.signal);
+    expect(order).toEqual(['open', 'a', 'z', 'b']);
+  } finally {
+    controller.abort();
+    waiting.abort();
+    proceed.resolve();
+    release();
+    await sync.stop();
+    mine.destroy();
+    storages.forEach(storage => storage.connection.disconnect());
+  }
+});
+
 test('a doc that was refused syncs both ways again once somebody asks for it', async () => {
   const options = { id: 'right-returns', type: 'workspace' as const };
   const local = new IndexedDBDocStorage({ ...options, flavour: 'local' });
@@ -3259,6 +3440,17 @@ test('a doc that was refused syncs both ways again once somebody asks for it', a
     await write('later');
     await writeRemote('theirs');
 
+    // A native retry can intervene before another review is approved.
+    const reason = 'DOC_ACTION_DENIED';
+    const first = peer.refusedDelivery('d', reason);
+    expect(first).toBeTruthy();
+    expect(peer.refusedDelivery('d', 'ACCESS_DENIED')).toBeNull();
+    expect(peer.refusedDelivery('other', reason)).toBeNull();
+    // Waiting for delivery must never consume the refusal or trigger a retry.
+    const waiting = peer.docState$('d', true).subscribe();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    waiting.unsubscribe();
+    expect(peer.refusedDelivery('d', reason)).toBe(first);
     // Whoever is still refused gets one more answer and no others.
     pushes.mockClear();
     peer.addPriority('d', 1)();
@@ -3268,7 +3460,13 @@ test('a doc that was refused syncs both ways again once somebody asks for it', a
     expect(pushes).toHaveBeenCalledTimes(1);
 
     refused = false;
-    peer.addPriority('d', 1)();
+    // The error name has not changed but the previously reviewed failure is gone.
+    expect(peer.refusedDelivery('d', reason, first!)).toBeNull();
+    const current = peer.refusedDelivery('d', reason);
+    expect(current).toBeTruthy();
+    expect(current).not.toBe(first);
+    expect(peer.refusedDelivery('d', reason, current!)).toBe(current);
+    expect(peer.refusedDelivery('d', reason, current!)).toBeNull();
     await vi.waitFor(async () =>
       expect(await state()).toMatchObject({ synced: true, errorMessage: null })
     );

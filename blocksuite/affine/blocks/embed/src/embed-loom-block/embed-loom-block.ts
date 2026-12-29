@@ -32,9 +32,7 @@ export class EmbedLoomBlockComponent extends EmbedBlockComponent<
   };
 
   refreshData = () => {
-    refreshEmbedLoomUrlData(this, this.fetchAbortController.signal).catch(
-      console.error
-    );
+    refreshEmbedLoomUrlData(this, this.beginPreview()).catch(console.error);
   };
 
   private _handleDoubleClick(event: MouseEvent) {

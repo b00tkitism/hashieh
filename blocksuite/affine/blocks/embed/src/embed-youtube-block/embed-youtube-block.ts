@@ -38,9 +38,7 @@ export class EmbedYoutubeBlockComponent extends EmbedBlockComponent<
   };
 
   refreshData = () => {
-    refreshEmbedYoutubeUrlData(this, this.fetchAbortController.signal).catch(
-      console.error
-    );
+    refreshEmbedYoutubeUrlData(this, this.beginPreview()).catch(console.error);
   };
 
   private _handleDoubleClick(event: MouseEvent) {

@@ -67,10 +67,16 @@ export class AffineMobileLinkedDocMenu extends SignalWatcher(
     name,
     icon,
     action,
+    ariaLabel,
   }: LinkedMenuItem) => {
     return html`<button
       class="mobile-linked-doc-menu-item"
       data-id=${key}
+      aria-label=${ariaLabel ?? nothing}
+      @click=${(event: MouseEvent) => {
+        // Accessible button activation has no corresponding pointerup.
+        if (event.detail === 0) action()?.catch(console.error);
+      }}
       @pointerup=${() => {
         action()?.catch(console.error);
       }}
@@ -122,7 +128,8 @@ export class AffineMobileLinkedDocMenu extends SignalWatcher(
       this._updateLinkedDocGroupAbortController.abort();
     }
     this._updateLinkedDocGroupAbortController = new AbortController();
-    this._linkedDocGroup$.value = await this.context.config.getMenus(
+    const { signal } = this._updateLinkedDocGroupAbortController;
+    const groups = await this.context.config.getMenus(
       this._query ?? '',
       () => {
         this.context.close();
@@ -134,8 +141,11 @@ export class AffineMobileLinkedDocMenu extends SignalWatcher(
       },
       this.context.std.host,
       this.context.inlineEditor,
-      this._updateLinkedDocGroupAbortController.signal
+      signal,
+      this.context.close
     );
+    if (!signal.aborted && this.isConnected)
+      this._linkedDocGroup$.value = groups;
   };
 
   private _updateLinkedDocGroupAbortController: AbortController | null = null;
@@ -179,19 +189,50 @@ export class AffineMobileLinkedDocMenu extends SignalWatcher(
       const { eventSource } = inlineEditor;
       if (!eventSource) return;
 
-      const keydownObserverAbortController = new AbortController();
-      this._disposables.add(() => keydownObserverAbortController.abort());
-
-      // we need use beforeinput because the event.key of keypress event usually is `Unidentified` in Android
-      this.disposables.addFromEvent(eventSource, 'beforeinput', () => {
-        const curRange = inlineEditor.getInlineRange();
-        if (curRange && curRange.index < this.context.startRange.index) {
-          this.context.close();
-          return;
+      this.disposables.addFromEvent(eventSource, 'keydown', event => {
+        if (
+          event instanceof KeyboardEvent &&
+          event.key === 'Escape' &&
+          !event.isComposing
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
         }
-        this._updateLinkedDocGroup().catch(console.error);
       });
+      // Android often sends beforeinput without a useful key. Query the
+      // resulting text and caret after the inline editor has drawn them.
+      let pending = 0;
+      const update = () => {
+        const version = ++pending;
+        this._updateLinkedDocGroupAbortController?.abort();
+        // renderComplete may have fired before our beforeinput listener.
+        inlineEditor
+          .waitForUpdate()
+          .then(() => {
+            if (
+              version !== pending ||
+              !this.isConnected ||
+              inlineEditor.isComposing
+            )
+              return;
+            const curRange = inlineEditor.getInlineRange();
+            if (curRange && curRange.index < this.context.startRange.index) {
+              close();
+              return;
+            }
+            return this._updateLinkedDocGroup();
+          })
+          .catch(console.error);
+      };
+      this.disposables.addFromEvent(eventSource, 'beforeinput', update);
+      this.disposables.addFromEvent(eventSource, 'compositionend', update);
     }
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this._updateLinkedDocGroupAbortController?.abort();
   }
 
   override firstUpdated() {
@@ -199,15 +240,30 @@ export class AffineMobileLinkedDocMenu extends SignalWatcher(
   }
 
   override render() {
-    const groups = this._linkedDocGroup$.value;
+    const groups = this._linkedDocGroup$.value.filter(
+      group => !resolveSignal(group.hidden) && resolveSignal(group.items).length
+    );
     if (groups.length === 0) {
       return nothing;
     }
 
-    this.style.bottom = `${this.keyboard.height$.value}px`;
+    // The toolbar sits above the app tabs when no soft keyboard is open.
+    // Keep the last result tappable in both layouts, including safe areas.
+    const bottom = this.keyboard.visible$.value
+      ? `${this.keyboard.height$.value}px`
+      : this.keyboard.appTabSafeArea$.value;
+    this.style.setProperty('--linked-menu-bottom', `calc(${bottom} + 46px)`);
 
     return html`
-      ${join(groups.map(this._renderGroup), html`<div class="divider"></div>`)}
+      ${join(
+        groups.map(
+          group => html` <section aria-label=${group.name}>
+            <div class="heading" dir="auto">${group.name}</div>
+            ${this._renderGroup(group)}
+          </section>`
+        ),
+        html`<div class="divider"></div>`
+      )}
     `;
   }
 

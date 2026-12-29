@@ -21,6 +21,7 @@ import {
   type RuntimeWorkspaceInviteQuotaDecision,
 } from '../backend-runtime';
 import { QuotaService } from '../quota/service';
+import { assertInvitationLinkAllowed } from './invitation-policy';
 
 type ActionRequired = NonNullable<
   RuntimeWorkspaceInviteQuotaDecision['actionRequired']
@@ -239,20 +240,7 @@ export class InviteQuotaAssertService {
     actorUserId: string;
     workspaceId: string;
   }) {
-    const decision = await this.runtime.evaluateWorkspaceInviteLinkV1(
-      input.actorUserId,
-      input.workspaceId
-    );
-    if (decision.allowed) return;
-
-    this.logger.warn('Workspace action rejected', {
-      ...input,
-      reason: decision.reason,
-      retryAfter: decision.retryAfterSeconds,
-    });
-    throw new ActionForbidden(
-      'This feature is temporarily unavailable for you.'
-    );
+    return assertInvitationLinkAllowed(this.runtime, this.logger, input);
   }
 
   async assertWorkspaceInviteQuota(input: {

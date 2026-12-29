@@ -26,6 +26,7 @@ import {
   ThemeProvider,
 } from '@blocksuite/affine-shared/services';
 import { cloneReferenceInfo } from '@blocksuite/affine-shared/utils';
+import { DisposableGroup } from '@blocksuite/global/disposable';
 import { Bound, getCommonBound } from '@blocksuite/global/gfx';
 import {
   BlockSelection,
@@ -183,9 +184,7 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
       return html`${nothing}`;
     }
 
-    if (isPageMode) {
-      this.dataset.pageMode = '';
-    }
+    this.toggleAttribute('data-page-mode', isPageMode);
 
     const containerStyleMap = styleMap({
       position: 'relative',
@@ -353,7 +352,8 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
   };
 
   icon$ = computed(() => {
-    const { pageId, params } = this.model.props;
+    const pageId = this.model.props.pageId$.value;
+    const params = this.model.props.params$?.value;
     return this.std
       .get(DocDisplayMetaProvider)
       .icon(pageId, { params, referenced: true }).value;
@@ -368,22 +368,27 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
       ?.docLinkClicked.next({ ...event, pageId, host: this.host });
   };
 
+  private _target = new DisposableGroup();
+
   refreshData = () => {
-    this._load()
-      .then(() => {
-        this._isEmptySyncedDoc = isEmptyDoc(this.syncedDoc, this.editorMode);
-      })
-      .catch(e => {
-        console.error(e);
-        this._error = true;
-      });
+    this._target.dispose();
+    this._target = new DisposableGroup();
+    try {
+      this._bindTarget();
+    } catch (e) {
+      this._target.dispose();
+      this._error = true;
+      this._loading = false;
+      console.error(e);
+    }
   };
 
   title$ = computed(() => {
-    const { pageId, params } = this.model.props;
+    const pageId = this.model.props.pageId$.value;
+    const params = this.model.props.params$?.value;
     return this.std
       .get(DocDisplayMetaProvider)
-      .title(pageId, { params, referenced: true });
+      .title(pageId, { params, referenced: true }).value;
   });
 
   get blockState() {
@@ -454,41 +459,53 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
     );
   }
 
-  private async _load() {
-    this._loading = true;
+  // A mounted embed may be retargeted remotely. Keep the mode, pending root
+  // and block subscriptions together so a late event cannot revive an old view.
+  private _bindTarget() {
+    const target = this._target;
+    const { pageId } = this.model.props;
+    const modes = this.std.get(DocModeProvider);
+    this.syncedDocMode = this.linkedMode ?? modes.getPrimaryMode(pageId);
+    this._setDocUpdatedAt();
+    this._cachedBounds = null;
     this._error = false;
-    this._deleted = false;
     this._cycle = false;
 
-    const syncedDoc = this.syncedDoc;
-    const trash = syncedDoc?.meta?.trash;
-    if (trash || !syncedDoc) {
-      this._deleted = true;
-      this._loading = false;
-      return;
-    }
-
-    this._checkCycle();
-
-    if (!syncedDoc.loaded) {
-      try {
-        syncedDoc.load();
-      } catch (e) {
-        console.error(e);
-        this._error = true;
-      }
-    }
-
-    if (!this._error && !syncedDoc.root) {
-      await new Promise<void>(resolve => {
-        const subscription = syncedDoc.slots.rootAdded.subscribe(() => {
-          subscription.unsubscribe();
-          resolve();
-        });
-      });
-    }
-
+    const doc = this.syncedDoc;
+    this._deleted = !doc || !!doc.meta?.trash;
     this._loading = false;
+    if (!doc || this._deleted) return;
+    this._checkCycle();
+    if (this._cycle) return;
+
+    if (!this.linkedMode) {
+      target.add(
+        modes.onPrimaryModeChange(mode => {
+          if (!target.disposed && mode !== this.syncedDocMode)
+            this.refreshData();
+        }, pageId)
+      );
+    }
+    const check = () => {
+      if (!target.disposed)
+        this._isEmptySyncedDoc = isEmptyDoc(doc, this.editorMode);
+    };
+    if (!doc.loaded) doc.load();
+    if (target.disposed) return;
+    target.add(doc.slots.blockUpdated.subscribe(check));
+    if (doc.root) {
+      check();
+    } else {
+      this._loading = true;
+      const ready = doc.slots.rootAdded.subscribe(() => {
+        ready.unsubscribe();
+        if (target.disposed) return;
+        this._loading = false;
+        check();
+      });
+      target.add(ready);
+    }
+    this.requestUpdate();
   }
 
   private _selectBlock() {
@@ -516,50 +533,25 @@ export class EmbedSyncedDocBlockComponent extends EmbedBlockComponent<EmbedSynce
     this._cardStyle = this.model.props.style;
 
     this.style.display = 'block';
-    this._load().catch(e => {
-      console.error(e);
-      this._error = true;
-    });
-
     this.contentEditable = 'false';
+    this.disposables.add(() => this._target.dispose());
+    this.refreshData();
 
     this.disposables.add(
       this.model.propsUpdated.subscribe(({ key }) => {
-        if (key === 'pageId' || key === 'style') {
-          this._load().catch(e => {
-            console.error(e);
-            this._error = true;
-          });
+        if (key === 'pageId' || key === 'params' || key === 'style') {
+          this._cardStyle = this.model.props.style;
+          this.refreshData();
         }
       })
     );
-
-    this._setDocUpdatedAt();
     this.disposables.add(
       this.store.workspace.slots.docListUpdated.subscribe(() => {
         this._setDocUpdatedAt();
-        this.refreshData();
+        const doc = this.syncedDoc;
+        if (this._deleted !== (!doc || !!doc.meta?.trash)) this.refreshData();
       })
     );
-
-    if (!this.linkedMode) {
-      const docMode = this.std.get(DocModeProvider);
-      this.syncedDocMode = docMode.getPrimaryMode(this.model.props.pageId);
-      this._isEmptySyncedDoc = isEmptyDoc(this.syncedDoc, this.editorMode);
-      this.disposables.add(
-        docMode.onPrimaryModeChange(mode => {
-          this.syncedDocMode = mode;
-          this._isEmptySyncedDoc = isEmptyDoc(this.syncedDoc, this.editorMode);
-        }, this.model.props.pageId)
-      );
-    }
-
-    this.syncedDoc &&
-      this.disposables.add(
-        this.syncedDoc.slots.blockUpdated.subscribe(() => {
-          this._isEmptySyncedDoc = isEmptyDoc(this.syncedDoc, this.editorMode);
-        })
-      );
   }
 
   override firstUpdated() {

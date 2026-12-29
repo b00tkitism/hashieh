@@ -1,0 +1,30 @@
+query workspaceCalendarAvailability(
+  $workspaceId: String!
+  $from: DateTime!
+  $to: DateTime!
+) {
+  currentUser {
+    id
+  }
+  workspace(id: $workspaceId) {
+    id
+    calendars {
+      id
+      workspaceId
+      enabled
+      items {
+        subscriptionId
+        enabled
+      }
+      events(from: $from, to: $to) {
+        id
+        subscriptionId
+        status
+        startAtUtc
+        endAtUtc
+        originalTimezone
+        allDay
+      }
+    }
+  }
+}

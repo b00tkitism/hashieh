@@ -46,7 +46,18 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
 
   private readonly _localPreview$ = signal<boolean | null>(null);
 
+  private readonly _expandedByNavigation = signal(false);
+  private readonly _sourceByNavigation = signal(false);
+
+  /** Reveal a range in this view without writing display state to the note. */
+  revealSourceForNavigation() {
+    if (this.collapsed$.value) this._expandedByNavigation.value = true;
+    if (this.preview$.value) this._sourceByNavigation.value = true;
+    this.requestUpdate();
+  }
+
   preview$: Signal<boolean> = computed(() => {
+    if (this._sourceByNavigation.value) return false;
     const modelPreview = !!this.model.props.preview$.value;
     if (this.store.readonly) {
       return this._localPreview$.value ?? modelPreview;
@@ -55,7 +66,8 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
   });
 
   collapsed$: Signal<boolean> = computed(
-    () => !!this.model.props.collapsed$.value
+    () =>
+      !this._expandedByNavigation.value && !!this.model.props.collapsed$.value
   );
 
   highlightTokens$: Signal<ThemedToken[][]> = signal([]);
@@ -184,6 +196,18 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
 
   override connectedCallback() {
     super.connectedCallback();
+    this.disposables.add(
+      effect(() => {
+        void this.model.props.collapsed$.value;
+        this._expandedByNavigation.value = false;
+      })
+    );
+    this.disposables.add(
+      effect(() => {
+        void this.model.props.preview$.value;
+        this._sourceByNavigation.value = false;
+      })
+    );
 
     // Reactively sync the global line-number preference from EditorSettingProvider
     // into the stable _showLineNumbersGlobal$ signal. Using effect() keeps the
@@ -522,6 +546,10 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
   }
 
   setCollapsed(collapsed: boolean) {
+    if (this._expandedByNavigation.value) {
+      this._expandedByNavigation.value = false;
+      if (collapsed === this.model.props.collapsed) return;
+    }
     this.store.updateBlock(this.model, { collapsed });
   }
 
@@ -537,6 +565,10 @@ export class CodeBlockComponent extends CaptionedBlockComponent<CodeBlockModel> 
   override accessor useZeroWidth = true;
 
   setPreviewState(preview: boolean) {
+    if (this._sourceByNavigation.value) {
+      this._sourceByNavigation.value = false;
+      if (preview === this.preview$.value) return;
+    }
     if (this.store.readonly) {
       this._localPreview$.value = preview;
     } else {

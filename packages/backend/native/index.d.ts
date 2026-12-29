@@ -1603,6 +1603,8 @@ export interface RuntimeSearchRequest {
 }
 
 export interface RuntimeSeatActivationInput {
+  membershipReview?: any
+  inviteLinkId?: string
   workspaceId: string
   actorUserId: string
   targetUserId: string
@@ -1625,6 +1627,7 @@ export interface RuntimeSeatReservationDecision {
 }
 
 export interface RuntimeSeatReservationInput {
+  membershipReview?: any
   workspaceId: string
   actorUserId: string
   targets: Array<RuntimeSeatReservationTarget>
@@ -1635,6 +1638,7 @@ export interface RuntimeSeatReservationTarget {
 }
 
 export interface RuntimeSeatReviewInput {
+  inviteLinkId?: string
   workspaceId: string
   targetUserId: string
   inviterUserId: string

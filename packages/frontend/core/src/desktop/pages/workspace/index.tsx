@@ -1,5 +1,6 @@
 import { DNDContext } from '@affine/component';
 import { AffineOtherPageLayout } from '@affine/component/affine-other-page-layout';
+import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-helper';
 import { workbenchRoutes } from '@affine/core/desktop/workbench-router';
 import {
   DefaultServerService,
@@ -267,7 +268,8 @@ const WorkspacePage = ({ meta }: { meta: WorkspaceMetadata }) => {
     [workspace]
   );
   const isRootDocReady = useLiveData(rootDocReady$) ?? false;
-  usePluginWorkspace(workspace);
+  const { jumpToPage } = useNavigateHelper();
+  usePluginWorkspace(workspace, undefined, jumpToPage);
 
   useEffect(() => {
     if (workspace) {

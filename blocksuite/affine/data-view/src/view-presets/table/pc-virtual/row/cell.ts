@@ -2,10 +2,11 @@ import { popupTargetFromElement } from '@blocksuite/affine-components/context-me
 import { SignalWatcher, WithDisposable } from '@blocksuite/global/lit';
 import { ShadowlessElement } from '@blocksuite/std';
 import { computed, effect, signal } from '@preact/signals-core';
-import { css } from 'lit';
+import { css, html } from 'lit';
 import { property } from 'lit/decorators.js';
 
 import { renderUniLit } from '../../../../core';
+import { dataViewMenuButton } from '../../../../core/action-menu.js';
 import type {
   CellRenderProps,
   DataViewCellLifeCycle,
@@ -91,7 +92,10 @@ export class DatabaseCellContainer extends SignalWatcher(
         rows: [row],
       });
     }
-    popRowMenu(this.tableViewLogic, popupTargetFromElement(this), selection);
+    popRowMenu(this.tableViewLogic, popupTargetFromElement(this), selection, {
+      rowId: this.rowId,
+      columnId: this.columnId,
+    });
   };
 
   override connectedCallback() {
@@ -168,12 +172,13 @@ export class DatabaseCellContainer extends SignalWatcher(
       selectCurrentCell: this.selectCurrentCell,
     };
 
-    return renderUniLit(view, props, {
+    const rendererContent = renderUniLit(view, props, {
       ref: this._cell,
       style: {
         display: 'contents',
       },
     });
+    return html`${rendererContent}${this.view.readonly$.value ? dataViewMenuButton(this.view, this.rowId, this.columnId, this.isEditing$.value) : undefined}`;
   }
 
   private _tagDraft: string | undefined;

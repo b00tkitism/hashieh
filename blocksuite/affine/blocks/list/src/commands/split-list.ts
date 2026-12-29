@@ -5,7 +5,7 @@ import {
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import type { Command, EditorHost } from '@blocksuite/std';
-import { deleteReplacedBlocks } from '@blocksuite/store';
+import { captureTextSplit, deleteReplacedBlocks } from '@blocksuite/store';
 
 import { canDedentListCommand, dedentListCommand } from './dedent-list.js';
 import { correctNumberedListsOrderToPrev } from './utils.js';
@@ -114,6 +114,9 @@ export const splitListCommand: Command<{
   }
 
   let newListId: string | null = null;
+  const finish = inlineIndex
+    ? captureTextSplit(doc, model.id, inlineIndex)
+    : undefined;
 
   if (inlineIndex === 0) {
     /**
@@ -217,6 +220,7 @@ export const splitListCommand: Command<{
   }
 
   if (newListId) {
+    finish?.(newListId);
     host.updateComplete
       .then(() => {
         focusTextModel(std, newListId);

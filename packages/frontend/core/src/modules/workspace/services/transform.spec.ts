@@ -1,4 +1,5 @@
 import {
+  cancelRecordMove,
   copyPluginData,
   deletePluginData,
 } from '@affine-ext/host/workspace-data';
@@ -12,6 +13,7 @@ import { WorkspaceFlavoursService } from './flavours';
 import { WorkspaceTransformService } from './transform';
 
 vi.mock('@affine-ext/host/workspace-data', () => ({
+  cancelRecordMove: vi.fn(),
   copyPluginData: vi.fn(),
   deletePluginData: vi.fn(),
 }));
@@ -67,6 +69,7 @@ test('plugin data is copied before the local workspace is deleted', async () => 
   await expect(
     transform.transformLocalToCloud(local, 'alice', 'affine-cloud')
   ).resolves.toBe(created);
+  expect(deletePluginData).toHaveBeenCalledWith('local', true);
   expect(steps).toEqual([
     'create',
     'copy local cloud alice',
@@ -90,5 +93,15 @@ test('plugin data stays if the workspace could not be deleted', async () => {
   await expect(
     destroy.deleteWorkspace({ id: 'local', flavour: 'local' })
   ).rejects.toThrow('offline');
+  expect(deletePluginData).not.toHaveBeenCalled();
+});
+
+test('a failed source deletion reopens the original for new local records', async () => {
+  removed.mockRejectedValueOnce(new Error('offline'));
+  const transform = services().get(WorkspaceTransformService);
+  await expect(
+    transform.transformLocalToCloud(local, 'alice', 'affine-cloud')
+  ).rejects.toThrow('offline');
+  expect(cancelRecordMove).toHaveBeenCalledWith('local', 'cloud');
   expect(deletePluginData).not.toHaveBeenCalled();
 });

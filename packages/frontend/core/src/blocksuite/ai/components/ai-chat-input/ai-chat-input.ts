@@ -18,6 +18,7 @@ import type { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import type { CopilotChatHistoryFragment } from '@affine/graphql';
 import { I18n } from '@affine/i18n';
 import track, { type EventArgs } from '@affine/track';
+import { getPluginAI } from '@affine-ext/host/ai';
 import { combine } from '@atlaskit/pragmatic-drag-and-drop/combine';
 import { dropTargetForElements } from '@atlaskit/pragmatic-drag-and-drop/element/adapter';
 import { SignalWatcher, WithDisposable } from '@blocksuite/affine/global/lit';
@@ -26,7 +27,13 @@ import { downloadBlob } from '@blocksuite/affine/shared/utils';
 import type { EditorHost } from '@blocksuite/affine/std';
 import { ShadowlessElement } from '@blocksuite/affine/std';
 import type { NotificationService } from '@blocksuite/affine-shared/services';
-import { ArrowUpBigIcon, CloseIcon } from '@blocksuite/icons/lit';
+import {
+  ArrowDownSmallIcon,
+  ArrowUpBigIcon,
+  ArrowUpSmallIcon,
+  CloseIcon,
+  PluginIcon,
+} from '@blocksuite/icons/lit';
 import { css, html, nothing, type PropertyValues } from 'lit';
 import { property, query, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -165,7 +172,7 @@ export class AIChatInput extends SignalWatcher(
       .chat-selection-quote {
         padding: 4px 0px 8px 0px;
         padding-inline-start: 15px;
-        padding-inline-end: 28px;
+        padding-inline-end: 66px;
         max-height: 56px;
         font-size: 14px;
         font-weight: 400;
@@ -179,7 +186,18 @@ export class AIChatInput extends SignalWatcher(
           text-overflow: ellipsis;
         }
 
-        .chat-quote-close {
+        &[data-expanded='true'] {
+          max-height: 172px;
+        }
+        .chat-quote-body {
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+          max-height: min(160px, 24vh);
+          overflow: auto;
+          overscroll-behavior: contain;
+        }
+        .chat-quote-close,
+        .chat-quote-toggle {
           position: absolute;
           inset-inline-end: 0;
           top: 0;
@@ -187,13 +205,28 @@ export class AIChatInput extends SignalWatcher(
           display: flex;
           justify-content: center;
           align-items: center;
-          width: 20px;
-          height: 20px;
+          width: 28px;
+          height: 28px;
           padding: 0;
           color: inherit;
           border-radius: 4px;
           border: 1px solid var(--affine-border-color);
           background-color: var(--affine-white);
+        }
+        .chat-quote-toggle {
+          inset-inline-end: 32px;
+        }
+        @media (pointer: coarse) {
+          padding-inline-end: 98px;
+          min-height: 44px;
+          .chat-quote-close,
+          .chat-quote-toggle {
+            width: 44px;
+            height: 44px;
+          }
+          .chat-quote-toggle {
+            inset-inline-end: 48px;
+          }
         }
       }
 
@@ -240,6 +273,25 @@ export class AIChatInput extends SignalWatcher(
 
       .chat-input-icon:nth-child(2) {
         margin-left: auto;
+      }
+
+      button.chat-extension-picker.chat-input-icon {
+        background: transparent;
+        border: 0;
+        margin: 0;
+        flex-shrink: 0;
+        min-width: 28px;
+        min-height: 28px;
+      }
+      button.chat-extension-picker:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 2px;
+      }
+      @media (pointer: coarse) {
+        button.chat-extension-picker.chat-input-icon {
+          min-width: 44px;
+          min-height: 44px;
+        }
       }
 
       .chat-input-icon:hover {
@@ -449,6 +501,9 @@ export class AIChatInput extends SignalWatcher(
 
   private lastRecheck = 0;
 
+  @state()
+  private accessor expandedQuote = false;
+
   private _inputVersion = 0;
   private restoredInput?: { raw: string; display: string; version: number };
 
@@ -606,6 +661,7 @@ export class AIChatInput extends SignalWatcher(
     super.connectedCallback();
     this.requestUpdate();
 
+    this._disposables.add(getPluginAI().subscribe(() => this.requestUpdate()));
     this._disposables.add(
       bindChatRequestScope(
         () => this.host,
@@ -706,6 +762,95 @@ export class AIChatInput extends SignalWatcher(
     }
     invalidate();
     return { signal: controller.signal, isCurrent, dispose };
+  }
+
+  /** Recheck after the asynchronous draft restore and again on dispatch. */
+  async captureEmptyComposer() {
+    await this.updateComplete;
+    const restored = this.draftRestored;
+    await restored;
+    const draft = this.aiDraftService;
+    return () =>
+      this.isConnected &&
+      this.draftRestored === restored &&
+      this.aiDraftService === draft &&
+      (!draft ||
+        (draft.isCurrent() && draft.ready.value && !draft.issue.value)) &&
+      this.acceptsContribution &&
+      !this.pendingRestoredInputId &&
+      this.isInputEmpty &&
+      !this.exportInput &&
+      (!this.sources ||
+        (!this.sources.blocked && this.sources.capture()?.length === 0));
+  }
+
+  private get acceptsContribution() {
+    const status = this.runtimeSnapshot?.status ?? this.chatContextValue.status;
+    return (
+      !!this.affineFeatureFlagService?.flags.enable_ai?.value &&
+      !this.aiDraftService?.issue.value &&
+      !this.draftActionPending &&
+      !this.isPreparing &&
+      status !== 'loading' &&
+      status !== 'transmitting' &&
+      this.sourceCheckStatus !== 'sending'
+    );
+  }
+
+  private readonly openExtensions = async (event: MouseEvent) => {
+    const bridge = getPluginAI();
+    if (
+      !event.isTrusted ||
+      !this.acceptsContribution ||
+      !bridge.openInterface ||
+      !bridge.hasInterface?.(this.workspaceId)
+    )
+      return;
+    const scope = this.captureRequestTarget();
+    const isCurrent = () => scope.isCurrent() && this.acceptsContribution;
+    try {
+      await withDraftAbort(this.draftRestored, scope.signal);
+      if (!isCurrent()) return;
+      await bridge.openInterface({
+        workspaceId: this.workspaceId,
+        docId: this.independentMode ? undefined : this.docId,
+        signal: scope.signal,
+        isCurrent,
+        append: (kind, text) => {
+          if (!isCurrent()) return false;
+          return this.appendContribution(kind, text);
+        },
+      });
+    } catch {
+      if (!scope.signal.aborted)
+        this.notificationService.toast(
+          I18n['com.affine.plugins.ai-interface.unavailable']()
+        );
+    } finally {
+      scope.dispose();
+    }
+  };
+
+  /** Draft-only. Keep existing text, selected sources and native send policy. */
+  private appendContribution(kind: 'context' | 'action', text: string) {
+    const join = (before: string) => (before ? before + '\n\n' + text : text);
+    if (kind === 'context') {
+      const { quote = '', markdown = '' } = this.chatContextValue;
+      const next = { quote: join(quote), markdown: join(markdown || quote) };
+      if (next.quote.length > 32768 || next.markdown.length > 32768)
+        return false;
+      this.updateContext(next);
+    } else {
+      const next = join(this.exportInput);
+      if (next.length > 8000) return false;
+      this._inputVersion++;
+      this.restoreInput(next);
+      this.fitDraft();
+      this.aiDraftService?.setDraft({ input: next }).catch(() => {
+        console.warn('AI draft could not be saved.');
+      });
+    }
+    return true;
   }
 
   private receiveChatRequest(params: AIChatParams, send: boolean) {
@@ -1071,7 +1216,9 @@ export class AIChatInput extends SignalWatcher(
     const { images } = this.chatContextValue;
     const status = this.runtimeSnapshot?.status ?? this.chatContextValue.status;
     const hasImages = images.length > 0;
-    const maxHeight = hasImages ? 272 + 2 : 200 + 2;
+    const maxHeight =
+      (hasImages ? 272 + 2 : 200 + 2) +
+      (this.expandedQuote && this.chatContextValue.quote ? 116 : 0);
 
     const draft = this.aiDraftService;
     const issue = draft?.issue.value;
@@ -1169,17 +1316,42 @@ export class AIChatInput extends SignalWatcher(
             ? html`<div
                 class="chat-selection-quote"
                 data-testid="chat-selection-quote"
+                data-expanded=${this.expandedQuote ? 'true' : 'false'}
               >
-                ${repeat(
-                  getFirstTwoLines(this.chatContextValue.quote),
-                  line => line,
-                  line => html`<div>${line}</div>`
-                )}
+                ${
+                  this.expandedQuote
+                    ? html`<div
+                        class="chat-quote-body"
+                        tabindex="0"
+                        dir="auto"
+                        @pointerdown=${(event: PointerEvent) => event.stopPropagation()}
+                      >
+                        ${this.chatContextValue.quote}
+                      </div>`
+                    : repeat(
+                        getFirstTwoLines(this.chatContextValue.quote),
+                        (_, index) => index,
+                        line => html`<div dir="auto">${line}</div>`
+                      )
+                }
+                <button
+                  type="button"
+                  class="chat-quote-toggle"
+                  aria-expanded=${this.expandedQuote ? 'true' : 'false'}
+                  aria-label=${this.expandedQuote ? I18n['com.affine.ai.chat-panel.collapse-quote']() : I18n['com.affine.ai.chat-panel.expand-quote']()}
+                  @pointerdown=${(event: PointerEvent) => event.stopPropagation()}
+                  @click=${() => {
+                    this.expandedQuote = !this.expandedQuote;
+                  }}
+                >
+                  ${this.expandedQuote ? ArrowUpSmallIcon() : ArrowDownSmallIcon()}
+                </button>
                 <button
                   type="button"
                   class="chat-quote-close"
                   aria-label=${I18n['com.affine.ai.chat-panel.remove-quote']()}
                   @click=${() => {
+                    this.expandedQuote = false;
                     this.updateContext({ quote: '', markdown: '' });
                   }}
                 >
@@ -1220,6 +1392,23 @@ export class AIChatInput extends SignalWatcher(
               .portalContainer=${this.portalContainer}
             ></ai-chat-add-context>
           </div>
+          ${
+            getPluginAI().hasInterface?.(this.workspaceId) &&
+            this.affineFeatureFlagService?.flags.enable_ai?.value
+              ? html`<button
+                  type="button"
+                  class="chat-input-icon chat-extension-picker"
+                  aria-label=${I18n['com.affine.plugins.ai-interface.open']()}
+                  title=${I18n['com.affine.plugins.ai-interface.open']()}
+                  aria-haspopup="dialog"
+                  ?disabled=${!this.acceptsContribution}
+                  @pointerdown=${(event: PointerEvent) => event.stopPropagation()}
+                  @click=${this.openExtensions}
+                >
+                  ${PluginIcon()}
+                </button>`
+              : nothing
+          }
           <div class="chat-input-footer-spacer"></div>
           <chat-input-preference
             .session=${this.session}
@@ -1496,6 +1685,17 @@ export class AIChatInput extends SignalWatcher(
     }
   };
 
+  private fitDraft() {
+    const { textarea } = this;
+    textarea.style.height = 'auto';
+    textarea.style.height = textarea.scrollHeight + 'px';
+    let imagesHeight = this.imagePreviewGrid?.scrollHeight ?? 0;
+    if (imagesHeight) imagesHeight += 12;
+    if (this.scrollHeight >= 200 + imagesHeight) {
+      textarea.style.height = '148px';
+      textarea.style.overflowY = 'scroll';
+    }
+  }
   private readonly _handleInput = async () => {
     this._inputVersion++;
     for (const [controller, isCurrent] of this.deferredChatRequests) {
@@ -1509,14 +1709,7 @@ export class AIChatInput extends SignalWatcher(
     const value = textarea.value;
     this.isInputEmpty = !value.trim();
 
-    textarea.style.height = 'auto';
-    textarea.style.height = textarea.scrollHeight + 'px';
-    let imagesHeight = this.imagePreviewGrid?.scrollHeight ?? 0;
-    if (imagesHeight) imagesHeight += 12;
-    if (this.scrollHeight >= 200 + imagesHeight) {
-      textarea.style.height = '148px';
-      textarea.style.overflowY = 'scroll';
-    }
+    this.fitDraft();
 
     if (this.aiDraftService) {
       await this.aiDraftService

@@ -558,3 +558,59 @@ test('storing goes on after "Stay" and in a page that the browser keeps', () => 
   );
   expect(closed()).toBe(1);
 });
+test('retrying one paused save keeps later edits and never drains an unrelated note', async () => {
+  vitest.useFakeTimers();
+  const logged = vitest.spyOn(console, 'error').mockImplementation(() => {});
+  const stored = new Map<string, Uint8Array>();
+  let failing = true;
+  const storage = {
+    connection: { waitForConnected: async () => {} },
+    subscribeDocUpdate: () => () => {},
+    getDoc: async () => null,
+    async pushDocUpdate({ docId, bin }: { docId: string; bin: Uint8Array }) {
+      if (failing)
+        throw Object.assign(new Error('Full'), { name: 'QuotaExceededError' });
+      stored.set(docId, bin);
+    },
+  } as unknown as DocStorage;
+  const frontend = new DocFrontend(storage, DocSyncImpl.dummy);
+  const a = new YDoc({ guid: 'a' });
+  const b = new YDoc({ guid: 'b' });
+  const flush = () => vitest.advanceTimersByTimeAsync(0);
+  try {
+    frontend.start();
+    frontend.connectDoc(a);
+    frontend.connectDoc(b);
+    await flush();
+    a.getMap('body').set('first', 1);
+    b.getMap('body').set('unrelated', 1);
+    await flush();
+    const refused = frontend.localState('a').localError!;
+    expect(refused.name).toBe('QuotaExceededError');
+    expect(frontend.canRetryHeldDoc('a')).toBe(true);
+    expect(frontend.retryHeldDoc('b', refused)).toBe(false);
+    expect(frontend.retryHeldDoc('a', refused)).toBe(true);
+    expect(frontend.retryHeldDoc('a', refused)).toBe(false);
+    await flush();
+    const newer = frontend.localState('a').localError!;
+    expect(newer).not.toBe(refused);
+    expect(frontend.retryHeldDoc('a', refused)).toBe(false);
+    a.getMap('body').set('later', 2);
+    await flush();
+    failing = false;
+    expect(frontend.retryHeldDoc('a', newer)).toBe(true);
+    await flush();
+    expect(frontend.canRetryHeldDoc('a')).toBe(false);
+    expect(frontend.canRetryHeldDoc('b')).toBe(true);
+    expect([...stored.keys()]).toEqual(['a']);
+    expectYjsEqual(stored.get('a')!, { body: { first: 1, later: 2 } });
+    expectYjsEqual(a, { body: { first: 1, later: 2 } });
+    expectYjsEqual(b, { body: { unrelated: 1 } });
+  } finally {
+    frontend.stop();
+    a.destroy();
+    b.destroy();
+    logged.mockRestore();
+    vitest.useRealTimers();
+  }
+});

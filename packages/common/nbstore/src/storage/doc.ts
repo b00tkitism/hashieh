@@ -1,3 +1,4 @@
+import type { TrashReview } from '@affine/realtime';
 import EventEmitter2 from 'eventemitter2';
 
 import type { Connection } from '../connection';
@@ -72,10 +73,27 @@ export interface PeerWorkspaceState extends WorkspaceState {
   cacheToken: number;
 }
 
-export type DocLifecycle = 'trash' | 'restore' | 'delete';
+/** Device-local compare and delete. Never sent to a remote storage. */
+export interface LocalTrashReview {
+  kind: 'delete_local_trash';
+  workspaceId: string;
+  docId: string;
+  trashedAt: number;
+  title: string;
+  updatedAt: number;
+  rootUpdatedAt: number;
+}
+
+export type DocLifecycle =
+  | 'trash'
+  | 'restore'
+  | 'delete'
+  | TrashReview
+  | LocalTrashReview;
 
 export interface DocLifecycleResult {
   timestamp: Date;
+  stale?: true;
   deletedDocIds?: string[];
 }
 
@@ -145,6 +163,12 @@ export interface DocStorage extends Storage {
    */
   deleteDoc(docId: string): Promise<void>;
 
+  /** Save a removal from the shared note list and delete its data atomically.
+   * Return null if either stored clock has changed. */
+  deleteLocalTrash?(
+    review: LocalTrashReview,
+    rootUpdate: Uint8Array
+  ): Promise<Date | null>;
   applyDocLifecycle?(
     docId: string,
     lifecycle: DocLifecycle

@@ -10,6 +10,7 @@ import type { PDF } from '../entities/pdf';
 import type { PDFPage } from '../entities/pdf-page';
 import type { PageSize } from '../renderer/types';
 import { LoadingSvg, PDFPageCanvas } from './components';
+import { PDFPageText } from './page-text';
 import * as styles from './styles.css';
 
 interface PDFPageProps {
@@ -185,7 +186,7 @@ export const PDFPageRenderer = ({
     <div
       ref={pageViewRef}
       className={className}
-      style={hasOverlay ? { ...size, position: 'relative' } : size}
+      style={isThumbnail ? size : { ...size, position: 'relative' }}
       onClick={() => onSelect?.(pageNum)}
     >
       <PageRendererInner
@@ -194,6 +195,21 @@ export const PDFPageRenderer = ({
         err={error ? t['com.affine.pdf.page.render.error']() : null}
         scale={scale}
       />
+      {!isThumbnail && displayImg && visibility && (
+        <PDFPageText
+          key={pdf.id + ':' + pageNum}
+          pdf={pdf}
+          page={pageNum}
+          natural={actualSize}
+          size={size}
+        />
+      )}
+      {!isThumbnail && (displayImg || (drawn === pdf && !error)) && (
+        <div
+          data-affine-pdf-annotations={pageNum}
+          style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+        />
+      )}
       {hasOverlay && (displayImg || (drawn === pdf && !error)) && (
         <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
           <PluginSlot

@@ -35,11 +35,32 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
 
   private _inlineRangeProvider: InlineRangeProvider | null = null;
 
+  @state()
+  private accessor _expandedByNavigation = false;
+
+  get sectionCollapsed() {
+    return (
+      !this._expandedByNavigation &&
+      (this.store.readonly
+        ? this._readonlyCollapsed
+        : this.model.props.collapsed)
+    );
+  }
+
+  /** A local expansion lasts until the next toggle or shared change. */
+  expandForNavigation() {
+    if (this.sectionCollapsed) this._expandedByNavigation = true;
+  }
+
   private readonly _onClickIcon = (e: MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
 
     if (this.model.props.type === 'toggle') {
+      if (this._expandedByNavigation) {
+        this._expandedByNavigation = false;
+        return;
+      }
       if (this.store.readonly) {
         this._readonlyCollapsed = !this._readonlyCollapsed;
       } else {
@@ -112,6 +133,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
       effect(() => {
         const collapsed = this.model.props.collapsed$.value;
         this._readonlyCollapsed = collapsed;
+        this._expandedByNavigation = false;
       })
     );
 
@@ -148,9 +170,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
       ([id]) => id,
       ([_, widget]) => widget
     )}`;
-    const collapsed = this.store.readonly
-      ? this._readonlyCollapsed
-      : model.props.collapsed;
+    const collapsed = this.sectionCollapsed;
 
     const listIcon = getListIcon(model, !collapsed, _onClickIcon);
 
@@ -191,6 +211,10 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
                     .collapsed=${collapsed}
                     .controls=${childrenId}
                     .updateCollapsed=${(value: boolean) => {
+                      if (this._expandedByNavigation) {
+                        this._expandedByNavigation = false;
+                        return;
+                      }
                       if (this.store.readonly) {
                         this._readonlyCollapsed = value;
                       } else {

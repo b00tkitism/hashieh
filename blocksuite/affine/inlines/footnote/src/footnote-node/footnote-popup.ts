@@ -157,11 +157,19 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
       this.footnote.reference.url &&
       isTitleAndDescriptionEmpty
     ) {
+      const requested = this.footnote;
+      const { signal } = this.abortController;
       this._isLoading$.value = true;
       this.std
         .get(LinkPreviewServiceIdentifier)
-        .query(this.footnote.reference.url)
+        .query(this.footnote.reference.url, signal)
         .then(data => {
+          if (
+            signal.aborted ||
+            !this.isConnected ||
+            this.footnote !== requested
+          )
+            return;
           // update the local link preview data
           this._linkPreview$.value = {
             favicon: data.icon ?? undefined,
@@ -182,7 +190,9 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
           };
           this.updateFootnoteAttributes(footnote);
         })
-        .catch(console.error)
+        .catch(error => {
+          if (!signal.aborted) console.error(error);
+        })
         .finally(() => {
           this._isLoading$.value = false;
         });

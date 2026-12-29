@@ -23,7 +23,12 @@ import {
   type Transaction as YTransaction,
 } from 'yjs';
 
-import type { DocRecord, DocStorage, PeerWorkspaceState } from '../storage';
+import type {
+  DocLifecycle,
+  DocRecord,
+  DocStorage,
+  PeerWorkspaceState,
+} from '../storage';
 import {
   DOC_CREATE_UNAVAILABLE,
   type DocSync,
@@ -275,10 +280,7 @@ export class DocFrontend {
     return this.sync.refreshWorkspaceState();
   }
 
-  async applyDocLifecycle(
-    docId: string,
-    lifecycle: 'trash' | 'restore' | 'delete'
-  ) {
+  async applyDocLifecycle(docId: string, lifecycle: DocLifecycle) {
     if (!this.storage.applyDocLifecycle) {
       throw new Error('Document lifecycle is unavailable');
     }
@@ -440,6 +442,26 @@ export class DocFrontend {
       if (!doc) continue;
       this.schedule({ type: 'save', docId, update: encodeStateAsUpdate(doc) });
     }
+  }
+
+  /** A paused local save, distinct from a failed load or a retry in flight. */
+  canRetryHeldDoc(docId: string) {
+    return (
+      !this.abort.signal.aborted &&
+      this.status.connectedDocs.has(docId) &&
+      this.status.held.get(docId)?.timer !== undefined
+    );
+  }
+
+  /** Retry only the reviewed save. A later failure has its own identity.
+   * Keep the ordinary queue, including new edits made while it was waiting. */
+  retryHeldDoc(docId: string, expected: DocStorageError) {
+    const held = this.status.held.get(docId);
+    if (!held || held.error !== expected || !this.canRetryHeldDoc(docId))
+      return false;
+    this.retry(docId, held);
+    this.statusUpdatedSubject$.next(docId);
+    return true;
   }
 
   /** Try now what would be tried later. */

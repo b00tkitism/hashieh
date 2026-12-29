@@ -1,5 +1,6 @@
 import { MenuItem, SafeArea, usePromptModal } from '@affine/component';
 import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/utils';
+import { SidebarSectionMenu } from '@affine/core/components/plugin-menu/navigation';
 import { NavigationPanelTreeRoot } from '@affine/core/desktop/components/navigation-panel';
 import { CollectionService } from '@affine/core/modules/collection';
 import { FavoriteService } from '@affine/core/modules/favorite';
@@ -51,6 +52,7 @@ import {
 } from '../../../modules/navigation-projection';
 import { HomeHeader } from '../../../views/home-header';
 import { RecentDocs } from '../../../views/recent-docs';
+import { MobileNavigationActions } from '../../plugin-actions';
 import { AddItemPlaceholder } from '../layouts/add-item-placeholder';
 import {
   NavigationPanelCollectionNodeMenu,
@@ -80,6 +82,7 @@ const sectionTitles = {
 const Header = () => (
   <>
     <HomeHeader />
+    <MobileNavigationActions />
     <RecentDocs />
   </>
 );
@@ -901,6 +904,10 @@ export const MobileNavigationVirtualScroller = () => {
                   {t[sectionTitles[section]]()}
                   <ToggleRightIcon className={styles.sectionCollapseIcon} />
                 </button>
+                <SidebarSectionMenu
+                  section={section}
+                  title={t[sectionTitles[section]]()}
+                />
               </div>
             );
           }

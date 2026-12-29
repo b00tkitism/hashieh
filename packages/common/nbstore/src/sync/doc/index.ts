@@ -146,6 +146,19 @@ export class DocSyncImpl implements DocSync {
     await Promise.all(this.peers.map(peer => peer.refreshWorkspaceState()));
   }
 
+  refusedDelivery(
+    remote: DocStorage,
+    docId: string,
+    reason: string,
+    ticket?: string
+  ) {
+    return (
+      this.peers
+        .find(peer => peer.remote === remote)
+        ?.refusedDelivery(docId, reason, ticket) ?? null
+    );
+  }
+
   private readonly _state$ = this.peers$.pipe(
     switchMap(peers =>
       peers.length ? combineLatest(peers.map(peer => peer.peerState$)) : of([])
@@ -210,11 +223,14 @@ export class DocSyncImpl implements DocSync {
     );
   }
 
-  private _docState$(docId: string): Observable<DocSyncDocState> {
+  private _docState$(
+    docId: string,
+    delivery = false
+  ): Observable<DocSyncDocState> {
     return this.peers$.pipe(
       switchMap(peers =>
         peers.length
-          ? combineLatest(peers.map(peer => peer.docState$(docId)))
+          ? combineLatest(peers.map(peer => peer.docState$(docId, delivery)))
           : of([])
       ),
       map(allPeers => {
@@ -247,7 +263,7 @@ export class DocSyncImpl implements DocSync {
     { delivered = false }: WaitForSyncedOptions = {}
   ): Promise<void> {
     const source$: Observable<DocSyncState | DocSyncDocState> = docId
-      ? this._docState$(docId)
+      ? this._docState$(docId, delivered)
       : this._state$;
     const last = await lastValueFrom(
       source$.pipe(

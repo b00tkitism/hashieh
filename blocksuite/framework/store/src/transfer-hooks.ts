@@ -18,6 +18,16 @@ export const transferHooks = {
   beforeReplace: new Set<
     (doc: Doc, oldId: string, newId: string, joined: boolean) => void
   >(),
+  // A text split moves the surviving suffix into a new native block.
+  // Capture before the original items disappear and finish after creation.
+  beforeTextSplit: new Set<
+    (
+      doc: Doc,
+      id: string,
+      index: number,
+      length: number
+    ) => ((to: string) => void) | undefined
+  >(),
   // The editor copied block `id` to the new block `copyId` without a snapshot,
   // for example with "Duplicate". Runs in the same Undo step.
   afterCopy: new Set<(doc: Doc, id: string, copyId: string) => void>(),
@@ -57,6 +67,24 @@ export const transferHooks = {
     }
   >(),
 };
+
+/** Carry range metadata across a native split. An empty set adds no transaction. */
+export function captureTextSplit(
+  store: Store,
+  id: string,
+  index: number,
+  length = 0
+) {
+  const finishes: ((to: string) => void)[] = [];
+  for (const start of transferHooks.beforeTextSplit) {
+    const finish = start(store.spaceDoc, id, index, length);
+    if (finish) finishes.push(finish);
+  }
+  return (to: string) => {
+    if (finishes.length)
+      store.transact(() => finishes.forEach(finish => finish(to)));
+  };
+}
 
 /** A model, or this much of a block that has none until its transaction ends. */
 type Replaced = Pick<BlockModel, 'id' | 'store'>;

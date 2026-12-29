@@ -7,6 +7,7 @@ import {
   type DocRecord,
   DocStorageBase,
   type DocUpdate,
+  type LocalTrashReview,
 } from '../../storage';
 import { IDBConnection, type IDBConnectionOptions } from './db';
 import { createPeerClock } from './schema';
@@ -37,12 +38,21 @@ export class IndexedDBDocStorage extends DocStorageBase<IDBConnectionOptions> {
       update.createForPeer ??
       (update.intent === 'create' ? this.options.creationPeer : undefined);
     const trx = this.db.transaction(
-      ['updates', 'clocks', 'peerClocks'],
+      ['updates', 'clocks', 'peerClocks', 'localDeletions'],
       'readwrite'
     );
     let timestamp: Date;
     try {
       const previous = await trx.objectStore('clocks').get(update.docId);
+      if (
+        !previous &&
+        (await trx.objectStore('localDeletions').getKey(update.docId)) !==
+          undefined
+      ) {
+        throw Object.assign(new Error('Document was deleted'), {
+          name: 'DOC_DELETED',
+        });
+      }
       timestamp = new Date(
         Math.max(Date.now(), (previous?.timestamp.getTime() ?? 0) + 1)
       );
@@ -160,11 +170,49 @@ export class IndexedDBDocStorage extends DocStorageBase<IDBConnectionOptions> {
   }
 
   override async deleteDoc(docId: string) {
+    await this.removeDoc(docId);
+  }
+
+  deleteLocalTrash(review: LocalTrashReview, rootUpdate: Uint8Array) {
+    return this.removeDoc(review.docId, { review, rootUpdate });
+  }
+
+  private async removeDoc(
+    docId: string,
+    guard?: { review: LocalTrashReview; rootUpdate: Uint8Array }
+  ) {
     const trx = this.db.transaction(
-      ['snapshots', 'updates', 'clocks', 'peerClocks'],
+      ['snapshots', 'updates', 'clocks', 'peerClocks', 'localDeletions'],
       'readwrite'
     );
 
+    let change: DocRecord | undefined;
+    if (guard) {
+      const { review, rootUpdate } = guard;
+      const clocks = trx.objectStore('clocks');
+      const [note, root] = await Promise.all([
+        clocks.get(docId),
+        clocks.get(this.spaceId),
+      ]);
+      if (
+        docId === this.spaceId ||
+        review.workspaceId !== this.spaceId ||
+        note?.timestamp.getTime() !== review.updatedAt ||
+        root?.timestamp.getTime() !== review.rootUpdatedAt
+      ) {
+        await trx.done;
+        return null;
+      }
+      const timestamp = new Date(
+        Math.max(Date.now(), review.rootUpdatedAt + 1)
+      );
+      change = { docId: this.spaceId, bin: rootUpdate, timestamp };
+      await trx
+        .objectStore('updates')
+        .add({ docId: this.spaceId, bin: rootUpdate, createdAt: timestamp });
+      await clocks.put({ docId: this.spaceId, timestamp });
+      await trx.objectStore('localDeletions').add({ docId });
+    }
     const idx = trx.objectStore('updates').index('docId');
     const iter = idx.iterate(IDBKeyRange.only(docId));
 
@@ -184,11 +232,19 @@ export class IndexedDBDocStorage extends DocStorageBase<IDBConnectionOptions> {
       await peers.put({ ...root, cacheToken: (root.cacheToken ?? 0) + 1 });
     }
     await trx.done;
+    if (change) {
+      this.emit('update', change);
+      this.channel.postMessage({
+        type: 'update',
+        update: change,
+      } satisfies ChannelMessage);
+    }
     this.emit('delete', docId);
     this.channel.postMessage({
       type: 'delete',
       docId,
     } satisfies ChannelMessage);
+    return change?.timestamp ?? null;
   }
 
   override async getDocTimestamps(after: Date = new Date(0)) {

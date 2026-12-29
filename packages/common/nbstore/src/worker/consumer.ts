@@ -193,10 +193,17 @@ export class StoreManagerConsumer {
           endpoint: key,
         });
       },
-      'realtime.request': ({ endpoint, op, input, timeoutMs }) =>
-        this.getRealtimeManager(endpoint).request(op, input, { timeoutMs }),
-      'realtime.subscribe': ({ endpoint, topic, input }) =>
-        this.getRealtimeManager(endpoint).subscribe(topic, input),
+      'realtime.request': ({ endpoint, op, input, timeoutMs }, { signal }) =>
+        this.getRealtimeManager(endpoint).request(op, input, {
+          timeoutMs,
+          signal,
+        }),
+      'realtime.subscribe': ({ endpoint, topic, input, endOnDisconnect }) =>
+        this.getRealtimeManager(endpoint).subscribe(
+          topic,
+          input,
+          endOnDisconnect
+        ),
       'realtime.status': payload =>
         this.getRealtimeManager(payload?.endpoint).getStatus(),
       'realtime.dispose': ({ endpoint }) => {

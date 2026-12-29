@@ -61,6 +61,8 @@ export const WorkbenchRoot = memo(() => {
 
   useEffect(() => {
     workbench.updateBasename(basename);
+    workbench.routerReady$.next(true);
+    return () => workbench.routerReady$.next(false);
   }, [basename, workbench]);
 
   return (

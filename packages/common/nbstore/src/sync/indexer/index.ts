@@ -39,7 +39,8 @@ import { MANUALLY_STOP, throwIfAborted } from '../../utils/throw-if-aborted';
 import type { PeerStorageOptions } from '../types';
 import { crawlingDocData } from './crawler';
 
-export type IndexerPreferOptions = 'local' | 'remote';
+// A caller merging local and remote hits must know when one source is absent.
+export type IndexerPreferOptions = 'local' | 'remote' | 'require-remote';
 
 // Rows that no later worker may reuse. The plugin index gives reusable rows a
 // version that builds without plugin support do not know, so they rebuild them.
@@ -726,6 +727,17 @@ export class IndexerSyncImpl implements IndexerSync {
   private async tryNativeCrawlDocData(docId: string) {
     try {
       const result = await this.doc.crawlDocData?.(docId);
+      // affine_doc_loader 0.5.1 omits table references and includes
+      // database cells kept for Undo. Use the live rows and columns from
+      // the JS reader for notes where either can change a reference.
+      if (
+        result?.blocks.some(
+          block =>
+            block.flavour === 'affine:table' ||
+            (block.flavour === 'affine:database' && block.refDocId?.length)
+        )
+      )
+        return null;
       if (result) {
         return {
           title: result.title,
@@ -846,6 +858,18 @@ export class IndexerSyncImpl implements IndexerSync {
     })
   );
 
+  private selectStorage(
+    remote: IndexerStorage | undefined,
+    prefer?: IndexerPreferOptions
+  ) {
+    if (prefer === 'require-remote' && !remote) {
+      throw new Error('Remote index unavailable');
+    }
+    return (prefer === 'remote' || prefer === 'require-remote') && remote
+      ? remote
+      : this.indexer;
+  }
+
   async search<T extends keyof IndexerSchema, const O extends SearchOptions<T>>(
     table: T,
     query: Query<T>,
@@ -873,8 +897,7 @@ export class IndexerSyncImpl implements IndexerSync {
   ): Observable<SearchResult<T, O>> {
     return combineLatest([this.remote$, this.inventory$]).pipe(
       switchMap(([remote, inventory]) => {
-        const storage =
-          options?.prefer === 'remote' && remote ? remote : this.indexer;
+        const storage = this.selectStorage(remote, options?.prefer);
         const scopedQuery =
           storage === this.indexer
             ? this.visibleQuery(query, inventory)
@@ -901,8 +924,7 @@ export class IndexerSyncImpl implements IndexerSync {
   ): Observable<AggregateResult<T, O>> {
     return combineLatest([this.remote$, this.inventory$]).pipe(
       switchMap(([remote, inventory]) => {
-        const storage =
-          options?.prefer === 'remote' && remote ? remote : this.indexer;
+        const storage = this.selectStorage(remote, options?.prefer);
         const scopedQuery =
           storage === this.indexer
             ? this.visibleQuery(query, inventory)

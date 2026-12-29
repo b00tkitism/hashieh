@@ -249,6 +249,13 @@ export class RangeBinding {
 
     // range is in a non-editable element
     // ex. placeholder
+    // Clearing the editor selection can synchronously remove or replace
+    // this range, for example when an equation popup loses focus.
+    const clearNativeRange = () => {
+      if (selection.rangeCount && selection.getRangeAt(0) === range) {
+        selection.removeRange(range);
+      }
+    };
     const isRangeOutNotEditable =
       range.startContainer instanceof HTMLElement &&
       range.startContainer.contentEditable === 'false' &&
@@ -259,7 +266,7 @@ export class RangeBinding {
       this.selectionManager.clear(['text']);
 
       // force clear native selection to break inline editor input
-      selection.removeRange(range);
+      clearNativeRange();
       return;
     }
 
@@ -285,7 +292,7 @@ export class RangeBinding {
       this._prevTextSelection = null;
       this.selectionManager.clear(['text']);
 
-      selection.removeRange(range);
+      clearNativeRange();
       return;
     }
 

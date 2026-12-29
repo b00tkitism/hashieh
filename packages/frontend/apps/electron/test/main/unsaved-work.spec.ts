@@ -17,6 +17,7 @@ const {
   confirmDiscardUnsavedWork,
   flushPluginWork,
   guardUnsavedWork,
+  hasPendingWork,
   setUnsavedWork,
 } = await import('../../src/main/windows-manager/unsaved-work');
 
@@ -44,6 +45,29 @@ function renderer(destroyed = false) {
 beforeEach(() => {
   all.length = 0;
   showMessageBoxSync.mockReset().mockReturnValue(KEEP);
+});
+
+test('extension close stays blocked by unfinished writers, requests, local edits or unstored notes', () => {
+  const { contents } = renderer();
+  expect(hasPendingWork(contents)).toBe(false);
+  for (const work of [
+    true,
+    { plugins: [], flush: true },
+    { plugins: ['Draft'], flush: false },
+    { unstored: true },
+    { drafts: true },
+  ]) {
+    setUnsavedWork(contents, work);
+    expect(hasPendingWork(contents)).toBe(true);
+    setUnsavedWork(contents, false);
+    setUnsavedWork(contents, { plugins: [], flush: false });
+    setUnsavedWork(contents, { unstored: false });
+    if (typeof work === 'object' && 'drafts' in work)
+      expect(hasPendingWork(contents)).toBe(true);
+    setUnsavedWork(contents, { drafts: false });
+    expect(hasPendingWork(contents)).toBe(false);
+  }
+  expect(showMessageBoxSync).not.toHaveBeenCalled();
 });
 
 test('nothing is asked while every request is saved', () => {

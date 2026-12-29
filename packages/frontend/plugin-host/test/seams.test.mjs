@@ -110,8 +110,14 @@ const seams = {
   '../../blocksuite/framework/store/src/transfer-hooks.ts': [
     'beforeReplace',
     'afterCopy',
+    'beforeTextSplit',
   ],
-  'plugin-host/src/runtime.tsx': ['beforeReplace', 'afterCopy', 'afterRebuild'],
+  'plugin-host/src/runtime.tsx': [
+    'beforeReplace',
+    'afterCopy',
+    'afterRebuild',
+    'beforeTextSplit',
+  ],
   'core/src/modules/peek-view/view/doc-preview/doc-peek-view.tsx': [
     'PluginDocument',
   ],
@@ -203,6 +209,15 @@ for (const file of [
   'inlines/reference/src/reference-node/configs/toolbar.ts',
 ]) {
   seams['../../blocksuite/affine/' + file] = ['deleteReplacedBlocks'];
+}
+for (const file of [
+  'blocks/paragraph/src/commands/split-paragraph.ts',
+  'blocks/paragraph/src/paragraph-keymap.ts',
+  'blocks/list/src/commands/split-list.ts',
+  'blocks/callout/src/commands/split-callout.ts',
+]) {
+  const key = '../../blocksuite/affine/' + file;
+  seams[key] = [...(seams[key] ?? []), 'captureTextSplit'];
 }
 // Every command that joins the text of a block to another block.
 for (const file of [

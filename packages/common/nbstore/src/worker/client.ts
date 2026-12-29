@@ -62,12 +62,14 @@ type RealtimeWorkerClient = {
       op: Op;
       input: RealtimeRequestInputOf<Op>;
       timeoutMs?: number;
-    }
+    },
+    signal?: AbortSignal
   ): Promise<RealtimeRequestOutputOf<Op>>;
   ob$<Topic extends RealtimeTopicName>(
     name: 'realtime.subscribe',
     payload: {
       endpoint?: string;
+      endOnDisconnect?: boolean;
       topic: Topic;
       input: RealtimeTopicInputOf<Topic>;
     }
@@ -217,6 +219,8 @@ export class RealtimeClient {
     input: RealtimeRequestInputOf<Op>,
     options?: { endpoint?: string; timeoutMs?: number; signal?: AbortSignal }
   ): Promise<RealtimeRequestOutputOf<Op>> {
+    if (options?.signal?.aborted) return Promise.reject(realtimeAbortError(op));
+    const cancellation = options?.signal && new AbortController();
     const request = (this.client as unknown as RealtimeWorkerClient).call(
       'realtime.request',
       {
@@ -224,17 +228,19 @@ export class RealtimeClient {
         op,
         input,
         timeoutMs: options?.timeoutMs,
-      }
+      },
+      cancellation?.signal
     );
     if (!options?.signal) {
       return request;
     }
-    if (options.signal.aborted) {
-      return Promise.reject(realtimeAbortError(op));
-    }
     let abortHandler: (() => void) | undefined;
     const aborted = new Promise<never>((_resolve, reject) => {
-      abortHandler = () => reject(realtimeAbortError(op));
+      abortHandler = () => {
+        const error = realtimeAbortError(op);
+        reject(error);
+        cancellation?.abort(error);
+      };
       options.signal?.addEventListener('abort', abortHandler, { once: true });
     });
     return Promise.race([request, aborted]).finally(() => {
@@ -247,12 +253,13 @@ export class RealtimeClient {
   subscribe<Topic extends RealtimeTopicName>(
     topic: Topic,
     input: RealtimeTopicInputOf<Topic>,
-    options?: { endpoint?: string }
+    options?: { endpoint?: string; endOnDisconnect?: boolean }
   ): Observable<RealtimeTopicEventOf<Topic> | RealtimeSubscriptionReady> {
     return (this.client as unknown as RealtimeWorkerClient).ob$(
       'realtime.subscribe',
       {
         endpoint: options?.endpoint,
+        ...(options?.endOnDisconnect ? { endOnDisconnect: true } : {}),
         topic,
         input,
       }
@@ -303,6 +310,31 @@ export class StoreClient {
   readonly blobFrontend: BlobFrontend;
   readonly awarenessFrontend: AwarenessFrontend;
   readonly indexerFrontend: IndexerFrontend;
+
+  refusedDelivery(
+    request: {
+      workspaceId: string;
+      accountId: string;
+      docId: string;
+      reason: string;
+      ticket?: string;
+    },
+    signal: AbortSignal
+  ) {
+    return this.client.call('docSync.refusedDelivery', request, signal);
+  }
+
+  retryWorkspaceInventory(
+    workspaceId: string,
+    accountId: string,
+    signal: AbortSignal
+  ) {
+    return this.client.call(
+      'docSync.retryWorkspaceInventory',
+      { workspaceId, accountId },
+      signal
+    );
+  }
 
   enableBatterySaveMode(): Promise<void> {
     return this.client.call('sync.enableBatterySaveMode');

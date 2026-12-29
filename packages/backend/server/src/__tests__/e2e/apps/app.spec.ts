@@ -145,3 +145,57 @@ e2e('should get current user', async t => {
   t.truthy(res.currentUser);
   t.is(res.currentUser!.id, user.id);
 });
+
+e2e(
+  'service events and public submissions have their own bounded request readers',
+  async t => {
+    const module = await Test.createTestingModule({}).compile();
+    const http = module.createNestApplication<NestExpressApplication>({
+      logger: false,
+      rawBody: true,
+    });
+    configureBodyParsers(http, '/affine/');
+    http.use((req: RawBodyRequest<Request>, res: Response) =>
+      res.json({
+        raw: req.rawBody?.length ?? 0,
+        signed: Buffer.isBuffer(req.body) && req.rawBody?.equals(req.body),
+        title: req.body?.title,
+      })
+    );
+    await http.init();
+    await http.listen(0);
+    try {
+      for (const [suffix, limit, body] of [
+        ['events/test', 32768, { status: 'invalid' }],
+        ['submissions', 16384, { accepted: false }],
+      ] as const) {
+        const path = '/affine/api/extension-' + suffix;
+        const send = (content: string, type = 'application/json') =>
+          request(http.getHttpServer())
+            .post(path)
+            .set('content-type', type)
+            .send(content);
+        const input = JSON.stringify({ title: 'نمونه' });
+        const padded = input + ' '.repeat(limit - Buffer.byteLength(input));
+        const ok = await send(padded);
+        t.is(ok.status, 200);
+        t.is(ok.body.raw, limit);
+        t.is(ok.body.signed, suffix === 'events/test');
+        if (suffix === 'submissions') t.is(ok.body.title, 'نمونه');
+        for (const res of [
+          await send(padded + ' '),
+          await send('wrong type', 'text/plain'),
+          await send(input).set('content-encoding', 'gzip'),
+        ]) {
+          t.is(res.status, 400);
+          t.is(res.headers['cache-control'], 'no-store');
+          t.deepEqual(res.body, body);
+        }
+        if (suffix === 'submissions')
+          t.deepEqual((await send('{"incomplete":')).body, body);
+      }
+    } finally {
+      await http.close();
+    }
+  }
+);

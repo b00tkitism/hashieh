@@ -345,6 +345,7 @@ export const ListViewDoc = ({ docId }: DocListItemProps) => {
           />
         </div>
         <div className={styles.listSpace} />
+        {contextValue.extensions?.values(docId, false)}
         <ListViewProperties docId={docId} />
         {quickActions.map(action => {
           return (
@@ -414,6 +415,7 @@ export const CardViewDoc = ({ docId }: DocListItemProps) => {
           )}
         </header>
         <DocPreview id={docId} className={styles.cardPreviewContainer} />
+        {contextValue.extensions?.values(docId, true)}
         <CardViewProperties docId={docId} />
       </li>
     </ContextMenu>

@@ -19,6 +19,7 @@ import { nanoid } from 'nanoid';
 import { catchError, filter, first, of, Subject, switchMap, tap } from 'rxjs';
 
 import { RealtimeLiveQuery } from '../../cloud/realtime/live-query';
+import { DesktopApiService } from '../../desktop-api';
 import { type DocDisplayMetaService } from '../../doc-display-meta';
 import { GlobalContextService } from '../../global-context';
 import type { SnapshotHelper } from '../services/snapshot-helper';
@@ -53,6 +54,15 @@ export class DocCommentEntity extends Entity<{
     private readonly docDisplayMetaService: DocDisplayMetaService
   ) {
     super();
+    const desktop = this.framework.getOptional(DesktopApiService);
+    if (desktop)
+      this.disposables.push(
+        desktop.commentDrafts.track(
+          this.pendingComment$,
+          this.pendingReply$,
+          this.editingDraft$
+        )
+      );
   }
   private readonly store = this.framework.createEntity(DocCommentStore, {
     docId: this.props.docId,
@@ -84,6 +94,9 @@ export class DocCommentEntity extends Entity<{
   private readonly commentResolved$ = new Subject<CommentId>();
   private readonly commentDeleted$ = new Subject<CommentId>();
   readonly commentHighlighted$ = new LiveData<CommentId | null>(null);
+  // A link opens the thread without starting a reply. Editor selection can
+  // be cleared while changing modes and is independent of this request.
+  readonly revealedComment$ = new LiveData<{ id: CommentId } | null>(null);
 
   private readonly liveQuery = new RealtimeLiveQuery({
     request: () => this.store.listCommentChanges({ after: this.startCursor }),
@@ -434,6 +447,8 @@ export class DocCommentEntity extends Entity<{
   }
 
   highlightComment(id: CommentId | null): void {
+    if (id && id !== this.revealedComment$.value?.id)
+      this.revealedComment$.next(null);
     this.commentHighlighted$.next(id);
   }
 
@@ -687,6 +702,7 @@ export class DocCommentEntity extends Entity<{
     this.commentResolved$.complete();
     this.commentDeleted$.complete();
     this.commentHighlighted$.complete();
+    this.revealedComment$.complete();
     super.dispose();
   }
 }

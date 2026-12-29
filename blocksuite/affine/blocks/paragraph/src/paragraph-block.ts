@@ -49,6 +49,24 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
   private readonly _displayPlaceholder = signal(false);
 
   private readonly _readonlyCollapsed = signal(false);
+  private readonly _expandedByNavigation = signal(false);
+
+  get sectionCollapsed() {
+    return (
+      !this._expandedByNavigation.value &&
+      (this.store.readonly
+        ? this._readonlyCollapsed.value
+        : this.model.props.collapsed$.value)
+    );
+  }
+
+  /** Reveal a result without writing another reader's folding preferences. */
+  expandForNavigation() {
+    if (this.sectionCollapsed) {
+      this._expandedByNavigation.value = true;
+      this.requestUpdate();
+    }
+  }
 
   private _inlineRangeProvider: InlineRangeProvider | null = null;
 
@@ -192,17 +210,15 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
 
     this.disposables.add(
       effect(() => {
-        if (this.store.readonly$.value) {
-          this._setReadonlyCollapsed(this.model.props.collapsed$.value);
-        }
+        const collapsed = this.model.props.collapsed$.value;
+        this._expandedByNavigation.value = false;
+        if (this.store.readonly$.value) this._setReadonlyCollapsed(collapsed);
       })
     );
 
     this.disposables.add(
       effect(() => {
-        const collapsed = this.store.readonly
-          ? this._readonlyCollapsed.value
-          : this.model.props.collapsed$.value;
+        const collapsed = this.sectionCollapsed;
         // reset text selection when selected block is collapsed
         if (this.model.props.type$.value.startsWith('h') && collapsed) {
           const collapsedSiblings = this.collapsedSiblings;
@@ -258,18 +274,20 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
     )}`;
 
     const { type$ } = this.model.props;
-    const collapsed = this.store.readonly
-      ? this._readonlyCollapsed.value
-      : this.model.props.collapsed;
+    const collapsed = this.sectionCollapsed;
     const collapsedSiblings = this.collapsedSiblings;
     const canCollapse = collapsedSiblings.some(sibling => !sibling.isUnknown);
 
     let style = html``;
-    if (this.model.props.type$.value.startsWith('h') && collapsed) {
+    // The styles live in light DOM. Only this view's folded heading
+    // should hide its following siblings when the note is open twice.
+    const folded = this.model.props.type$.value.startsWith('h') && collapsed;
+    this.toggleAttribute('data-outline-folded', folded);
+    if (folded) {
       const collapsedSiblingStyles = collapsedSiblings
         .map(
           sibling => `
-            [data-block-id="${sibling.id}"] {
+            [data-block-id="${CSS.escape(this.model.id)}"][data-outline-folded] ~ [data-block-id="${CSS.escape(sibling.id)}"] {
               display: none !important;
             }
           `
@@ -339,6 +357,11 @@ export class ParagraphBlockComponent extends CaptionedBlockComponent<ParagraphBl
                     .collapsed=${collapsed}
                     .controls=${childrenId}
                     .updateCollapsed=${(value: boolean) => {
+                      if (this._expandedByNavigation.value) {
+                        this._expandedByNavigation.value = false;
+                        this.requestUpdate();
+                        return;
+                      }
                       if (this.store.readonly) {
                         this._setReadonlyCollapsed(value);
                       } else {

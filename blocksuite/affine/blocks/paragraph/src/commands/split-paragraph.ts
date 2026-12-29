@@ -5,6 +5,7 @@ import {
 } from '@blocksuite/affine-rich-text';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import { type Command, TextSelection } from '@blocksuite/std';
+import { captureTextSplit } from '@blocksuite/store';
 
 export const splitParagraphCommand: Command<
   {
@@ -56,6 +57,7 @@ export const splitParagraphCommand: Command<
 
   if (model.firstChild()) {
     store.captureSync();
+    const finish = captureTextSplit(store, model.id, splitIndex, splitLength);
     const right = model.props.text.split(splitIndex, splitLength);
     const id = store.addBlock(
       model.flavour,
@@ -66,6 +68,7 @@ export const splitParagraphCommand: Command<
       model,
       0
     );
+    finish(id);
     focusTextModel(std, id);
     return next({ paragraphConvertedId: id });
   }
@@ -75,6 +78,7 @@ export const splitParagraphCommand: Command<
   const index = parent.children.indexOf(model);
   if (index < 0) return;
   store.captureSync();
+  const finish = captureTextSplit(store, model.id, splitIndex, splitLength);
   const right = model.props.text.split(splitIndex, splitLength);
   const id = store.addBlock(
     model.flavour,
@@ -85,6 +89,7 @@ export const splitParagraphCommand: Command<
     parent,
     index + 1
   );
+  finish(id);
   focusTextModel(std, id);
   return next({ paragraphConvertedId: id });
 };

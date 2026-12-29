@@ -1,9 +1,10 @@
 import { SignalWatcher, WithDisposable } from '@blocksuite/global/lit';
 import { ShadowlessElement } from '@blocksuite/std';
 import { computed, signal } from '@preact/signals-core';
-import { css } from 'lit';
+import { css, html } from 'lit';
 import { property } from 'lit/decorators.js';
 
+import { dataViewMenuButton } from '../../../core/action-menu.js';
 import { renderUniLit } from '../../../core/index.js';
 import type {
   CellRenderProps,
@@ -135,12 +136,13 @@ export class TableViewCellContainer extends SignalWatcher(
       selectCurrentCell: this.selectCurrentCell,
     };
 
-    return renderUniLit(view, props, {
+    const rendererContent = renderUniLit(view, props, {
       ref: this._cell$,
       style: {
         display: 'contents',
       },
     });
+    return html`${rendererContent}${this.view.readonly$.value ? dataViewMenuButton(this.view, this.rowId, this.columnId, this.isEditing$.value) : undefined}`;
   }
 
   @property({ attribute: false })

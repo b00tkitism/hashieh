@@ -2,6 +2,7 @@ import type { TableBlockModel } from '@blocksuite/affine/model';
 import {
   generateFractionalIndexingKeyBetween,
   keepHiddenBlocks,
+  orderedTableLines,
 } from '@blocksuite/affine/shared/utils';
 import {
   type BlockModel,
@@ -73,26 +74,22 @@ type Table = {
   cells: Record<string, { text: { delta: DeltaInsert[] } }>;
 };
 
-const sorted = <T extends { order: string }>(items: Record<string, T>) =>
-  Object.values(items).sort((a, b) =>
-    a.order < b.order ? -1 : a.order > b.order ? 1 : 0
-  );
-
 /** The rows and columns of a table, in the order in which Markdown shows them. */
 export function getTablePositions({ props }: TableBlockModel): TablePositions {
-  const inMarkdown = <T extends { order: string }>(items: Record<string, T>) =>
-    Object.values(items).sort((a, b) => a.order.localeCompare(b.order));
   return {
-    rowIds: inMarkdown(props.rows).map(({ rowId }) => rowId),
-    columnIds: inMarkdown(props.columns).map(({ columnId }) => columnId),
+    rowIds: orderedTableLines(props.rows, 'rowId').map(({ rowId }) => rowId),
+    columnIds: orderedTableLines(props.columns, 'columnId').map(
+      ({ columnId }) => columnId
+    ),
   };
 }
 
 /** The cells of a table by position. Its row and column IDs are random. */
 function getCells({ props }: BlockSnapshot) {
   const { rows, columns, cells } = props as unknown as Table;
-  return sorted(rows).map(({ rowId }) =>
-    sorted(columns).map(
+  const sortedColumns = orderedTableLines(columns, 'columnId');
+  return orderedTableLines(rows, 'rowId').map(({ rowId }) =>
+    sortedColumns.map(
       ({ columnId }) => cells[`${rowId}:${columnId}`]?.text?.delta ?? []
     )
   );
@@ -223,13 +220,15 @@ export class MovedBlocks {
       this._added.push({ id, snapshot, content });
       return;
     }
+    // Restore annotations against the final native text. _setText can
+    // replace every Yjs item even when the visible characters are identical.
+    this._setText(model, snapshot, removed.text);
     const { data } = removed;
     if (data) {
       store.transact(() =>
         transferHooks.afterRebuild.forEach(fn => fn(store.spaceDoc, id, data))
       );
     }
-    this._setText(model, snapshot, removed.text);
     removed.nested.forEach(id => {
       const block = store.getModelById(id);
       if (block && store.schema.isValid(block.flavour, model.flavour)) {
@@ -700,15 +699,17 @@ function updateTable(
   );
   const rowIds = place(
     props.rows,
+    'rowId',
     table.rowIds,
-    sorted(next.rows).map(({ rowId }) => rowId),
+    orderedTableLines(next.rows, 'rowId').map(({ rowId }) => rowId),
     rowMatches,
     (rowId, order) => ({ rowId, order })
   );
   const columnIds = place(
     props.columns,
+    'columnId',
     table.columnIds,
-    sorted(next.columns).map(({ columnId }) => columnId),
+    orderedTableLines(next.columns, 'columnId').map(({ columnId }) => columnId),
     columnMatches,
     (columnId, order) => ({ columnId, order })
   );
@@ -730,9 +731,10 @@ function updateTable(
     })
   );
   // Including the rows and columns that somebody else added.
+  const columns = orderedTableLines(props.columns, 'columnId');
   const keys = new Set(
-    Object.keys(props.rows).flatMap(rowId =>
-      Object.keys(props.columns).map(columnId => `${rowId}:${columnId}`)
+    orderedTableLines(props.rows, 'rowId').flatMap(({ rowId }) =>
+      columns.map(({ columnId }) => `${rowId}:${columnId}`)
     )
   );
   keys.forEach(key => {
@@ -748,8 +750,9 @@ function updateTable(
  * removes. `shown` are the IDs that it had when it was converted to Markdown.
  * Returns the ID for each new position, unless somebody deleted it since then.
  */
-function place<T extends { order: string }>(
+function place<T extends { order: string; rowId?: string; columnId?: string }>(
   items: Record<string, T>,
+  field: 'rowId' | 'columnId',
   shown: string[],
   added: string[],
   matches: Map<number, number>,
@@ -764,12 +767,14 @@ function place<T extends { order: string }>(
     const match = matches.get(i);
     if (match !== undefined) {
       const id = shown[match];
-      if (!items[id]) return undefined;
+      if (items[id]?.[field] !== id || !items[id]?.order) return undefined;
       previous = items[id].order;
       return id;
     }
     const after = previous;
-    const next = sorted(items).find(({ order }) => !after || order > after);
+    const next = orderedTableLines(items, field).find(
+      ({ order }) => !after || order > after
+    );
     previous = generateFractionalIndexingKeyBetween(after, next?.order ?? null);
     items[newId] = create(newId, previous);
     return newId;

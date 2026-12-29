@@ -103,7 +103,7 @@ const snapshotFetcher = async (
 // TODO(@Peng): fix references to the page (the referenced page will shown as deleted)
 // if we simply clone the current workspace, it maybe time consuming right?
 // assume the workspace is a cloud workspace since the history feature is only enabled for cloud workspace
-const createShellWorkspace = (
+export const createShellWorkspace = (
   workspaceId: string,
   pageDocId: string,
   timestampMs: number,

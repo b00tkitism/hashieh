@@ -7,6 +7,7 @@ import { css } from 'lit';
 import { property } from 'lit/decorators.js';
 import { html } from 'lit/static-html.js';
 
+import { dataViewMenuButton } from '../../../core/action-menu.js';
 import type {
   CellRenderProps,
   DataViewCellLifeCycle,
@@ -136,7 +137,7 @@ export class KanbanCell extends SignalWatcher(
       ref: this._cell,
       class: 'kanban-cell',
       style: { display: 'block', flex: '1', overflow: 'hidden' },
-    })}`;
+    })}${dataViewMenuButton(this.view, this.cardId, this.column.id, this.isEditing$.value)}`;
   }
 
   renderIcon() {

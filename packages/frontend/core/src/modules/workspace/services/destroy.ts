@@ -17,6 +17,6 @@ export class WorkspaceDestroyService extends Service {
       throw new Error(`Unknown workspace flavour: ${metadata.flavour}`);
     }
     await provider.deleteWorkspace(metadata.id);
-    await deletePluginData(metadata.id);
+    await deletePluginData(metadata.id, metadata.flavour === 'local');
   };
 }

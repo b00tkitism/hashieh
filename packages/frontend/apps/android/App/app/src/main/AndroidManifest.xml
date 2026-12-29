@@ -44,7 +44,14 @@
                     android:scheme="affine" />
             </intent-filter>
 
-            <!-- Sign-ins that editor plugins start: affine://plugin/ID/callback -->
+            <!-- A single user-shared stream. No storage or directory permission. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+            <!-- Sign-ins and reviewed command links, isolated from authentication. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 

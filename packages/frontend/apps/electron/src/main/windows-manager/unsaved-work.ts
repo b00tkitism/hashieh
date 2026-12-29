@@ -9,6 +9,8 @@ import { dialog, type WebContents, webContents } from 'electron';
 type Work = {
   /** AI requests. */
   requests?: boolean;
+  /** Native comments, replies or edits still held by this renderer. */
+  drafts?: boolean;
   /** What each plugin would lose, in words for the user. */
   plugins?: string[];
   /**
@@ -22,6 +24,7 @@ type Work = {
 export type UnsavedWork =
   | boolean
   | { plugins: string[]; flush: boolean }
+  | { drafts: boolean }
   | { unstored: boolean };
 const reported = new WeakMap<WebContents, Work>();
 const approved = new WeakSet<WebContents>();
@@ -38,12 +41,14 @@ export function setUnsavedWork(contents: WebContents, value: UnsavedWork) {
   const work =
     typeof value !== 'object'
       ? { requests: value === true }
-      : 'unstored' in value
-        ? { unstored: value.unstored === true }
-        : {
-            plugins: value.plugins.filter(label => typeof label === 'string'),
-            flush: value.flush === true,
-          };
+      : 'drafts' in value
+        ? { drafts: value.drafts === true }
+        : 'unstored' in value
+          ? { unstored: value.unstored === true }
+          : {
+              plugins: value.plugins.filter(label => typeof label === 'string'),
+              flush: value.flush === true,
+            };
   reported.set(contents, { ...reported.get(contents), ...work });
 }
 
@@ -51,6 +56,13 @@ const isUnsaved = (contents: WebContents) => {
   const work = reported.get(contents);
   return !!work?.requests || !!work?.unstored || !!work?.plugins?.length;
 };
+
+/** A programmatic close cannot discard an uncommitted edit or bypass
+ * the ordinary interactive close flow for in-progress work. */
+export function hasPendingWork(contents: WebContents) {
+  const work = reported.get(contents);
+  return isUnsaved(contents) || !!work?.flush || !!work?.drafts;
+}
 
 function question(holding: readonly WebContents[]) {
   const works = holding.map(contents => reported.get(contents));
@@ -115,7 +127,8 @@ export function confirmDiscardUnsavedWork(
 
 function approve(contents: WebContents) {
   // The page can still have changes to flush.
-  reported.set(contents, { flush: reported.get(contents)?.flush });
+  const work = reported.get(contents);
+  reported.set(contents, { flush: work?.flush, drafts: work?.drafts });
   approved.add(contents);
 }
 

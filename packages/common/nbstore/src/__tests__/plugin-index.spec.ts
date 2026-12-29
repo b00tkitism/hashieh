@@ -547,6 +547,99 @@ test('a provider is asked for every block type that it names', async () => {
   expect(notes.rows.text('note')).toContain('from callout');
 });
 
+test('native tables with text only in the native projection keep cell references', async () => {
+  const notes = await library(['note'], () => {
+    const page = block('affine:page', 'page');
+    page.set('prop:title', new YText('Schedule'));
+    page.set('sys:children', YArray.from(['body']));
+    const body = block('affine:note', 'body');
+    body.set('sys:children', YArray.from(['table']));
+    const table = block('affine:table', 'table');
+    const text = new YText();
+    text.insert(0, ' ', {
+      reference: { type: 'LinkedPage', pageId: 'visible' },
+    });
+    table.set('prop:cells.r:c.text', text);
+    return [
+      ['page', page],
+      ['body', body],
+      ['table', table],
+    ];
+  });
+  notes.native.push({
+    blockId: 'table',
+    flavour: 'affine:table',
+    content: [' '],
+  });
+  const { sync } = notes.start();
+  await settled(sync);
+  const item = notes.rows.blocks
+    .get('note')
+    ?.find(row => row.get('blockId') === 'table');
+  expect(item?.fields.get('refDocId')).toEqual(['visible']);
+  expect(item?.fields.get('ref')).toEqual(['{"docId":"visible"}']);
+});
+
+test('native database links exclude the cells of removed columns when the native parser retained them', async () => {
+  const notes = await library(['note'], () => {
+    const page = block('affine:page', 'page');
+    page.set('prop:title', new YText('Schedule'));
+    page.set('sys:children', YArray.from(['body']));
+    const body = block('affine:note', 'body');
+    body.set('sys:children', YArray.from(['db']));
+    const database = block('affine:database', 'db');
+    database.set('sys:children', YArray.from(['row']));
+    database.set('prop:title', new YText('Info'));
+    database.set(
+      'prop:columns',
+      YArray.from([
+        new YMap([
+          ['id', 'live'],
+          ['type', 'rich-text'],
+        ]),
+      ])
+    );
+    const cell = (pageId: string) => {
+      const text = new YText();
+      text.insert(0, ' ', { reference: { type: 'LinkedPage', pageId } });
+      return new YMap([['value', text]]);
+    };
+    const row = block('affine:paragraph', 'row');
+    row.set('prop:text', new YText('source'));
+    database.set(
+      'prop:cells',
+      new YMap([
+        [
+          'row',
+          new YMap([
+            ['live', cell('visible')],
+            ['removed', cell('old')],
+          ]),
+        ],
+      ])
+    );
+    return [
+      ['page', page],
+      ['body', body],
+      ['db', database],
+      ['row', row],
+    ];
+  });
+  notes.native.push({
+    blockId: 'db',
+    flavour: 'affine:database',
+    refDocId: ['visible', 'old'],
+    refInfo: ['{"docId":"visible"}', '{"docId":"old"}'],
+  });
+  const { sync } = notes.start();
+  await settled(sync);
+  const item = notes.rows.blocks
+    .get('note')
+    ?.find(row => row.get('blockId') === 'db');
+  expect(item?.fields.get('refDocId')).toEqual(['visible']);
+  expect(item?.fields.get('ref')).toEqual(['{"docId":"visible"}']);
+});
+
 test('a block that only the native crawler passes on is not added again', async () => {
   const flavour = 'affine:embed-iframe';
   const notes = await library(['note'], () => [

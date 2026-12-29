@@ -23,7 +23,8 @@ import {
 } from '../db';
 import { createNode } from './node-builder';
 
-const SQLITE_INDEXER_VERSION_OFFSET = 2;
+// Rebuild links without cells from removed database columns and rows.
+const SQLITE_INDEXER_VERSION_OFFSET = 3;
 const NATIVE_INDEXER_MAX_LIMIT = 0xffffffff;
 
 export class SqliteIndexerStorage extends IndexerStorageBase {

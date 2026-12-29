@@ -11,6 +11,7 @@ import type { AwarenessRecord } from '../storage/awareness';
 import { Sync } from '../sync';
 import type { PeerStorageOptions } from '../sync/types';
 import { MANUALLY_STOP } from '../utils/throw-if-aborted';
+import { deleteLocalTrash } from './local-trash';
 import type { StoreInitOptions, WorkerOps } from './ops';
 
 export interface StoreConsumerOptions {
@@ -21,6 +22,7 @@ export class StoreConsumer {
   private storages: PeerStorageOptions<SpaceStorage> | null = null;
   private sync: Sync | null = null;
   private initOptions: StoreInitOptions;
+  private readonly removing = new Map<string, Promise<unknown>>();
   private readonly docWrites = new Map<Promise<unknown>, string>();
 
   get ensureLocal() {
@@ -43,6 +45,29 @@ export class StoreConsumer {
 
   get docSync() {
     return this.ensureSync.doc;
+  }
+
+  private cloudWorkspace(workspaceId: string, accountId: string) {
+    const stores = this.storages;
+    const remotes = stores?.remotes;
+    const cloud = Object.values(remotes ?? {})
+      .map(remote => remote.get('doc'))
+      .filter(
+        (remote): remote is CloudDocStorage => remote instanceof CloudDocStorage
+      );
+    const remote = cloud[0];
+    if (
+      !stores ||
+      !remote ||
+      cloud.length !== 1 ||
+      this.docStorage.spaceId !== workspaceId ||
+      !remote.matchesWorkspace(workspaceId, accountId)
+    )
+      throw new Error('No matching workspace');
+    return {
+      remote,
+      current: () => this.storages === stores && stores.remotes === remotes,
+    };
   }
 
   get blobStorage() {
@@ -250,6 +275,8 @@ export class StoreConsumer {
       'docStorage.getDocDiff': ({ docId, state }) =>
         this.docStorage.getDocDiff(docId, state),
       'docStorage.pushDocUpdate': async ({ update, origin }) => {
+        const removal = this.removing.get(update.docId);
+        if (removal) await removal.catch(() => {});
         if (this.docSync.isDeleted(update.docId)) {
           throw Object.assign(new Error('Document was deleted'), {
             name: 'DOC_DELETED',
@@ -278,6 +305,37 @@ export class StoreConsumer {
           localOptions &&
           'flavour' in localOptions &&
           localOptions.flavour === 'local';
+        if (
+          typeof lifecycle === 'object' &&
+          lifecycle.kind === 'delete_local_trash'
+        ) {
+          if (!localWorkspace || remote || this.removing.has(docId)) {
+            throw new Error('Local Trash review unavailable');
+          }
+          const commit = async () => {
+            // Complete prior writes before comparing revisions. Hold any new
+            // writes until the decision is known, including on transaction failure.
+            const pending = Array.from(this.docWrites).filter(
+              ([, id]) => id === docId || id === this.docStorage.spaceId
+            );
+            await Promise.all(pending.map(([write]) => write));
+            const result = await deleteLocalTrash(
+              this.docStorage,
+              docId,
+              lifecycle
+            );
+            if (result.deletedDocIds)
+              await this.docSync.removeDocs(result.deletedDocIds);
+            return result;
+          };
+          const operation = commit();
+          this.removing.set(docId, operation);
+          try {
+            return await operation;
+          } finally {
+            this.removing.delete(docId);
+          }
+        }
         if (
           !remote?.applyDocLifecycle &&
           (lifecycle !== 'delete' || !localWorkspace)
@@ -357,6 +415,23 @@ export class StoreConsumer {
       'docSync.createDoc': docId => this.docSync.createDoc(docId),
       'docSync.refreshWorkspaceState': () =>
         this.docSync.refreshWorkspaceState(),
+      'docSync.retryWorkspaceInventory': ({ workspaceId, accountId }, ctx) => {
+        const { remote, current } = this.cloudWorkspace(workspaceId, accountId);
+        return remote.retryWorkspaceInventory(
+          workspaceId,
+          accountId,
+          ctx.signal,
+          current
+        );
+      },
+      'docSync.refusedDelivery': (
+        { workspaceId, accountId, docId, reason, ticket },
+        ctx
+      ) => {
+        ctx.signal.throwIfAborted();
+        const { remote } = this.cloudWorkspace(workspaceId, accountId);
+        return this.docSync.refusedDelivery(remote, docId, reason, ticket);
+      },
       'docSync.state': () => this.docSync.state$,
       'docSync.docState': docId =>
         new Observable(subscriber => {

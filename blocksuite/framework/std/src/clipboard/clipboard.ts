@@ -360,6 +360,15 @@ export class Clipboard extends LifeCycleWatcher {
     return job.sliceToSnapshot(slice);
   }
 
+  static compressSnapshot(json: string) {
+    return lz.compressToEncodedURIComponent(json);
+  }
+
+  /** Wrap a compressed native snapshot without touching the clipboard. */
+  static snapshotHTML(snapshot: string, innerHTML: string) {
+    return `<div data-blocksuite-snapshot="${snapshot}">${innerHTML}</div>`;
+  }
+
   async writeToClipboard(
     updateItems: <T extends Record<string, unknown>>(items: T) => Promise<T> | T
   ) {
@@ -404,8 +413,8 @@ export class Clipboard extends LifeCycleWatcher {
     // If there are no items, fall back to snapshot.
     if (hasInnerHTML || isEmpty) {
       const type = 'text/html';
-      const snapshot = lz.compressToEncodedURIComponent(JSON.stringify(items));
-      const html = `<div data-blocksuite-snapshot="${snapshot}">${innerHTML}</div>`;
+      const snapshot = Clipboard.compressSnapshot(JSON.stringify(items));
+      const html = Clipboard.snapshotHTML(snapshot, innerHTML);
       clipboardItems[type] = new Blob([html], { type });
     }
 

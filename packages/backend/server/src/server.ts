@@ -1,5 +1,7 @@
 import type { IncomingMessage } from 'node:http';
 
+import { incomingEventBytes } from '@affine/realtime/record-connection';
+import { submissionBytes } from '@affine/realtime/record-submissions';
 import type { RawBodyRequest } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -43,6 +45,50 @@ export function configureBodyParsers(
   while (start < end && serverPath[start] === '/') start++;
   while (end > start && serverPath[end - 1] === '/') end--;
   const serverPrefix = serverPath.slice(start, end);
+  // These two public endpoints cannot inherit the much larger blob limits.
+  // Keep the exact signed bytes. Parse submissions without passing raw input
+  // to an exception logger, even on malformed UTF-8 or JSON.
+  for (const [route, limit, submission] of [
+    ['/api/extension-events/:id', incomingEventBytes, false],
+    ['/api/extension-submissions', submissionBytes, true],
+  ] as const) {
+    const read = raw({
+      limit,
+      inflate: false,
+      type: () => true,
+      verify: (req: RawBodyRequest<IncomingMessage>, _res, buffer) => {
+        req.rawBody = buffer;
+      },
+    });
+    app.use(
+      (serverPrefix ? '/' + serverPrefix : '') + route,
+      (req: RawBodyRequest<Request>, res: Response, next: NextFunction) => {
+        if (req.method !== 'POST') return next();
+        function reject() {
+          res.header('Cache-Control', 'no-store');
+          res
+            .status(400)
+            .json(submission ? { accepted: false } : { status: 'invalid' });
+        }
+        if (!req.is('application/json') || req.header('content-encoding'))
+          return reject();
+        read(req, res, (error?: unknown) => {
+          if (error || !req.rawBody?.length || req.rawBody.length > limit)
+            return reject();
+          if (submission) {
+            try {
+              req.body = JSON.parse(
+                new TextDecoder('utf-8', { fatal: true }).decode(req.rawBody)
+              );
+            } catch {
+              return reject();
+            }
+          }
+          next();
+        });
+      }
+    );
+  }
   app.use(
     `${serverPrefix ? `/${serverPrefix}` : ''}/api/copilot/chat/:sessionId/attachments/:key`,
     raw({

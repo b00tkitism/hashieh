@@ -187,6 +187,7 @@ const MoveToTrash = ({ docId }: DocOperationProps) => {
 };
 
 export const MoreMenuContent = (props: DocOperationProps) => {
+  const { extensions } = useContext(DocExplorerContext);
   return (
     <>
       <ToggleFavorite {...props} />
@@ -195,6 +196,19 @@ export const MoreMenuContent = (props: DocOperationProps) => {
       {BUILD_CONFIG.isElectron ? <SplitView {...props} /> : null}
       <Duplicate {...props} />
       <PluginMenuItems menu="docs.context" docIds={[props.docId]} />
+      {extensions?.actions(props.docId).map(action => (
+        <MenuItem
+          key={action.key}
+          block
+          data-all-docs-action={action.key}
+          disabled={action.disabled}
+          onSelect={action.run}
+        >
+          <bdi>
+            {action.owner} · {action.title}
+          </bdi>
+        </MenuItem>
+      ))}
       <MoveToTrash {...props} />
     </>
   );

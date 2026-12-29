@@ -22,6 +22,16 @@ const isDialogWaiting = () =>
     dialog => !dialog.closest(harmless)
   );
 
+/** Asking whether a native command is available must leave dialogs intact. */
+export function canUncoverPage(scope: Pick<FrameworkProvider, 'get'>) {
+  const opened = scope.get(WorkspaceDialogService).dialogs$.value;
+  return !(
+    scope.get(GlobalDialogService).dialogs$.value.length ||
+    opened.some(({ type }) => !closable.has(type)) ||
+    isDialogWaiting()
+  );
+}
+
 /**
  * Closes what covers the page, so that the user sees what opens there. If a
  * dialog waits for an answer, this closes nothing and returns false.
@@ -30,20 +40,19 @@ export function uncoverPage(
   scope: Pick<FrameworkProvider, 'get'>,
   { keepPreview = false, keepSheet = false } = {}
 ) {
+  if (!canUncoverPage(scope)) return false;
   const service = scope.get(WorkspaceDialogService);
-  const opened = service.dialogs$.value;
-  if (
-    scope.get(GlobalDialogService).dialogs$.value.length ||
-    opened.some(({ type }) => !closable.has(type)) ||
-    isDialogWaiting()
-  ) {
-    return false;
-  }
-  for (const { id } of opened) {
+  for (const { id } of service.dialogs$.value) {
     service.close(id);
   }
   // A command chosen in the palette runs while the palette is still open.
   scope.get(QuickSearchService).quickSearch.hide();
+  // A header action may open a route or a sidebar without changing notes.
+  document
+    .querySelector<HTMLDialogElement>(
+      'dialog[data-plugin-document-header][open]'
+    )
+    ?.close();
   if (!keepSheet) {
     document
       .querySelector<HTMLDialogElement>('dialog[data-plugin-sheet]')

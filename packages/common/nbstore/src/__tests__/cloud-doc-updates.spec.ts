@@ -130,6 +130,83 @@ class FakeSocket {
 
 describe('CloudDocStorage broadcast updates', () => {
   test.each([1, 2] as const)(
+    'protocol %s reviewed deletion is never queued, downgraded or applied to another document',
+    async protocolVersion => {
+      const storage = new CloudDocStorage({
+        protocolVersion,
+        accountId: 'user',
+        id: 'ws',
+        serverBaseUrl: 'http://localhost',
+        isSelfHosted: true,
+        type: 'workspace',
+        readonlyMode: false,
+      });
+      const emitWithAck = vi.fn();
+      const timeout = vi.fn(() => ({ emitWithAck }));
+      const socket = { connected: false, volatile: { timeout } };
+      Object.defineProperty(storage, 'socket', { value: socket });
+      storage.connection.idConverter = createIdConverter('ws');
+      const review = {
+        kind: 'delete_trashed' as const,
+        accountId: 'user',
+        workspaceId: 'ws',
+        docId: 'note',
+        trashedAt: 100,
+        updatedAt: 101,
+        reviewedAt: 102,
+        rootUpdatedAt: protocolVersion === 2 ? null : 103,
+      };
+      const remove = () => storage.applyDocLifecycle('note', review);
+      await expect(remove()).rejects.toThrow('Offline');
+      socket.connected = true;
+      for (const change of [
+        { accountId: 'other' },
+        { workspaceId: 'elsewhere' },
+        { docId: 'other' },
+        { rootUpdatedAt: protocolVersion === 2 ? 103 : null },
+      ]) {
+        await expect(
+          storage.applyDocLifecycle('note', { ...review, ...change })
+        ).rejects.toThrow('Unsupported');
+      }
+      storage.connection.idConverter = createIdConverter(
+        'ws',
+        undefined,
+        new Map([['note', 'old']])
+      );
+      await expect(remove()).rejects.toThrow('Unsupported');
+      storage.connection.idConverter = createIdConverter('ws');
+      expect(emitWithAck).not.toHaveBeenCalled();
+      emitWithAck.mockResolvedValueOnce({
+        data: { timestamp: 0, stale: true },
+      });
+      expect(await remove()).toMatchObject({ stale: true });
+      emitWithAck.mockResolvedValueOnce({
+        data: { timestamp: 200, deletedDocIds: ['another-note'] },
+      });
+      await expect(remove()).rejects.toThrow('Unconfirmed');
+      emitWithAck.mockResolvedValueOnce({
+        data: { timestamp: 300, deletedDocIds: ['note'] },
+      });
+      expect(await remove()).toEqual({
+        timestamp: new Date(300),
+        deletedDocIds: ['note'],
+      });
+      expect(timeout).toHaveBeenCalledWith(10000);
+      expect(emitWithAck).toHaveBeenCalledTimes(3);
+      for (const [name, input] of emitWithAck.mock.calls) {
+        expect(name).toBe('space:doc-lifecycle');
+        expect(input).toEqual({
+          spaceType: 'workspace',
+          spaceId: 'ws',
+          docId: 'note',
+          lifecycle: review,
+        });
+      }
+    }
+  );
+
+  test.each([1, 2] as const)(
     'protocol %s accepts updates and clocks from its physical document route',
     async protocolVersion => {
       const storage = new CloudDocStorage({
@@ -275,6 +352,87 @@ describe('CloudDocStorage broadcast updates', () => {
     }
   );
 
+  test('manual legacy inventory retry only requests changed clocks from the matching active account', async () => {
+    const storage = new CloudDocStorage({
+      protocolVersion: 1,
+      accountId: 'account-1',
+      id: 'space-1',
+      serverBaseUrl: 'http://localhost',
+      isSelfHosted: true,
+      type: 'workspace',
+    });
+    storage.connection.idConverter = createIdConverter(
+      'space-1',
+      new Map([['legacy-note', 'note']]),
+      new Map([['note', 'legacy-note']])
+    );
+    const emitWithAck = vi.fn();
+    const timeout = vi.fn(() => ({ emitWithAck }));
+    const socket = { connected: true, volatile: { timeout }, emitWithAck };
+    Object.defineProperty(storage, 'socket', { value: socket });
+    const updates: Array<{ docId: string; timestamp: Date; bin: Uint8Array }> =
+      [];
+    storage.subscribeDocUpdate(({ docId, timestamp, bin }) =>
+      updates.push({ docId, timestamp, bin })
+    );
+    const abort = new AbortController();
+    let current = true;
+    const retry = (id = 'space-1', account = 'account-1') =>
+      storage.retryWorkspaceInventory(id, account, abort.signal, () => current);
+
+    await expect(retry()).rejects.toThrow('busy');
+    emitWithAck.mockResolvedValueOnce({ data: { 'old-note': 1000 } });
+    await storage.getDocTimestamps();
+    await expect(retry('other')).rejects.toThrow('unavailable');
+    await expect(retry('space-1', 'new-account')).rejects.toThrow(
+      'unavailable'
+    );
+    socket.connected = false;
+    await expect(retry()).rejects.toThrow('unavailable');
+    socket.connected = true;
+    expect(emitWithAck).toHaveBeenCalledOnce();
+    emitWithAck.mockResolvedValueOnce({
+      data: { 'legacy-note': 2000, 'old-note': 1000 },
+    });
+    await retry();
+    expect(timeout).toHaveBeenCalledWith(9000);
+    expect(emitWithAck.mock.lastCall).toEqual([
+      'space:load-doc-timestamps',
+      { spaceType: 'workspace', spaceId: 'space-1', timestamp: 1000 },
+    ]);
+    expect(updates).toEqual([
+      { docId: 'note', timestamp: new Date(2000), bin: new Uint8Array() },
+    ]);
+    emitWithAck.mockResolvedValueOnce({ data: { 'legacy-note': 2000 } });
+    await retry();
+    expect(emitWithAck.mock.lastCall?.[1].timestamp).toBe(2000);
+
+    const data = Object.fromEntries(
+      Array.from({ length: 129 }, (_, i) => ['group-' + i, 4000 + i])
+    );
+    emitWithAck.mockResolvedValueOnce({ data });
+    await expect(retry()).rejects.toThrow('Invalid inventory batch');
+    emitWithAck.mockResolvedValueOnce({ data: { 'new-note': 3000 } });
+    const pending = retry();
+    current = false;
+    await expect(pending).rejects.toThrow('unavailable');
+    current = true;
+    const gate = Promise.withResolvers<unknown>();
+    emitWithAck.mockReturnValueOnce(gate.promise);
+    const interrupted = retry();
+    await expect(retry()).rejects.toThrow('busy');
+    abort.abort();
+    gate.resolve({ data: { 'new-note': 3000 } });
+    await expect(interrupted).rejects.toMatchObject({ name: 'AbortError' });
+    expect(emitWithAck.mock.lastCall?.[1].timestamp).toBe(2000);
+    expect(updates).toHaveLength(1);
+    expect(
+      emitWithAck.mock.calls.every(
+        ([name]) => name === 'space:load-doc-timestamps'
+      )
+    ).toBe(true);
+  });
+
   test('repairs strict invalidation through readable timestamps', async () => {
     vi.useFakeTimers();
     try {
@@ -297,7 +455,9 @@ describe('CloudDocStorage broadcast updates', () => {
         .spyOn(storage, 'getDocTimestamps')
         .mockResolvedValue({ 'doc-a': new Date(1_000) });
       const received: Array<{ docId: string; bin: Uint8Array }> = [];
-      storage.subscribeDocUpdate(update => {
+      const origins: (string | undefined)[] = [];
+      storage.subscribeDocUpdate((update, origin) => {
+        origins.push(origin);
         received.push({ docId: update.docId, bin: update.bin });
       });
 
@@ -324,6 +484,7 @@ describe('CloudDocStorage broadcast updates', () => {
       expect(getDocTimestamps).toHaveBeenCalledOnce();
       expect(received[0]).toMatchObject({ docId: 'doc-a' });
       expect(received[0]?.bin).toEqual(new Uint8Array());
+      expect(origins).toEqual(['cloud:invalidation']);
       const inventoryChanged = vi.fn();
       const unsubscribe =
         storage.subscribeWorkspaceStateInvalidation(inventoryChanged);

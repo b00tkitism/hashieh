@@ -1841,6 +1841,49 @@ export class AIChatRuntime {
     }
   }
 
+  /** Reveal a saved history in this panel without cancelling an editor task
+   * or moving an unsent draft to a different conversation. */
+  revealSavedSession(session: CopilotChatHistoryFragment) {
+    const {
+      scope,
+      readiness,
+      status,
+      composer,
+      history,
+      navigationRequest,
+      activeSessionId,
+    } = this.snapshot;
+    if (
+      this.disposed ||
+      readiness !== 'ready' ||
+      (status !== 'idle' && status !== 'success') ||
+      navigationRequest ||
+      this.pendingSessionId ||
+      this.createSessionPromise ||
+      this.initialSessionController ||
+      this.retrySend ||
+      history.loading ||
+      scope.workspaceId !== session.workspaceId ||
+      (scope.kind !== 'doc' && scope.kind !== 'workspace') ||
+      !this.options.strategy.canOpenAsTab(session, scope)
+    )
+      return false;
+    if (activeSessionId === session.sessionId) return true;
+    if (
+      composer.text ||
+      composer.attachments.length ||
+      composer.focus.items.length ||
+      composer.scopeSelection.items.length ||
+      composer.scopeSelection.syncing ||
+      this.snapshot.messages.at(-1)?.role === 'user' ||
+      session.messages?.at(-1)?.role === 'user'
+    )
+      return false;
+    this.requestSeq++;
+    this.openSessionObject(session);
+    return this.snapshot.activeSessionId === session.sessionId;
+  }
+
   private async openSession(sessionId: string) {
     const { seq, signal } = this.beginRequest();
     if (signal.aborted) return;

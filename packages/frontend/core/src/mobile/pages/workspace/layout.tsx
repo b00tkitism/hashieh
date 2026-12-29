@@ -1,6 +1,7 @@
 import { uniReactRoot } from '@affine/component';
 import { AffineErrorBoundary } from '@affine/core/components/affine/affine-error-boundary';
 import { AiLoginRequiredModal } from '@affine/core/components/affine/auth/ai-login-required';
+import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-helper';
 import { PluginViewLinks } from '@affine/core/components/plugin-view';
 import { SWRConfigProvider } from '@affine/core/components/providers/swr-config-provider';
 import { WorkspaceSideEffects } from '@affine/core/components/providers/workspace-side-effects';
@@ -68,7 +69,8 @@ export const WorkspaceLayout = ({
 
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const workspaceServer = workspace?.scope.get(WorkspaceServerService)?.server;
-  usePluginWorkspace(workspace);
+  const { jumpToPage } = useNavigateHelper();
+  usePluginWorkspace(workspace, undefined, jumpToPage);
 
   useLayoutEffect(() => {
     const ref = workspacesService.open({ metadata: meta });

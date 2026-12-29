@@ -32,6 +32,10 @@ import { pick } from 'lodash-es';
 
 import { AIAppEvents } from '../../provider/ai-app-events';
 import type { AIChatParams } from '../../provider/ai-provider';
+import {
+  mountConversationSurface,
+  updateConversationSurface,
+} from '../../provider/conversation-surfaces';
 import type { AIChatRuntime, AIChatSnapshot } from '../../runtime/chat';
 import { extractSelectedContent } from '../../utils/extract';
 import { HISTORY_IMAGE_ACTIONS } from '../../utils/history-image-actions';
@@ -386,6 +390,11 @@ export class AIChatContent extends SignalWatcher(
   }
 
   protected override updated(changedProperties: PropertyValues) {
+    if (
+      changedProperties.has('runtime') ||
+      changedProperties.has('runtimeSnapshot')
+    )
+      updateConversationSurface(this);
     // restore pinned chat scroll position
     if (
       changedProperties.has('host') &&
@@ -451,6 +460,32 @@ export class AIChatContent extends SignalWatcher(
       });
   }
 
+  /** A delayed open must never carry another message's context to a tab. */
+  async captureEmptyChatDraft() {
+    await this.updateComplete;
+    const restored = this.draftRestored;
+    await restored;
+    const input = this.querySelector('ai-chat-input');
+    const empty = await input?.captureEmptyComposer();
+    return () => {
+      const draft = this.chatContextValue;
+      return (
+        this.isConnected &&
+        this.draftRestored === restored &&
+        this.querySelector('ai-chat-input') === input &&
+        empty?.() === true &&
+        !draft.quote &&
+        !draft.markdown &&
+        !draft.images.length &&
+        !draft.snapshot &&
+        !draft.combinedElementsMarkdown &&
+        !draft.html &&
+        !draft.attachments?.length &&
+        !draft.docs?.length
+      );
+    };
+  }
+
   /** Adds what a request brings to what the user has quoted already. */
   private async addToDraft(
     { host, context }: AIChatParams,
@@ -490,6 +525,7 @@ export class AIChatContent extends SignalWatcher(
   override connectedCallback() {
     this.connectionVersion++;
     super.connectedCallback();
+    this._disposables.add(mountConversationSurface(this));
 
     this._initializeScrollListeners();
 

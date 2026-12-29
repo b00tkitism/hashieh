@@ -22,7 +22,7 @@ import { type ClassInfo, classMap } from 'lit/directives/class-map.js';
 import { type StyleInfo, styleMap } from 'lit/directives/style-map.js';
 import { filter } from 'rxjs/operators';
 
-import { refreshBookmarkUrlData } from './utils.js';
+import { bookmarkPreview, emptyPreview } from './utils.js';
 
 export const BOOKMARK_MIN_WIDTH = 450;
 
@@ -33,8 +33,6 @@ export class BookmarkBlockComponent extends CaptionedBlockComponent<BookmarkBloc
     })
   );
 
-  private _fetchAbortController?: AbortController;
-
   blockDraggable = true;
 
   protected containerStyleMap!: ReturnType<typeof styleMap>;
@@ -44,12 +42,7 @@ export class BookmarkBlockComponent extends CaptionedBlockComponent<BookmarkBloc
    * When the doc is in readonly mode, and the link preview data are not provided (stored in the block model),
    * We will use the local link preview data fetched from the link previewer service to render the block.
    */
-  private readonly _localLinkPreview$ = signal<LinkPreviewData>({
-    icon: null,
-    title: null,
-    description: null,
-    image: null,
-  });
+  private readonly _localLinkPreview$ = signal<LinkPreviewData>(emptyPreview);
 
   /**
    * @description Link preview data for actual rendering
@@ -68,32 +61,20 @@ export class BookmarkBlockComponent extends CaptionedBlockComponent<BookmarkBloc
     };
   });
 
-  private readonly _updateLocalLinkPreview = () => {
-    // cancel any inflight request
-    this._fetchAbortController?.abort();
-    this._fetchAbortController = new AbortController();
-
-    this.loading = true;
-    this.error = false;
-
-    this.std
-      .get(LinkPreviewServiceIdentifier)
-      .query(this.model.props.url, this._fetchAbortController.signal)
-      .then(data => {
-        this._localLinkPreview$.value = {
-          icon: data.icon ?? null,
-          title: data.title ?? null,
-          description: data.description ?? null,
-          image: data.image ?? null,
-        };
-      })
-      .catch(() => {
-        this.error = true;
-      })
-      .finally(() => {
-        this.loading = false;
-      });
-  };
+  private readonly _preview = bookmarkPreview({
+    url: () => this.model.props.url,
+    readonly: () => this.store.readonly,
+    query: (url, signal) =>
+      this.std.get(LinkPreviewServiceIdentifier).query(url, signal),
+    write: data => this.store.updateBlock(this.model, data),
+    local: data => {
+      this._localLinkPreview$.value = data;
+    },
+    status: (loading, error) => {
+      this.loading = loading;
+      this.error = error;
+    },
+  });
 
   selectBlock = () => {
     const selectionManager = this.std.selection;
@@ -114,9 +95,7 @@ export class BookmarkBlockComponent extends CaptionedBlockComponent<BookmarkBloc
   };
 
   refreshData = () => {
-    refreshBookmarkUrlData(this, this._fetchAbortController?.signal).catch(
-      console.error
-    );
+    this._preview.refresh().catch(console.error);
   };
 
   get citationService() {
@@ -217,21 +196,12 @@ export class BookmarkBlockComponent extends CaptionedBlockComponent<BookmarkBloc
       ...(mode === 'edgeless' ? { miniWidth } : {}),
     });
 
-    this._fetchAbortController = new AbortController();
-
     this.contentEditable = 'false';
 
     if (
       (!this.model.props.description && !this.model.props.title) ||
       (!this.model.props.image && this.model.props.style === 'vertical')
     ) {
-      // When the doc is readonly, and the preview data not provided
-      // We should fetch the preview data and update the local link preview data
-      if (this.store.readonly) {
-        this._updateLocalLinkPreview();
-        return;
-      }
-      // Otherwise, we should refresh the data to the model props
       this.refreshData();
     }
 
@@ -248,7 +218,7 @@ export class BookmarkBlockComponent extends CaptionedBlockComponent<BookmarkBloc
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._fetchAbortController?.abort();
+    this._preview.clear();
   }
 
   override renderBlock() {

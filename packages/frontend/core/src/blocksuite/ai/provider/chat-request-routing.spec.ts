@@ -60,6 +60,42 @@ test.each(['open', 'send'] as const)(
   }
 );
 
+test('a mounted composer consuming a draft first still reveals its exact active sidebar', async () => {
+  const { host } = setup();
+  const channel = AIAppEvents.requestOpenWithChat;
+  const input = channel.subscribe(request => {
+    if (!request || request.host !== host) return;
+    const captured = channel.capture(request);
+    if (captured && channel.consume(request)) channel.acknowledge(captured);
+  });
+  cleanups.push(() => input.unsubscribe());
+  const open = vi.fn();
+  const wrong = vi.fn();
+  const ready = Promise.resolve();
+  cleanups.push(bindChatRequestTarget(() => createHost('other').host, wrong));
+  cleanups.push(bindChatRequestTarget(() => host, open, ready));
+  const request = channel.publish({ host, context: {}, addToDraft: true });
+  expect(request).toBeDefined();
+  if (request) expect(await channel.received(request)).toBe(true);
+  await ready;
+  expect(channel.value).toBeNull();
+  expect(open).toHaveBeenCalledOnce();
+  expect(wrong).not.toHaveBeenCalled();
+});
+
+test('a withdrawn draft can never reveal the sidebar after an earlier handler cancels it', () => {
+  const { host } = setup();
+  const channel = AIAppEvents.requestOpenWithChat;
+  const input = channel.subscribe(request => {
+    if (request && channel.consume(request)) channel.withdraw(request);
+  });
+  cleanups.push(() => input.unsubscribe());
+  const open = vi.fn();
+  cleanups.push(bindChatRequestTarget(() => host, open));
+  channel.publish({ host, context: {}, addToDraft: true });
+  expect(open).not.toHaveBeenCalled();
+});
+
 test('editor readiness replays a queued request exactly once', async () => {
   const { host } = setup();
   let current: EditorHost | undefined;

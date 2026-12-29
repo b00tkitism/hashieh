@@ -14,6 +14,7 @@ import {
 } from '@blocksuite/affine-shared/utils';
 import { IS_MAC } from '@blocksuite/global/env';
 import { KeymapExtension, TextSelection } from '@blocksuite/std';
+import { captureTextSplit } from '@blocksuite/store';
 
 import { addParagraphCommand } from './commands/add-paragraph.js';
 import {
@@ -162,6 +163,7 @@ export const ParagraphKeymapExtension = KeymapExtension(
           if (index === -1) return true;
           const collapsedSiblings = calculateCollapsedSiblings(model);
 
+          const finish = captureTextSplit(store, model.id, inlineRange.index);
           const rightText = model.props.text.split(inlineRange.index);
           const newId = store.addBlock(
             model.flavour,
@@ -170,6 +172,7 @@ export const ParagraphKeymapExtension = KeymapExtension(
             index + collapsedSiblings.length + 1
           );
 
+          finish(newId);
           focusTextModel(std, newId);
 
           return true;

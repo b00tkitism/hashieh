@@ -120,6 +120,20 @@ export class DatabaseTitle extends SignalWatcher(
     }
   };
 
+  /** Show a committed local change without replacing a newer focused draft
+   * or sending another input event through the editor. */
+  syncFocusedTitle(expected: string, offset: number) {
+    if (
+      this.input !== this.ownerDocument.activeElement ||
+      this.isComposing$.value ||
+      this.input.value !== expected
+    )
+      return;
+    this.input.value = this.titleText.toString();
+    this.text$.value = this.input.value;
+    this.input.setSelectionRange(offset, offset);
+  }
+
   get database() {
     return this.closest<DatabaseBlockComponent>('affine-database');
   }

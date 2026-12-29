@@ -1,5 +1,11 @@
 import { notify } from '@affine/component';
-import { AuthService } from '@affine/core/modules/cloud';
+import { AiSetting } from '@affine/core/desktop/dialogs/setting/workspace-setting/preference/ai';
+import { ProfilePanel } from '@affine/core/desktop/dialogs/setting/workspace-setting/preference/profile';
+import { SharingPanel } from '@affine/core/desktop/dialogs/setting/workspace-setting/preference/sharing';
+import {
+  AuthService,
+  WorkspaceServerService,
+} from '@affine/core/modules/cloud';
 import type {
   DialogComponentProps,
   WORKSPACE_DIALOG_SCHEMA,
@@ -7,8 +13,8 @@ import type {
 import { UrlService } from '@affine/core/modules/url';
 import { copyTextToClipboard } from '@affine/core/utils/clipboard';
 import { useI18n } from '@affine/i18n';
-import { PluginSettings } from '@affine-ext/host';
-import { useLiveData, useService } from '@toeverything/infra';
+import { MobilePluginSections, PluginSettings } from '@affine-ext/host';
+import { FrameworkScope, useLiveData, useService } from '@toeverything/infra';
 import { useCallback, useEffect } from 'react';
 
 import { AboutGroup } from './about';
@@ -124,7 +130,12 @@ const MobileSetting = ({
       <PlansGroup />
       {status === 'authenticated' ? <DevicesGroup /> : null}
       <AppearanceGroup />
-      {BUILD_CONFIG.enablePlugins && <PluginSettings />}
+      {BUILD_CONFIG.enablePlugins && (
+        <>
+          <PluginSettings />
+          <MobilePluginSections />
+        </>
+      )}
       <AboutGroup />
       <ExperimentalFeatureSetting />
       <SupportGroup />
@@ -134,18 +145,60 @@ const MobileSetting = ({
   );
 };
 
+const WorkspacePreferences = () => {
+  const server = useService(WorkspaceServerService).server;
+  return (
+    <FrameworkScope scope={server?.scope}>
+      <div className={styles.root} data-settings-target="workspace:preference">
+        <ProfilePanel compact />
+        {server && <SharingPanel />}
+        {server && <AiSetting />}
+      </div>
+    </FrameworkScope>
+  );
+};
+
 export const SettingDialog = ({
+  activeTab,
+  targetOnly,
   close,
 }: DialogComponentProps<WORKSPACE_DIALOG_SCHEMA['setting']>) => {
   const t = useI18n();
 
+  const preferences = activeTab === 'workspace:preference';
   return (
     <SwipeDialog
-      title={t['com.affine.mobile.setting.header-title']()}
+      title={
+        preferences
+          ? t['com.affine.settings.workspace.preferences']()
+          : t['com.affine.mobile.setting.header-title']()
+      }
       open
       onOpenChange={() => close()}
     >
-      <MobileSetting onDeleteFinished={close} />
+      {targetOnly &&
+      activeTab &&
+      (activeTab === 'appearance' ||
+        activeTab === 'about' ||
+        (BUILD_CONFIG.enablePlugins && activeTab.startsWith('plugin:'))) ? (
+        <div className={styles.root} data-settings-target={activeTab}>
+          {activeTab === 'appearance' ? (
+            <AppearanceGroup />
+          ) : activeTab === 'about' ? (
+            <AboutGroup />
+          ) : (
+            <PluginSettings
+              pluginId={
+                activeTab === 'plugin:manage' ? undefined : activeTab.slice(7)
+              }
+            />
+          )}
+        </div>
+      ) : preferences ? (
+        <WorkspacePreferences />
+      ) : (
+        <MobileSetting onDeleteFinished={close} />
+      )}
     </SwipeDialog>
   );
 };

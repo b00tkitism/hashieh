@@ -1,3 +1,17 @@
+import type {
+  DirectGrantChange,
+  DocumentGrantReview,
+  HistoryMode,
+  HistoryReview,
+  InboxCursor,
+  InvitationReview,
+  MembershipChange,
+  MembershipReview,
+  MentionRequest,
+  MentionReview,
+  PublicLinkAction,
+  PublicLinkReview,
+} from '@affine/realtime';
 import serverNativeModule, {
   type AssertSafeUrlRequest,
   type BackendRuntimeHealth,
@@ -420,6 +434,16 @@ export type DomainCommandInputV1 =
       mentions: string[];
     }
   | {
+      command: 'replace_comment_snapshot';
+      workspaceId: string;
+      docId: string;
+      actorUserId: string;
+      id: string;
+      kind: 'comment' | 'reply';
+      expectedUpdatedAt: number;
+      snapshot: unknown;
+    }
+  | {
       command: 'update_comment';
       actorUserId: string;
       id: string;
@@ -449,6 +473,62 @@ export type DomainCommandInputV1 =
     }
   | { command: 'delete_reply'; actorUserId: string; id: string }
   | {
+      command: 'adopt_invitation_link';
+      workspaceId: string;
+      inviteId: string;
+      inviterUserId: string;
+      expiresAt: number;
+    }
+  | {
+      command: 'read_pending_memberships';
+      actorUserId: string;
+      workspaceId: string;
+      limit: number;
+      after?: string;
+    }
+  | {
+      command: 'reviewed_membership';
+      actorUserId: string;
+      workspaceId: string;
+      change: MembershipChange;
+      expected?: MembershipReview;
+    }
+  | {
+      command: 'workspace_invitation_link';
+      workspaceId: string;
+      actorUserId: string;
+      operation: {
+        action: InvitationReview['action'] | 'ensure' | 'disable';
+        days: number | null;
+        checkedName?: string;
+        expected?: Omit<InvitationReview, 'connectionId'>;
+      };
+    }
+  | {
+      command: 'read_document_access';
+      actorUserId: string;
+      workspaceId: string;
+      docId: string;
+      after?: string;
+      limit: number;
+    }
+  | {
+      command: 'reviewed_document_grant';
+      actorUserId: string;
+      workspaceId: string;
+      docId: string;
+      change: DirectGrantChange;
+      expected?: Omit<DocumentGrantReview, 'connectionId'>;
+    }
+  | {
+      command: 'reviewed_publication';
+      actorUserId: string;
+      workspaceId: string;
+      docId: string;
+      action: PublicLinkAction;
+      expected?: Omit<PublicLinkReview, 'connectionId'>;
+    }
+  | {
       command: 'publish_doc';
       actorUserId: string;
       workspaceId: string;
@@ -466,7 +546,19 @@ export type DomainCommandInputV1 =
       actorUserId: string;
       workspaceId: string;
       docId: string;
-      lifecycle: 'trash' | 'restore' | 'delete';
+      lifecycle:
+        | 'trash'
+        | 'restore'
+        | 'delete'
+        | 'review_deletion'
+        | {
+            delete_trashed: {
+              trashedAt: string;
+              updatedAt: string;
+              reviewedAt: string;
+              rootUpdatedAt: string | null;
+            };
+          };
       logicalDocId?: string;
       requireDeleted?: boolean;
     }
@@ -477,6 +569,51 @@ export type DomainCommandInputV1 =
       update: string;
       assertPermission: boolean;
       expectedPermissionGeneration?: number;
+    }
+  | {
+      command: 'document_catalog';
+      workspaceId: string;
+      actorUserId: string;
+      after?: string;
+      only?: string[];
+      limit: number;
+    }
+  | {
+      command: 'notification_inbox';
+      workspaceId: string;
+      actorUserId: string;
+      operation:
+        | {
+            action: 'page';
+            after?: InboxCursor;
+            unreadOnly: boolean;
+            limit: number;
+          }
+        | { action: 'unread' }
+        | { action: 'get' | 'markRead'; id: string };
+    }
+  | {
+      command: 'native_mention';
+      workspaceId: string;
+      docId: string;
+      actorUserId: string;
+      operation:
+        | { action: 'review'; request: MentionRequest }
+        | { action: 'apply'; expected: Omit<MentionReview, 'connectionId'> };
+    }
+  | {
+      command: 'page_history';
+      workspaceId: string;
+      docId: string;
+      actorUserId: string;
+      operation:
+        | { action: 'list'; before?: number; limit: number }
+        | { action: 'inspect'; timestamp: number; mode: HistoryMode }
+        | {
+            action: 'restore';
+            timestamp: number;
+            expected?: Omit<HistoryReview, 'connectionId'>;
+          };
     }
   | {
       command: 'recover_doc';

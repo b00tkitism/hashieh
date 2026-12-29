@@ -1,3 +1,5 @@
+import { PageRevisionDialog } from '@affine/core/components/affine/page-history-modal/revision-dialog';
+import { MemberPickerDialog } from '@affine/core/components/member-selector/picker-dialog';
 import {
   type DialogComponentProps,
   type GLOBAL_DIALOG_SCHEMA,
@@ -31,6 +33,8 @@ const WORKSPACE_DIALOGS = {
   'collection-selector': CollectionSelectorDialog,
   'date-selector': DateSelectorDialog,
   setting: SettingDialog,
+  'member-picker': MemberPickerDialog,
+  'page-revision': PageRevisionDialog,
 } satisfies {
   [key in keyof WORKSPACE_DIALOG_SCHEMA]?: React.FC<
     DialogComponentProps<WORKSPACE_DIALOG_SCHEMA[key]>

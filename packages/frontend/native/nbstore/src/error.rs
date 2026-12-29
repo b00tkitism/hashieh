@@ -10,6 +10,8 @@ pub enum Error {
   MigrateError(#[from] sqlx::migrate::MigrateError),
   #[error("Connection in progress")]
   ConnectionInProgress,
+  #[error("DOC_DELETED")]
+  DocumentDeleted,
   #[error("Invalid operation")]
   InvalidOperation,
   #[error("Index is rebuilding")]
