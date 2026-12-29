@@ -520,6 +520,16 @@ async function begin(page, c, isReference) {
     },
     [c, isReference, changedTo(c)]
   );
+  if (isWebKit && c.focus === 'select') {
+    // WebKit can deliver keydown and keyup to a freshly focused select
+    // without performing either navigation or Tab until it has been drawn.
+    await page.evaluate(
+      () =>
+        new Promise(resolve =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    );
+  }
   const isText = fields.has(c.focus) && c.focus !== 'date';
   if (isText || c.focus === 'outside') {
     await press(page, c.focus === 'number' ? '1234' : 'abcd');

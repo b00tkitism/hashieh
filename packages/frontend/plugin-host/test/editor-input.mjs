@@ -2759,6 +2759,22 @@ await check('a click after a panel puts the caret there', async page => {
     const box = await to.boundingBox();
     await page.mouse.click(box.x + box.width - 2, box.y + box.height / 2);
     await settle(page);
+    // TableCell places its caret in requestAnimationFrame. On a busy WebKit
+    // runner that frame can come after the next key. Require the exact cell
+    // to acquire focus from the click before trying to type in it.
+    if (to === cell) {
+      await soon(
+        () =>
+          cell.evaluate(el => {
+            const owner = el.closest('affine-table-cell');
+            return (
+              !!owner &&
+              owner === document.activeElement?.closest('affine-table-cell')
+            );
+          }),
+        'The clicked cell did not take focus'
+      );
+    }
     await page.keyboard.press('End');
     await page.keyboard.type('!');
     await settle(page);
@@ -2779,6 +2795,13 @@ await check('a click after a panel puts the caret there', async page => {
   await page.mouse.move(...start);
   await page.mouse.down();
   await page.mouse.move(...end, { steps: 4 });
+  // Let the browser render the last drag position before releasing.
+  await page.evaluate(
+    () =>
+      new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+  );
   await page.mouse.up();
   await settle(page);
   const [index, offset, length] = await caret(page);

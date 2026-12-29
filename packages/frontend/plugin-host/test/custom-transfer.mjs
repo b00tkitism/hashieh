@@ -254,8 +254,51 @@ await check('a card in a note on the canvas works as in a page', async page => {
     );
   });
   await page.waitForTimeout(600);
+  // Only an empty part of the view should suppress caret placement. Testing
+  // the native default catches the race even on a lightly loaded runner.
+  const defaults = await page.locator('.card').evaluate(card => {
+    const allows = (target, options = {}) =>
+      target.dispatchEvent(
+        new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          ...options,
+        })
+      );
+    const image = document.createElement('img');
+    image.src = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+    card.append(image);
+    const canDrag = allows(image);
+    image.remove();
+    return [
+      canDrag,
+      allows(card),
+      allows(card.querySelector('input')),
+      allows(card.querySelector('button')),
+      allows(card.querySelector('b')),
+      allows(card, { shiftKey: true }),
+    ];
+  });
+  assert.deepEqual(defaults, [true, false, true, true, true, true]);
   await clickCard();
   await page.waitForFunction(() => selectedBlocks().join() === card);
+  await settle(page);
+  assert(await page.evaluate(() => selectedBlocks().join() === card));
+  // A prior native text selection must not be mistaken for a drag that
+  // started in the card. Clicking blank padding must still select the card.
+  await page
+    .locator('v-line')
+    .filter({ hasText: 'above', visible: true })
+    .first()
+    .click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Shift+ArrowLeft');
+  assert(await page.evaluate(() => !document.getSelection().isCollapsed));
+  await clickCard();
+  await page.waitForFunction(
+    () =>
+      selectedBlocks().join() === card && document.getSelection().isCollapsed
+  );
   await settle(page);
   assert.equal(
     await page.evaluate(() => selectedBlocks().join()),
