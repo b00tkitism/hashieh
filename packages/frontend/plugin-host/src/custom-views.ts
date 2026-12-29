@@ -73,6 +73,49 @@ function keepControls(view: HTMLElement) {
       inside.some(element => element.matches(controls))
     );
   };
+  // Inside an open canvas note, a click on the blank background of a
+  // non-editable block can schedule a browser caret in the adjacent line.
+  // That caret can replace the selected block even after removeAllRanges().
+  // Leave native text selection, dragging, links and form controls alone.
+  view.addEventListener('mousedown', event => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      !view.closest('affine-edgeless-root') ||
+      view.closest('[data-block-id]')?.localName !== 'affine-ext-block' ||
+      ofControl(event)
+    )
+      return;
+    const target = event.composedPath()[0];
+    if (
+      !(target instanceof HTMLElement) ||
+      !view.contains(target) ||
+      target.draggable ||
+      target.closest('[draggable="true"]') ||
+      [...target.childNodes].some(
+        n => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()
+      )
+    )
+      return;
+    if (
+      !view.closest<Element & { gfx?: { selection: { editing: boolean } } }>(
+        'affine-edgeless-root'
+      )?.gfx?.selection.editing
+    )
+      return;
+    // Simulate only the part of a plain click which dismisses the previous
+    // selection. Otherwise select() would preserve it as a new text drag.
+    const selection = document.getSelection();
+    if (selection && !selection.isCollapsed) {
+      if (!view.closest('editor-host')?.contains(selection.anchorNode)) return;
+      selection.removeAllRanges();
+    }
+    event.preventDefault();
+  });
   view.addEventListener('keydown', event => {
     const shortcut =
       (event.ctrlKey || event.metaKey) &&
