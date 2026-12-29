@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { OpClient, OpConsumer } from '@toeverything/infra/op';
 import { beforeEach, expect, test, vi } from 'vitest';
 
+import { RealtimeManager } from '../../realtime';
 import { StoreManagerClient } from '../client';
 import { StoreManagerConsumer } from '../consumer';
 import type { WorkerManagerOps } from '../ops';
@@ -153,6 +154,42 @@ test('isolates realtime contexts and requests across multiple server endpoints',
   }
 });
 
+test('a preview ends on disconnect while ordinary subscribers can reconnect', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const consumer = new OpConsumer<WorkerManagerOps>(port2);
+  const stores = new StoreManagerConsumer([]);
+  stores.bindConsumer(consumer);
+  const client = new StoreManagerClient(new OpClient<WorkerManagerOps>(port1));
+  const endpoint = 'https://selfhosted.example.com';
+  try {
+    await client.realtime.configure({
+      endpoint,
+      isSelfHosted: true,
+      authenticated: true,
+    });
+    const topic = 'doc.grants.changed';
+    const target = { workspaceId: 'test', docId: 'note' };
+    const ready = vi.fn();
+    const closed = vi.fn();
+    const watch = client.realtime
+      .subscribe(topic, target, { endpoint })
+      .subscribe(ready);
+    const preview = client.realtime
+      .subscribe(topic, target, { endpoint, endOnDisconnect: true })
+      .subscribe({ next: ready, complete: closed });
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledTimes(2));
+    sockets.get(endpoint)?.disconnect();
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
+    expect(preview.closed).toBe(true);
+    expect(watch.closed).toBe(false);
+    watch.unsubscribe();
+  } finally {
+    consumer.destroy();
+    port1.close();
+    port2.close();
+  }
+});
+
 test('deauthenticating one server does not disconnect another server subscription', async () => {
   const { port1, port2 } = new MessageChannel();
   const consumer = new OpConsumer<WorkerManagerOps>(port2);
@@ -284,5 +321,46 @@ test('disposes a removed server endpoint without disconnecting other endpoints o
     channel1.port2.close();
     channel2.port1.close();
     channel2.port2.close();
+  }
+});
+
+test('a cancelled request never starts and a cancellation in progress reaches the worker', async () => {
+  const { port1, port2 } = new MessageChannel();
+  const consumer = new OpConsumer<WorkerManagerOps>(port2);
+  const stores = new StoreManagerConsumer([]);
+  stores.bindConsumer(consumer);
+  const client = new StoreManagerClient(new OpClient<WorkerManagerOps>(port1));
+  const endpoint = 'https://owner.example.test';
+  const spy = vi.spyOn(RealtimeManager.prototype, 'request');
+  const controller = new AbortController();
+  const request = (signal: AbortSignal) =>
+    client.realtime.request('notification.count.get', {}, { endpoint, signal });
+  try {
+    await client.realtime.configure({
+      endpoint,
+      isSelfHosted: true,
+      authenticated: true,
+    });
+    await expect(request(AbortSignal.abort())).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    await client.realtime.status({ endpoint });
+    expect(spy).not.toHaveBeenCalled();
+    const waiting = Promise.withResolvers<never>();
+    spy.mockImplementationOnce(() => waiting.promise);
+    const pending = request(controller.signal);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    const signal = spy.mock.calls[0][2]?.signal;
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    waiting.reject(new Error('cancelled'));
+  } finally {
+    controller.abort();
+    spy.mockRestore();
+    consumer.destroy();
+    port1.close();
+    port2.close();
   }
 });

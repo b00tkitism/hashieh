@@ -9,13 +9,14 @@ import {
   type MarkdownAST,
 } from '@blocksuite/affine-shared/adapters';
 import { HastUtils } from '@blocksuite/affine-shared/adapters';
-import { generateFractionalIndexingKeyBetween } from '@blocksuite/affine-shared/utils';
+import {
+  generateFractionalIndexingKeyBetween,
+  orderedTableLines,
+} from '@blocksuite/affine-shared/utils';
 import type { DeltaInsert } from '@blocksuite/store';
 import { nanoid } from '@blocksuite/store';
 import type { Element } from 'hast';
 import type { Table as MarkdownTable } from 'mdast';
-
-import { compareByOrder } from '../utils';
 
 type RichTextType = DeltaInsert[];
 const createRichText = (text: RichTextType) => {
@@ -72,8 +73,8 @@ export const processTable = (
   rows: Record<string, TableRow>,
   cells: Record<string, TableCellSerialized>
 ): Table => {
-  const sortedColumns = Object.values(columns).sort(compareByOrder);
-  const sortedRows = Object.values(rows).sort(compareByOrder);
+  const sortedColumns = orderedTableLines(columns, 'columnId');
+  const sortedRows = orderedTableLines(rows, 'rowId');
   const table: Table = {
     rows: [],
   };

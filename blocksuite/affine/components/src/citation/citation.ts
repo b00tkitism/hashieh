@@ -98,6 +98,8 @@ export class CitationCard extends SignalWatcher(WithDisposable(LitElement)) {
       font-feature-settings:
         'liga' off,
         'clig' off;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       white-space: nowrap;
       font-size: var(--affine-font-xs);
@@ -133,14 +135,16 @@ export class CitationCard extends SignalWatcher(WithDisposable(LitElement)) {
                 </div>`
               : nothing
           }
-          <div class="citation-title">${this.citationTitle}</div>
+          <div dir="auto" class="citation-title">${this.citationTitle}</div>
           <div class=${citationIdentifierClasses}>
             ${this.citationIdentifier}
           </div>
         </div>
         ${
           this.citationContent
-            ? html`<div class="citation-content">${this.citationContent}</div>`
+            ? html`<div dir="auto" class="citation-content">
+                ${this.citationContent}
+              </div>`
             : nothing
         }
       </div>

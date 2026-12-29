@@ -91,6 +91,7 @@ export const tagTextStyle = css({
   fontSize: '14px',
   lineHeight: '22px',
   overflow: 'hidden',
+  textAlign: ['-webkit-match-parent', 'match-parent'],
   textOverflow: 'ellipsis',
 });
 

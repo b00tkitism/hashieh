@@ -55,7 +55,8 @@ function errorMetadata(error: unknown) {
 
 export async function createWorkspaceByokLocalLease(
   client: CopilotClient,
-  workspaceId?: string
+  workspaceId?: string,
+  signal?: AbortSignal
 ) {
   const storage = byokStorageApi();
   if (!workspaceId || !storage) {
@@ -64,7 +65,9 @@ export async function createWorkspaceByokLocalLease(
 
   try {
     if (!(await storage.isSupported())) return undefined;
+    signal?.throwIfAborted();
     const providers = await storage.getWorkspaceLeaseProviders(workspaceId);
+    signal?.throwIfAborted();
     if (!providers.length) return undefined;
     const leaseProviders = providers.flatMap(provider => {
       const gqlProvider = toGraphqlByokProvider(provider.provider);
@@ -106,6 +109,7 @@ export async function createWorkspaceByokLocalLease(
 
     const result = await client.gql({
       query: createWorkspaceByokLocalLeaseMutation,
+      signal,
       variables: {
         input: {
           workspaceId,

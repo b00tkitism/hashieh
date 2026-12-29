@@ -277,6 +277,7 @@ export const clipboardGroup: MenuItemGroup<CodeBlockToolbarContext> = {
       when: ({ doc }) => !doc.readonly,
       action: ({ host, blockComponent, close }) => {
         const codeId = duplicateCodeBlock(blockComponent.model);
+        if (!codeId) return;
 
         host.updateComplete
           .then(() => {

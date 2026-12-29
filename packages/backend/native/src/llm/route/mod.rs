@@ -8,7 +8,8 @@ pub(crate) use catalog::{
 };
 pub(crate) use contract::ResolvedManagedTarget;
 pub use contract::{
-  CopilotAccessProjection, CopilotExecuteInput, CopilotManagedTier, CopilotRouteCheckInput, CopilotTargetOverrideInput,
+  CopilotAccessProjection, CopilotExecuteInput, CopilotManagedTier, CopilotRouteCheckInput, CopilotRouteCheckOutput,
+  CopilotTargetOverrideInput,
 };
 pub(crate) use policy::{
   AuthorizedProviderProfile, AuthorizedRouteTargets, CredentialRef, ProfileSource, RouteDecision, RouteDecisionReason,

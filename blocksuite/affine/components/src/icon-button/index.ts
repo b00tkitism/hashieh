@@ -93,6 +93,8 @@ export class IconButton extends LitElement {
     :host .text {
       overflow: hidden;
       white-space: nowrap;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       font-size: var(--affine-font-sm);
       line-height: var(--affine-line-height);
@@ -106,6 +108,8 @@ export class IconButton extends LitElement {
       );
       line-height: var(--affine-line-height);
       white-space: nowrap;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       overflow: hidden;
       margin-top: -2px;
@@ -189,11 +193,11 @@ export class IconButton extends LitElement {
 
     const text = this.text
       ? // wrap a span around the text so we can ellipsis it automatically
-        html`<div class="text">${this.text}</div>`
+        html`<div dir="auto" class="text">${this.text}</div>`
       : nothing;
 
     const subText = this.subText
-      ? html`<div class="sub-text">${this.subText}</div>`
+      ? html`<div dir="auto" class="sub-text">${this.subText}</div>`
       : nothing;
 
     const textContainer =

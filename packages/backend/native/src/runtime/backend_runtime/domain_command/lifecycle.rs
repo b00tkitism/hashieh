@@ -1,4 +1,4 @@
-use affine_core::access_control::{DocLifecycleCommand, DomainCommand, WorkspaceAction};
+use affine_core::access_control::{DocAction, DocLifecycleCommand, DomainCommand, WorkspaceAction};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use chrono::{DateTime, Utc};
 use napi::bindgen_prelude::Buffer;
@@ -27,7 +27,14 @@ pub(super) async fn apply(
     logical_doc_id,
     require_deleted,
   } = input;
-  let deleting = matches!(lifecycle, DocLifecycle::Delete);
+  let reviewed = matches!(
+    lifecycle,
+    DocLifecycle::ReviewDeletion | DocLifecycle::DeleteTrashed { .. }
+  );
+  if reviewed && (logical_doc_id.is_some() || require_deleted) {
+    return Err(RuntimeError::invalid_input("doc_revision_conflict"));
+  }
+  let deleting = reviewed || matches!(lifecycle, DocLifecycle::Delete);
   if (logical_doc_id.is_some() || require_deleted) && !deleting {
     return Err(RuntimeError::invalid_input(
       "logical document identity is only valid for deletion",
@@ -43,14 +50,20 @@ pub(super) async fn apply(
     return Err(RuntimeError::invalid_input("domain_permission_denied"));
   }
   lock_workspace_storage_shared(transaction, &workspace_id).await?;
-  for id in &doc_ids {
+  let shared_list = reviewed && !crate::runtime::workspace_lifecycle_active_in(transaction).await?;
+  let mut locked = doc_ids.iter().collect::<Vec<_>>();
+  if shared_list {
+    locked.push(&workspace_id);
+    locked.sort();
+  }
+  for id in locked {
     lock_workspace_doc_update(transaction, &workspace_id, id).await?;
   }
   if !deleting {
     ensure_migration_active(transaction).await?;
   }
   lock_domain_workspace(transaction, &workspace_id).await?;
-  let quota = if matches!(lifecycle, DocLifecycle::Restore) {
+  let quota = if shared_list || matches!(lifecycle, DocLifecycle::Restore) {
     load_command_quota_in(transaction, authorizer.deployment, &workspace_id, true).await?
   } else {
     None
@@ -68,13 +81,17 @@ pub(super) async fn apply(
   if require_deleted && tombstones.len() != doc_ids.len() {
     return Err(RuntimeError::invalid_input("doc_not_found"));
   }
-  if deleting && !tombstones.is_empty() {
+  if reviewed || (deleting && !tombstones.is_empty()) {
     let decision = authorizer
       .authorize_workspace_action_in(transaction, &workspace_id, Some(&actor_user_id), WorkspaceAction::Sync)
       .await?;
     if !decision.allowed {
       return Err(RuntimeError::invalid_input("domain_permission_denied"));
     }
+  }
+  let mut root_change = None;
+  if reviewed && !tombstones.is_empty() {
+    return Err(RuntimeError::invalid_input("doc_revision_conflict"));
   }
   for id in &doc_ids {
     if deleting && tombstones.iter().any(|(deleted_id, _)| deleted_id == id) {
@@ -86,7 +103,9 @@ pub(super) async fn apply(
       lifecycle: match lifecycle {
         DocLifecycle::Trash => DocLifecycleCommand::Trash,
         DocLifecycle::Restore => DocLifecycleCommand::Restore,
-        DocLifecycle::Delete => DocLifecycleCommand::Delete,
+        DocLifecycle::Delete | DocLifecycle::ReviewDeletion | DocLifecycle::DeleteTrashed { .. } => {
+          DocLifecycleCommand::Delete
+        }
       },
     };
     authorizer
@@ -99,6 +118,47 @@ pub(super) async fn apply(
         quota.as_ref().map(|quota| quota.facts()),
       )
       .await?;
+    if reviewed {
+      if !authorizer
+        .authorize_doc_action_in(transaction, &workspace_id, Some(&actor_user_id), id, DocAction::Read)
+        .await?
+        .allowed
+      {
+        return Err(RuntimeError::invalid_input("domain_permission_denied"));
+      }
+      if shared_list {
+        lock_doc_permission_facts(transaction, &actor_user_id, &workspace_id, &workspace_id).await?;
+        authorizer
+          .authorize_command_in(
+            transaction,
+            &actor_user_id,
+            &workspace_id,
+            Some(&workspace_id),
+            &DomainCommand::AppendRootUpdate {
+              doc_id: workspace_id.clone(),
+            },
+            quota.as_ref().map(|quota| quota.facts()),
+          )
+          .await?;
+      }
+      let decision = super::reviewed_note::check(transaction, &workspace_id, id, lifecycle, shared_list).await?;
+      match decision {
+        super::reviewed_note::Decision::Review(revision) => return Ok(revision),
+        super::reviewed_note::Decision::Commit(None) => {}
+        super::reviewed_note::Decision::Commit(Some(update)) => {
+          let timestamp = append_updates_in(
+            transaction,
+            embedding_schema_ready,
+            &workspace_id,
+            &workspace_id,
+            vec![Buffer::from(update.clone())],
+            Some(&actor_user_id),
+          )
+          .await?;
+          root_change = Some((timestamp, update));
+        }
+      }
+    }
     if !deleting {
       let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id=$1 AND guid=$2) OR EXISTS(SELECT 1 FROM updates \
@@ -125,7 +185,7 @@ pub(super) async fn apply(
     let state = match lifecycle {
       DocLifecycle::Trash => Some("trashed"),
       DocLifecycle::Restore => None,
-      DocLifecycle::Delete => Some("deleted"),
+      DocLifecycle::Delete | DocLifecycle::ReviewDeletion | DocLifecycle::DeleteTrashed { .. } => Some("deleted"),
     };
     let timestamp: DateTime<Utc> = sqlx::query_scalar(
       "INSERT INTO workspace_pages(workspace_id,page_id,lifecycle_state,lifecycle_changed_at) \
@@ -164,6 +224,9 @@ pub(super) async fn apply(
     .max()
     .expect("a lifecycle target has a timestamp");
   let mut result = json!({"workspaceId": workspace_id, "docId": doc_id, "timestamp": timestamp.timestamp_millis()});
+  if let Some((timestamp, update)) = root_change {
+    result["rootUpdate"] = json!({"timestamp":timestamp,"update":BASE64.encode(update)});
+  }
   if deleting {
     result["deletedDocIds"] = json!(doc_ids);
   }

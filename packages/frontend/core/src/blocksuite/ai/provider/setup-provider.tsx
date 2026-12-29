@@ -1,11 +1,17 @@
 import { toggleGeneralAIOnboarding } from '@affine/core/components/affine/ai-onboarding/apis';
+import type { AIDraftService } from '@affine/core/modules/ai-button';
 import type { AuthAccountInfo, AuthService } from '@affine/core/modules/cloud';
 import type { GlobalDialogService } from '@affine/core/modules/dialogs';
 
 import type { AIRequestService } from '../runtime/request';
-import { setAIRequestService } from '../runtime/request';
+import {
+  getAIRequestService,
+  hasAIRequestService,
+  setAIRequestService,
+} from '../runtime/request';
 import { AIAppEvents } from './ai-app-events';
 import { AIProvider } from './ai-provider';
+import { bindPendingChatRequests } from './pending-chat-requests';
 import { setupTracker } from './tracker';
 
 function toAIUserInfo(account: AuthAccountInfo | null) {
@@ -21,9 +27,11 @@ function toAIUserInfo(account: AuthAccountInfo | null) {
 export function setupAIProvider(
   requestService: AIRequestService,
   globalDialogService: GlobalDialogService,
-  authService: AuthService
+  authService: AuthService,
+  workspaceId: string,
+  drafts: AIDraftService
 ) {
-  setAIRequestService(requestService);
+  setAIRequestService(requestService, workspaceId);
 
   AIProvider.provide('userInfo', () => {
     return toAIUserInfo(authService.session.account$.value);
@@ -68,9 +76,17 @@ export function setupAIProvider(
   });
 
   const trackerDisposer = setupTracker(requestService);
+  const disposePendingRequests = bindPendingChatRequests(
+    drafts,
+    workspaceId,
+    requestService
+  );
 
   return () => {
-    setAIRequestService(null);
+    disposePendingRequests();
+    if (hasAIRequestService() && getAIRequestService() === requestService) {
+      setAIRequestService(null);
+    }
     trackerDisposer();
     disposeRequestLoginHandler.unsubscribe();
     accountSubscription.unsubscribe();

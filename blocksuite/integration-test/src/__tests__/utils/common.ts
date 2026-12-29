@@ -46,6 +46,7 @@ export function click(target: HTMLElement, position: { x: number; y: number }) {
 }
 
 type PointerOptions = {
+  buttons?: number;
   isPrimary?: boolean;
   pointerId?: number;
   pointerType?: string;

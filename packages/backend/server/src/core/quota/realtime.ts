@@ -31,6 +31,7 @@ export class QuotaStateRealtimeProvider implements OnModuleInit {
         name: 'user.quota-state.get',
         input: z.object({}),
         handle: async user => ({
+          accountId: user.id,
           state: await this.runtime.getUserQuotaStateV1(user.id),
         }),
       },
@@ -54,6 +55,8 @@ export class QuotaStateRealtimeProvider implements OnModuleInit {
         handle: async (user, payload) => {
           await this.assertWorkspace(user.id, payload.workspaceId);
           return {
+            accountId: user.id,
+            workspaceId: payload.workspaceId,
             state: await this.runtime.getWorkspaceQuotaStateV1(
               payload.workspaceId
             ),

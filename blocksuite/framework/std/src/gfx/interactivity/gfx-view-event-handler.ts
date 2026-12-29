@@ -23,6 +23,11 @@ export class GfxViewEventManager {
   constructor(private readonly gfx: GfxController) {}
 
   dispatch(eventName: SupportedEvent, evt: PointerEventState) {
+    // A finger does not move over an element before it touches it.
+    if (evt.raw.pointerType === 'touch' && !/^drag(move|end)/.test(eventName)) {
+      this._handlePointerMove(evt);
+    }
+
     if (eventName === 'pointermove') {
       this._handlePointerMove(evt);
       return false;

@@ -25,6 +25,7 @@ export const ShareExport = () => {
           exportHandler={exportHandler}
           className={styles.exportItemStyle}
           pageMode={currentMode}
+          docId={editor.doc.id}
         />
       </div>
       {currentMode === 'page' && (

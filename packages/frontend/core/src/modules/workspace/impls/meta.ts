@@ -29,6 +29,8 @@ export class WorkspaceMetaImpl implements WorkspaceMeta {
         e =>
           e.target === this.yDocs ||
           e.target.parent === this.yDocs ||
+          // One tag was added to a doc, or removed from it.
+          e.target.parent?.parent === this.yDocs ||
           (e.target === this._yMap && e.changes.keys.has('pages'))
       )
     ) {

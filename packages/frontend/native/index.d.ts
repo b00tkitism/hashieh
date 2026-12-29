@@ -213,6 +213,7 @@ export declare class DocStoragePool {
   readDocRecordsReadonly(path: string, docId: string): Promise<ReadonlyDocRecords>
   readBlobReadonly(path: string, key: string): Promise<Blob | null>
   deleteDoc(universalId: string, docId: string): Promise<void>
+  deleteLocalTrash(universalId: string, docId: string, rootId: string, updatedAt: Date, rootUpdatedAt: Date, rootUpdate: Uint8Array): Promise<Date | null>
   getDocClocks(universalId: string, after?: Date | undefined | null): Promise<Array<DocClock>>
   getDocClock(universalId: string, docId: string): Promise<DocClock | null>
   getDocIndexedClock(universalId: string, docId: string): Promise<DocIndexedClock | null>

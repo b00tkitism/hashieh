@@ -6,12 +6,15 @@ import {
   NoteDisplayMode,
   ParagraphBlockModel,
 } from '@blocksuite/affine-model';
+import { REFERENCE_NODE } from '@blocksuite/affine-shared/consts';
 import { NotificationProvider } from '@blocksuite/affine-shared/services';
+import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { BlockStdScope } from '@blocksuite/std';
 import {
   type BlockModel,
   type BlockSnapshot,
+  type DeltaInsert,
   type DraftModel,
   Slice,
   type Store,
@@ -147,13 +150,49 @@ export function notifyDocCreated(std: BlockStdScope) {
   });
 }
 
+/**
+ * Add a link to the new doc before the first block that moves there: a card,
+ * or a line with the link in a container that takes only lines, such as a
+ * callout. If a container takes neither, the link goes before the container.
+ */
+function addDocLink(doc: Store, model: BlockModel, pageId: string) {
+  const card = 'affine:embed-linked-doc';
+  const line = 'affine:paragraph';
+  let before: BlockModel | null = doc.getAnchor(model);
+  while (before) {
+    const parent = doc.getParent(before);
+    if (!parent || parent.role === 'root') return;
+    if (doc.schema.isValid(card, parent.flavour)) {
+      doc.addSiblingBlocks(before, [{ flavour: card, pageId }], 'before');
+      return;
+    }
+    if (doc.schema.isValid(line, parent.flavour)) {
+      const link: DeltaInsert<AffineTextAttributes> = {
+        insert: REFERENCE_NODE,
+        attributes: { reference: { type: 'LinkedPage', pageId } },
+      };
+      const text = new Text<AffineTextAttributes>([link]);
+      doc.addSiblingBlocks(before, [{ flavour: line, text }], 'before');
+      return;
+    }
+    before = parent;
+  }
+}
+
 export async function convertSelectedBlocksToLinkedDoc(
   std: BlockStdScope,
   doc: Store,
   selectedModels: DraftModel[] | Promise<DraftModel[]>,
   docTitle?: string
 ) {
-  const models = await selectedModels;
+  const { schema } = doc;
+  // What fits neither in the new note nor in a line of it stays where it is.
+  const models = (await selectedModels).filter(
+    ({ flavour }) =>
+      schema.isUnknown(flavour) ||
+      schema.isValid(flavour, 'affine:note') ||
+      schema.findLine(flavour, 'affine:note')
+  );
   const slice = std.clipboard.sliceToSnapshot(Slice.fromModels(doc, models));
   if (!slice) {
     return;
@@ -166,18 +205,18 @@ export async function convertSelectedBlocksToLinkedDoc(
   const title = docTitle || getTitleFromSelectedModels(models);
   const linkedDoc = createLinkedDocFromSlice(std, doc, slice.content, title);
   // insert linked doc card
-  doc.addSiblingBlocks(
-    doc.getBlock(firstBlock.id)!.model,
-    [
-      {
-        flavour: 'affine:embed-linked-doc',
-        pageId: linkedDoc.id,
-      },
-    ],
-    'before'
-  );
-  // delete selected elements
-  models.forEach(model => doc.deleteBlock(model.id));
+  addDocLink(doc, doc.getBlock(firstBlock.id)!.model, linkedDoc.id);
+  // Delete what the new doc has. A line below that was not selected stays, for
+  // example one below a card, whose draft comes in the line around it. Nested
+  // blocks go first, so that none of them needs a new place, but one that shows
+  // a part of its line goes with that line: it would take all lines in it along.
+  const isShowingLine = ({ id, flavour }: DraftModel) =>
+    !!schema.get(flavour)?.model.frames && !!doc.getMirror(id);
+  const deleteDraft = ({ id, children }: DraftModel) => {
+    children.filter(child => !isShowingLine(child)).forEach(deleteDraft);
+    doc.deleteBlock(id, { deleteChildren: false });
+  };
+  doc.transact(() => models.forEach(deleteDraft));
   return linkedDoc;
 }
 
@@ -195,11 +234,13 @@ export function createLinkedDocFromSlice(
     });
     linkedDoc.addBlock('affine:surface', {}, rootId);
     const noteId = linkedDoc.addBlock('affine:note', {}, rootId);
-    snapshots.forEach(snapshot => {
-      std.clipboard
-        .pasteBlockSnapshot(snapshot, linkedDoc, noteId)
-        .catch(console.error);
-    });
+    // One after the other: a block with others in it takes longer to paste.
+    const paste = async () => {
+      for (const snapshot of snapshots) {
+        await std.clipboard.pasteBlockSnapshot(snapshot, linkedDoc, noteId);
+      }
+    };
+    paste().catch(console.error);
   });
   return linkedDoc;
 }

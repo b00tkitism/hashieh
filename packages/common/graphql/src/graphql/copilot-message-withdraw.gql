@@ -1,0 +1,3 @@
+mutation withdrawCopilotMessage($sessionId: String!, $messageId: String!) {
+  withdrawCopilotMessage(sessionId: $sessionId, messageId: $messageId)
+}

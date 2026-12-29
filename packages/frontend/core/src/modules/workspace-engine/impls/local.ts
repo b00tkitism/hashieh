@@ -50,6 +50,7 @@ import type {
 import { WorkspaceImpl } from '../../workspace/impls/workspace';
 import { getDiskSyncRemoteOptions } from './disk-config';
 import { getWorkspaceProfileWorker } from './out-worker';
+import { withCreationStores } from './workspace-creation';
 import {
   dedupeWorkspaceIds,
   normalizeWorkspaceIds,
@@ -246,79 +247,72 @@ class LocalWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
   ): Promise<WorkspaceMetadata> {
     const id = nanoid();
 
-    // save the initial state to local storage, then sync to cloud
     const docStorage = new this.DocStorageType({
       id: id,
       flavour: this.flavour,
       type: 'workspace',
     });
-    docStorage.connection.connect();
-    await docStorage.connection.waitForConnected();
     const blobStorage = new this.BlobStorageType({
       id: id,
       flavour: this.flavour,
       type: 'workspace',
     });
-    blobStorage.connection.connect();
-    await blobStorage.connection.waitForConnected();
 
-    const docList = new Set<YDoc>();
+    await withCreationStores(
+      docStorage.connection,
+      blobStorage.connection,
+      async () => {
+        const docList = new Set<YDoc>();
 
-    const docCollection = new WorkspaceImpl({
-      id: id,
-      rootDoc: new YDoc({ guid: id }),
-      blobSource: {
-        get: async key => {
-          const record = await blobStorage.get(key);
-          return record
-            ? new Blob([toArrayBuffer(record.data)], { type: record.mime })
-            : null;
-        },
-        delete: async () => {
-          return;
-        },
-        list: async () => {
-          return [];
-        },
-        set: async (id, blob) => {
-          await blobStorage.set({
-            key: id,
-            data: new Uint8Array(await blob.arrayBuffer()),
-            mime: blob.type,
-          });
-          return id;
-        },
-        name: 'blob',
-        readonly: false,
-      },
-      onLoadDoc(doc) {
-        docList.add(doc);
-      },
-    });
-
-    try {
-      // apply initial state
-      await initial(docCollection, blobStorage, docStorage);
-
-      for (const subdocs of docList) {
-        await docStorage.pushDocUpdate({
-          docId: subdocs.guid,
-          bin: encodeStateAsUpdate(subdocs),
+        const docCollection = new WorkspaceImpl({
+          id: id,
+          rootDoc: new YDoc({ guid: id }),
+          blobSource: {
+            get: async key => {
+              const record = await blobStorage.get(key);
+              return record
+                ? new Blob([toArrayBuffer(record.data)], { type: record.mime })
+                : null;
+            },
+            delete: async () => {
+              return;
+            },
+            list: async () => {
+              return [];
+            },
+            set: async (id, blob) => {
+              await blobStorage.set({
+                key: id,
+                data: new Uint8Array(await blob.arrayBuffer()),
+                mime: blob.type,
+              });
+              return id;
+            },
+            name: 'blob',
+            readonly: false,
+          },
+          onLoadDoc(doc) {
+            docList.add(doc);
+          },
         });
+
+        try {
+          // apply initial state
+          await initial(docCollection, blobStorage, docStorage);
+
+          for (const subdocs of docList) {
+            await docStorage.pushDocUpdate({
+              docId: subdocs.guid,
+              bin: encodeStateAsUpdate(subdocs),
+            });
+          }
+        } finally {
+          docCollection.dispose();
+        }
       }
-
-      docStorage.connection.disconnect();
-      blobStorage.connection.disconnect();
-
-      // save workspace id to local storage
-      setLocalWorkspaceIds(ids => [...ids, id]);
-
-      // notify all browser tabs, so they can update their workspace list
-      this.notifyChannel.postMessage(id);
-    } finally {
-      docCollection.dispose();
-    }
-
+    );
+    setLocalWorkspaceIds(ids => [...ids, id]);
+    this.notifyChannel.postMessage(id);
     return { id, flavour: 'local' };
   }
   workspaces$ = LiveData.from(

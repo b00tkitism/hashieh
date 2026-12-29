@@ -58,6 +58,11 @@ import {
 } from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
+import {
+  configurePluginHostModule,
+  PluginStartup,
+  receivePluginCallback,
+} from '@affine-ext/host';
 import { Container } from '@blocksuite/affine/global/di';
 import {
   docLinkBaseURLMiddleware,
@@ -107,9 +112,7 @@ import {
 
 const storeManagerClient = createStoreManagerClient();
 setTelemetryTransport(storeManagerClient.telemetry);
-window.addEventListener('beforeunload', () => {
-  storeManagerClient.dispose();
-});
+storeManagerClient.disposeWithPage();
 
 const waitForSubscriptionRevalidation = async (
   subscriptionService: SubscriptionService,
@@ -298,6 +301,7 @@ framework.impl(NativePaywallProvider, {
   },
 });
 
+configurePluginHostModule(framework);
 const frameworkProvider = framework.provider();
 let cancelActiveRequestSignIn: (() => void) | null = null;
 let activeNativeSignInPromise: Promise<string | null> | null = null;
@@ -306,9 +310,7 @@ registerNativePreviewHandlers({
   renderMermaidSvg: request => Preview.renderMermaidSvg(request),
   renderTypstSvg: request => Preview.renderTypstSvg(request),
 });
-registerNativeFileSaver((blob, name) =>
-  saveBlobWithFileSaver(FileSaver, blob, name)
-);
+registerNativeFileSaver((...args) => saveBlobWithFileSaver(FileSaver, ...args));
 registerNativeImageFilesPicker(async () => {
   const result = await ImagePicker.pickImages({ multiple: true });
   if (result.canceled || result.files.length === 0) {
@@ -782,6 +784,9 @@ const handleAuthenticationCallback = async (url: string) => {
 CapacitorApp.addListener('appUrlOpen', ({ url }) => {
   // try to close browser if it's open
   Browser.close().catch(e => console.error('Failed to close browser', e));
+  if (receivePluginCallback(url)) {
+    return;
+  }
   handleAuthenticationCallback(url).catch(error =>
     notifyAuthenticationError(error, 'Failed to handle authentication callback')
   );
@@ -885,6 +890,7 @@ export function App() {
             </AffineContext>
           </MobileModalConfigProvider>
         </I18nProvider>
+        <PluginStartup />
       </FrameworkRoot>
     </Suspense>
   );

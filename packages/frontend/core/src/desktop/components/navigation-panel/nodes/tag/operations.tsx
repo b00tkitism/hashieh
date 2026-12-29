@@ -1,5 +1,6 @@
 import { IconButton, MenuItem, MenuSeparator, toast } from '@affine/component';
 import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/utils';
+import { NavigationMenuItems } from '@affine/core/components/plugin-menu/navigation';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
 import { DocsService } from '@affine/core/modules/doc';
 import { FavoriteService } from '@affine/core/modules/favorite';
@@ -134,6 +135,7 @@ export const useNavigationPanelTagNodeOperations = (
           </MenuItem>
         ),
       },
+      { index: 214, view: <NavigationMenuItems menu="tag" id={tagId} /> },
       {
         index: 9999,
         view: <MenuSeparator key="menu-separator" />,
@@ -153,6 +155,7 @@ export const useNavigationPanelTagNodeOperations = (
       },
     ],
     [
+      tagId,
       favorite,
       handleMoveToTrash,
       handleNewDoc,

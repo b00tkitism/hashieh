@@ -1,0 +1,14 @@
+# Tests of AFFiNE that fail on a branded copy, and why that is right.
+# Every other test has to pass there. Our own tests take the name from
+# packages/frontend/plugin-host/test/product.mjs.
+#
+# file	test	why
+blocksuite/affine/shared/src/__tests__/adapters/pdf/fonts.unit.spec.ts	uses the CDN fonts when they load	the fonts come from the app (.woff2), not from AFFiNE's server (.woff)
+blocksuite/affine/shared/src/__tests__/adapters/pdf/fonts.unit.spec.ts	keeps a download that is slow but still making progress	the same
+packages/frontend/apps/electron/test/main/tray.spec.ts	tray menu labels follow the app language	expects the old name
+packages/frontend/core/src/components/workspace-selector/workspace-card/index.spec.tsx	syncing status shows progress tooltip without nested hover button	expects the old name
+packages/frontend/core/src/mobile/components/share-import-controller/share-import-controller.spec.tsx	shows one local recovery error without retrying completion in the same refresh	expects the old name
+packages/frontend/core/src/mobile/components/share-import-controller/share-import-controller.spec.tsx	clears a completion-failed item when native cleanup hides its result marker	expects the old name
+packages/frontend/core/src/mobile/components/share-import-controller/share-import-controller.spec.tsx	manually retries completion through committed replay and clears the item	expects the old name
+packages/frontend/core/src/mobile/components/share-import-controller/share-import-controller.spec.tsx	cold-start replay retries only completion and emits one success notification	expects the old name
+packages/frontend/core/src/mobile/components/share-import-controller/share-link-preview.spec.tsx	keeps the official route frozen while destinations change	link previews no longer go over app.affine.pro without an account there

@@ -11,6 +11,7 @@ import {
   type BlockStdScope,
   SurfaceSelection,
 } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 import { LitElement } from 'lit';
 import { property, query, state } from 'lit/decorators.js';
 
@@ -43,7 +44,7 @@ export class EmbedIframeLinkInputBase extends WithDisposable(LitElement) {
 
     this.store.transact(() => {
       const blockId = this.store.addBlock(flavour, { url }, parent, index);
-      this.store.deleteBlock(model);
+      deleteReplacedBlocks(model, blockId);
       if (this.inSurface) {
         this.std.selection.setGroup('gfx', [
           this.std.selection.create(
