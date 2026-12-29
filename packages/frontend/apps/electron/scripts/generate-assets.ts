@@ -45,30 +45,30 @@ const cwd = repoRootDir;
 
 // step 1: build web dist
 if (!process.env.SKIP_WEB_BUILD) {
-  spawnSync('yarn', ['affine', '@affine/electron-renderer', 'build'], {
-    stdio: 'inherit',
-    env: process.env,
-    cwd,
-    shell: true,
-  });
-
-  spawnSync('yarn', ['affine', '@affine/electron', 'build'], {
-    stdio: 'inherit',
-    env: process.env,
-    cwd,
-    shell: true,
-  });
-
-  await fs.move(affineWebOutDir, publicAffineOutDir, { overwrite: true });
-}
-
-// step 2: update app-updater.yml content with build type in resources folder
-if (process.env.BUILD_TYPE === 'internal') {
-  const appUpdaterYml = path.join(publicDistDir, 'app-update.yml');
-  const appUpdaterYmlContent = await fs.readFile(appUpdaterYml, 'utf-8');
-  const newAppUpdaterYmlContent = appUpdaterYmlContent.replace(
-    'AFFiNE',
-    'AFFiNE-Releases'
+  const renderer = spawnSync(
+    'yarn',
+    ['affine', '@affine/electron-renderer', 'build'],
+    {
+      stdio: 'inherit',
+      env: process.env,
+      cwd,
+      shell: true,
+    }
   );
-  await fs.writeFile(appUpdaterYml, newAppUpdaterYmlContent);
+
+  if (renderer.status !== 0) {
+    throw new Error('Failed to build desktop renderer');
+  }
+  const main = spawnSync('yarn', ['affine', '@affine/electron', 'build'], {
+    stdio: 'inherit',
+    env: process.env,
+    cwd,
+    shell: true,
+  });
+
+  if (main.status !== 0) {
+    throw new Error('Failed to build desktop layers');
+  }
 }
+await fs.emptyDir(publicAffineOutDir);
+await fs.copy(affineWebOutDir, publicAffineOutDir);

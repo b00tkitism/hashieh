@@ -13,6 +13,7 @@ import {
   WorkspaceService,
   WorkspacesService,
 } from '@affine/core/modules/workspace';
+import { setLocalWorkspaceIds } from '@affine/core/modules/workspace-engine/impls/local';
 import { useI18n } from '@affine/i18n';
 import {
   AccountIcon,
@@ -29,7 +30,7 @@ import {
   useService,
   useServiceOptional,
 } from '@toeverything/infra';
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 
 import { WorkspaceCard } from '../../workspace-card';
 import { AddServer } from '../add-server';
@@ -347,10 +348,12 @@ interface WorkspaceListProps {
 
 interface SortableWorkspaceItemProps extends Omit<WorkspaceListProps, 'items'> {
   workspaceMetadata: WorkspaceMetadata;
+  dragging: React.RefObject<string | null>;
 }
 
 const SortableWorkspaceItem = ({
   workspaceMetadata,
+  dragging,
   onClick,
   onSettingClick,
   onEnableCloudClick,
@@ -360,9 +363,51 @@ const SortableWorkspaceItem = ({
   }, [onClick, workspaceMetadata]);
 
   const currentWorkspace = useServiceOptional(WorkspaceService)?.workspace;
+  const workspaces = useService(WorkspacesService);
+  const { id, flavour } = workspaceMetadata;
+  const local = flavour === 'local';
 
   return (
     <WorkspaceCard
+      draggable={local}
+      onDragStart={event => {
+        if (!local) {
+          return;
+        }
+        dragging.current = id;
+        event.dataTransfer.effectAllowed = 'move';
+      }}
+      onDragEnd={() => (dragging.current = null)}
+      onDragOver={event => {
+        if (local && dragging.current) {
+          event.preventDefault();
+        }
+      }}
+      onDrop={event => {
+        const source = dragging.current;
+        if (!local || !source) {
+          return;
+        }
+        event.preventDefault();
+        dragging.current = null;
+        if (id === source) {
+          return;
+        }
+        // Move only IDs still in the latest list, preserving concurrent edits.
+        setLocalWorkspaceIds(ids => {
+          const from = ids.indexOf(source);
+          const to = ids.indexOf(id);
+          if (from < 0 || to < 0) {
+            return ids;
+          }
+          ids.splice(from, 1);
+          ids.splice(to, 0, source);
+          return ids;
+        });
+        workspaces
+          .getWorkspaceFlavourProvider(workspaceMetadata)
+          ?.revalidate?.();
+      }}
       className={styles.workspaceCard}
       infoClassName={styles.workspaceCardInfoContainer}
       workspaceMetadata={workspaceMetadata}
@@ -377,8 +422,14 @@ const SortableWorkspaceItem = ({
 
 export const WorkspaceList = (props: WorkspaceListProps) => {
   const workspaceList = props.items;
+  const dragging = useRef<string | null>(null);
 
   return workspaceList.map(item => (
-    <SortableWorkspaceItem key={item.id} {...props} workspaceMetadata={item} />
+    <SortableWorkspaceItem
+      key={item.id}
+      {...props}
+      workspaceMetadata={item}
+      dragging={dragging}
+    />
   ));
 };
