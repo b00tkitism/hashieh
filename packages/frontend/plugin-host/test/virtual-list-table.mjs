@@ -219,6 +219,7 @@ function harness() {
       update();
     };
     window.apply = apply;
+    window.wasApplied = () => applied;
     const listen = (control, save) => {
       control.addEventListener('input', () => {
         save();
@@ -258,7 +259,9 @@ function harness() {
         );
       } else if (c.focus === 'select') {
         control = document.createElement('select');
-        for (const value of ['', '7', 'R']) control.add(new Option(value));
+        // Use distinct initial and follow-up choices. After a programmatic
+        // change to 'R', WebKit can silently reselect the last user choice.
+        for (const value of ['', '6', '7', 'R']) control.add(new Option(value));
         listen(
           control,
           change(id, own => (own.main = control.value))
@@ -536,7 +539,14 @@ async function begin(page, c, isReference) {
   } else if (c.who.endsWith('-click')) {
     await click(page, 'i4', 'other');
   } else if (/^(input|change)$/.test(c.who)) {
-    await press(page, [{ date: '2' }[c.focus] ?? typed[c.focus] ?? '7']);
+    if (c.focus === 'select') {
+      // Move from the empty option to '6'. WebKit can ignore type-ahead,
+      // leaving both the reference and the test without the intended event.
+      await press(page, ['ArrowDown']);
+      assert.ok(await page.evaluate(() => wasApplied()), `missing ${c.who}`);
+    } else {
+      await press(page, [{ date: '2' }[c.focus] ?? typed[c.focus] ?? '7']);
+    }
   }
   return settled(page, c);
 }
