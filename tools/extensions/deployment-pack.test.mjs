@@ -382,6 +382,28 @@ test('signed packages must match their declared publisher and all listed hashes'
   assert.throws(() => deploymentPack(root), /Invalid publisher signature/);
 });
 
+test('a default client contains only the empty build placeholder', t => {
+  const { root, temp } = fixture(t);
+  const out = join(temp, 'client');
+  mkdirSync(out);
+  const chunk = join(out, '51.abc.js');
+  const placeholder = JSON.stringify(deploymentPack(undefined));
+  const empty = `const load = () => JSON.parse(${placeholder})`;
+  writeFileSync(chunk, empty);
+  const checkEmpty = () => verifyDeployment(root, [out], { absent: true });
+  assert.equal(checkEmpty()[0].packages, 0);
+  assert.throws(() => verifyDeployment(root, [out]), /Unexpected/);
+
+  for (const extra of [
+    deploymentPack(root),
+    '{"entries":[],"files":{"unused":"eA=="}}',
+    '{"entries":[{}],"files":{}}',
+  ]) {
+    writeFileSync(chunk, `${empty}; const stale = ${JSON.stringify(extra)}`);
+    assert.throws(checkEmpty, /Unexpected/);
+  }
+});
+
 test('release checks require exactly one matching client pack and an empty admin', t => {
   const { root, temp } = fixture(t);
   const out = join(temp, 'client');

@@ -19,6 +19,7 @@ export function verifyDeployment(
     );
   }
   const expected = deploymentPack(catalog);
+  const empty = deploymentPack(undefined);
   const { entries, files } = JSON.parse(expected);
   if (!Object.keys(files).length) throw new Error('Empty deployment');
   return directories.map(directory => {
@@ -48,6 +49,9 @@ export function verifyDeployment(
           node.text.startsWith('{"entries":[') &&
           node.text.includes('],"files":{')
         ) {
+          // A client built without a catalog still has a lazy loader. Only
+          // its exact empty value is harmless. Keep visiting later literals.
+          if (absent && node.text === empty) return;
           if (absent || node.text !== expected)
             throw new Error(`Unexpected deployment in ${file.name}`);
           if (
