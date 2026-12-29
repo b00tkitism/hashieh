@@ -97,6 +97,24 @@ class BrandTest(unittest.TestCase):
         for language, expected in (("en", "Reload Hashieh"), ("fa", "بارگذاری مجدد حاشیه")):
             messages = json.loads((resources / f"{language}.json").read_text())
             self.assertEqual(messages["com.affine.error.reload"], expected)
+            display_name = "حاشیه" if language == "fa" else "Hashieh"
+            for key in ("confirm.transfer-import-message", "ai-controls.automatic",
+                        "compatibility.update", "compatibility.runtime"):
+                text = messages["com.affine.plugins." + key]
+                self.assertIn(display_name, text)
+                self.assertNotIn("AFFiNE", text)
+        # Brand the labels while keeping file extensions and mail identifiers.
+        host = self.tree / "packages/frontend/plugin-host/src"
+        self.assertIn("Hashieh .bs.zip", (host / "native-transfer-review.ts").read_text())
+        self.assertIn("Hashieh computes this field", (host / "database-cells.ts").read_text())
+        dialogs = self.tree / "packages/frontend/apps/electron/src/helper/dialog"
+        backups = (dialogs / "workspace-backups.ts").read_text()
+        self.assertIn("extensions: ['affine'], name: 'Hashieh'", backups)
+        self.assertIn("extensions: ['affine', 'db'], name: 'Hashieh'", backups)
+        mail = self.tree / "packages/backend/server/src/mails"
+        self.assertIn("RecordActivity: make(RecordActivity, 'New activity in Hashieh')",
+                      (mail / "index.tsx").read_text())
+        self.assertIn("Open Notifications in Hashieh", (mail / "record-activity.tsx").read_text())
         self.assertIn("branded already", brand("apply", self.tree).stderr)
         # Nothing that decides about plans and licences is touched.
         for path in marker["files"]:

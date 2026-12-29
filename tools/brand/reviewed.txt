@@ -136,10 +136,14 @@ text	packages/frontend/plugin-host/src/ai-plugins.ts	owner: { id: 'affine', name
 text	packages/frontend/plugin-host/src/ai-plugins.ts	'AFFiNE runs in safe mode, so no plugin runs until the app starts normally again.',
 text	packages/frontend/plugin-host/src/block-types.ts	throw new PluginError('invalid', `AFFiNE sets the column "${name}"`);
 text	packages/frontend/plugin-host/src/completion.ts	throw new PluginError('conflict', `AFFiNE uses ${trigger} itself`);
+text	packages/frontend/plugin-host/src/database-cells.ts	throw new PluginError('read_only', 'AFFiNE computes this field');
 text	packages/frontend/plugin-host/src/database.ts	throw new PluginError('invalid', `AFFiNE sets the column "${of.name}"`);
 text	packages/frontend/plugin-host/src/embeds.ts	.refine(type => !native.test(type), 'AFFiNE shows this type itself')
 text	packages/frontend/plugin-host/src/grants.ts	? `${url.host} is an AFFiNE server. "hosts" must name it`
 text	packages/frontend/plugin-host/src/manifest.ts	return `Requires AFFiNE ${engines.affine}`;
+text	packages/frontend/plugin-host/src/native-transfer-review.ts	archive: 'AFFiNE .bs.zip',
+text	packages/frontend/plugin-host/src/native-transfer-types.ts	new PluginError('invalid', 'Select a valid AFFiNE page archive');
+text	packages/frontend/plugin-host/src/native-transfer.ts	.replace(/^\.+|\.+$/g, '') || 'AFFiNE';
 text	packages/frontend/plugin-host/src/net.ts	'A socket to an AFFiNE server would act as the user'
 text	packages/frontend/plugin-host/src/shortcut-settings.tsx	name: conflict.title ?? 'AFFiNE',
 text	packages/frontend/apps/android/App/app/src/main/java/app/affine/pro/components/Markdown.kt	当然可以，大熊！下面是一个包含**所有常用 Markdown 格式**的示例内容，您可以直接复制到 AFFiNE 或其他支持 Markdown 的编辑器中体验效果：
@@ -149,6 +153,8 @@ text	packages/frontend/apps/android/capacitor.config.ts	appName: 'BetterAFFiNE',
 text	packages/frontend/apps/electron/resources/affine.metainfo.xml	<name>BetterAFFiNE</name>
 text	packages/frontend/apps/electron/resources/affine.metainfo.xml	<name>BetterAFFiNE contributors</name>
 text	packages/frontend/apps/electron/src/helper/dialog/dialog.ts	message: 'Load Workspace from a AFFiNE file',
+text	packages/frontend/apps/electron/src/helper/dialog/workspace-backups.ts	filters: [{ extensions: ['affine'], name: 'AFFiNE' }],
+text	packages/frontend/apps/electron/src/helper/dialog/workspace-backups.ts	filters: [{ extensions: ['affine', 'db'], name: 'AFFiNE' }],
 text	packages/frontend/apps/electron/src/main/tray/index.ts	tooltip: string = 'AFFiNE';
 text	packages/frontend/apps/electron/src/main/tray/index.ts	logger.info('User action: Open AFFiNE');
 text	packages/frontend/apps/electron/src/main/tray/index.ts	logger.info('User action: Quit AFFiNE Completely');
@@ -204,8 +210,11 @@ text	packages/backend/server/src/mails/index.tsx	SignUp: make(SignUp, 'Your AFFi
 text	packages/backend/server/src/mails/index.tsx	SetPassword: make(SetPassword, 'Set your AFFiNE password'),
 text	packages/backend/server/src/mails/index.tsx	ChangePassword: make(ChangePassword, 'Modify your AFFiNE password'),
 text	packages/backend/server/src/mails/index.tsx	'You were invited to join a workspace on AFFiNE'
+text	packages/backend/server/src/mails/index.tsx	RecordActivity: make(RecordActivity, 'New activity in AFFiNE'),
 text	packages/backend/server/src/mails/index.tsx	Mention: make(Mention, 'You were mentioned in AFFiNE'),
 text	packages/backend/server/src/mails/index.tsx	Comment: make(Comment, 'New comment in AFFiNE'),
+text	packages/backend/server/src/mails/record-activity.tsx	<Title>New activity in AFFiNE</Title>
+text	packages/backend/server/src/mails/record-activity.tsx	<P>Open Notifications in AFFiNE to review your activity.</P>
 text	packages/backend/server/src/mails/teams/deleted.tsx	Thank you for your support of AFFiNE. We hope to see you again in the
 text	packages/backend/server/src/mails/test-mail.tsx	<Title>Test Email from AFFiNE</Title>
 text	packages/backend/server/src/mails/test-mail.tsx	<P>This is a test email from your AFFiNE instance.</P>
@@ -363,6 +372,10 @@ i18n	com.affine.plugins.unclear-notice	"AFFiNE was closed several times before i
 i18n	com.affine.plugins.in-turn	"AFFiNE had trouble while plugins were starting. To find out which one it was, these start one after the other: {{names}}"
 i18n	com.affine.plugins.earlier-server	"The plugins on this server were made for an earlier version of AFFiNE, so they do not run in this app. Your notes work as usual. Your plugins come back when the server has the newer ones."
 i18n	com.affine.plugins.safe.help	"AFFiNE started without plugins, so none of their code runs. Turn off or remove the plugin that caused trouble, then restart."
+i18n	com.affine.plugins.confirm.transfer-import-message	"Create new notes in this workspace from the selected AFFiNE archive. Existing notes stay unchanged."
+i18n	com.affine.plugins.ai-controls.automatic	"Use AFFiNE’s automatic or preferred model"
+i18n	com.affine.plugins.compatibility.update	"Update AFFiNE or choose a compatible extension version. Reload and check approval in Settings."
+i18n	com.affine.plugins.compatibility.runtime	"Restore access to the required device features or use another client, then reload AFFiNE."
 i18n	com.affine.plugins.review.publisher	"Written by the publisher, not checked by AFFiNE"
 i18n	com.affine.plugins.review.may-reload	"AFFiNE may load again to finish this. You then come back here."
 i18n	com.affine.plugins.review.earlier	"You approved it for an earlier version of AFFiNE, so it waits for your approval once more. Nothing is lost: what it saved is still there."
