@@ -94,13 +94,25 @@ function boot({
   };
   const seen = JSON.parse(sessionStorage.getItem('starts') ?? '0') + 1;
   sessionStorage.setItem('starts', String(seen));
+  let started = false;
   setInterval(() => {
     const entries = [...(window.host?.entries ?? [])];
     const statuses = Object.fromEntries(
       entries.map(([id, { status }]) => [id, status])
     );
     const { loadedAfter } = window;
-    console.log(JSON.stringify({ starts: seen, loadedAfter, statuses }));
+    const path = location.pathname;
+    const settled = started && !window.host.guard.isStarting;
+    console.log(
+      JSON.stringify({
+        starts: seen,
+        path,
+        loadedAfter,
+        statuses,
+        started,
+        settled,
+      })
+    );
   }, 200);
   window.boot = (async () => {
     const { Host, connectWindows } = await import(location.origin + '/host.js');
@@ -175,6 +187,7 @@ function boot({
     window.loadedAfter = performance.now() - begin;
     connectWindows(host);
     await host.start();
+    started = true;
   })();
 }
 
@@ -281,12 +294,23 @@ async function hang(phase, action, config = {}) {
 async function goBack(from, config = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
-  const seen = [];
-  page.on('console', message => {
-    if (message.text().startsWith('{"starts"')) {
-      seen.push(JSON.parse(message.text()));
-    }
-  });
+  // Evaluating the page before Back would count as user input. Listen to
+  // its progress reports instead, filtering out the previous document.
+  const ready = async (path, settle = false) => {
+    const message = await page.waitForEvent('console', {
+      timeout: 45_000,
+      predicate(event) {
+        if (!event.text().startsWith('{"starts"')) return false;
+        const report = JSON.parse(event.text());
+        return (
+          report.path === '/' + path &&
+          report.started &&
+          (!settle || report.settled)
+        );
+      },
+    });
+    return JSON.parse(message.text());
+  };
   await page.addInitScript(boot, {
     id,
     healthy,
@@ -298,22 +322,22 @@ async function goBack(from, config = {}) {
     [healthy[0], id, healthy[1]].map(key => [key, 'active'])
   );
   const name = `going back to ${from} ${JSON.stringify(config)}`;
-  // Without the Navigation API, another address so soon looks like a reload.
-  const settle = () => config.plainEvents === false && wait(11_000);
   await page.goto(origin + from);
-  await settle();
   for (let launch = 1; launch <= 3; launch++) {
-    seen.length = 0;
+    // Without navigation events the first move can look like a reload.
+    // The guard's ten seconds begin after startup, not at page.goto().
+    if (config.plainEvents === false && from !== 'elsewhere')
+      await ready(from, true);
     await page.goto(`${origin}workspace/a/b`);
-    // Do not look into the page, because that counts as input by the user.
-    await wait(1500);
-    assert.deepEqual(seen.at(-1)?.statuses, active, `${name}: ${launch}`);
+    const report = await ready('workspace/a/b');
+    assert.deepEqual(report.statuses, active, `${name}: ${launch}`);
+    assert.equal(report.settled, false, 'Back must interrupt a settling start');
     await page.goBack();
-    await wait(1000);
     if (from !== 'elsewhere') {
+      // Check immediately after startup, before settling can clear failures.
+      await ready(from);
       await assertClean(page, `${name}: ${launch}`);
     }
-    await settle();
   }
   await context.close();
   console.log(`${name} is not held against a plugin`);
