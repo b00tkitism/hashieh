@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright';
 
+import { serveEditor } from './editor-fixture.mjs';
+
 export const isWebKit = process.argv.includes('--webkit');
 const fixture = name => resolve(import.meta.dirname, 'fixtures', name);
 const { outputFiles } = await build({
@@ -16,6 +18,8 @@ const { outputFiles } = await build({
   format: 'esm',
   // Browsers do not have the accessor keyword of BlockSuite's decorators.
   target: 'es2022',
+  minifyWhitespace: true,
+  minifySyntax: true,
   write: false,
   logLevel: 'error',
   define: { 'process.env.NODE_ENV': '"production"', BUILD_CONFIG: '{}' },
@@ -32,6 +36,7 @@ const { outputFiles } = await build({
     },
   ],
 });
+const server = await serveEditor(outputFiles[0].contents);
 const browser = await (isWebKit ? webkit : chromium).launch();
 const only = process.env.BA_ONLY ?? '';
 const failures = [];
@@ -56,17 +61,22 @@ export async function check(name, run) {
     page.on('console', message => console.log('  >', message.text()));
   }
   try {
-    await page.route('**/*', route => {
-      const { pathname } = new URL(route.request().url());
-      const js = pathname === '/app.js';
-      return route.fulfill({
-        contentType: js ? 'text/javascript' : 'text/html; charset=utf-8',
-        body: js
-          ? outputFiles[0].text
-          : '<!doctype html><meta charset="utf-8"><body><script type="module" src="/app.js"></script>',
-      });
+    // Embedded previews use pretend providers. Never contact an external
+    // site, even from a frame or popup created by the editor.
+    const { origin } = new URL(server.origin);
+    await context.route(
+      url =>
+        ['https:', 'http:'].includes(url.protocol) && url.origin !== origin,
+      route =>
+        route.fulfill({
+          contentType: 'text/html; charset=utf-8',
+          body: '<!doctype html>',
+        })
+    );
+    await page.goto(server.origin, {
+      waitUntil: 'domcontentloaded',
+      timeout: 30_000,
     });
-    await page.goto('http://localhost/');
     await page.waitForFunction(() => window.ready);
     await run(page);
     assert.deepEqual(errors, []);
@@ -159,7 +169,11 @@ export async function drag(page, from, to, place) {
 }
 
 export async function finish() {
-  await browser.close();
+  try {
+    await browser.close();
+  } finally {
+    server.close();
+  }
   console.log(failures.length ? `${failures.length} failed` : 'All passed');
   process.exitCode = failures.length ? 1 : 0;
 }

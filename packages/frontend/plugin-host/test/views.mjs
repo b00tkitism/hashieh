@@ -114,6 +114,11 @@ const catalog = [...plugins.values()].map(({ entry }) => entry);
 const browser = await engine.launch();
 const only = process.env.BA_ONLY ?? '';
 const failures = [];
+const loadedProfile = new WeakSet();
+const isProfile = request =>
+  /\/workspace-profile-[^/]+\.worker\.js$/.test(
+    new URL(request.url()).pathname
+  );
 
 async function serve(context, answer) {
   await context.route(/^https?:/, async route => {
@@ -191,6 +196,11 @@ async function check(
   const page = await context.newPage();
   page.setDefaultTimeout(30000);
   const errors = [];
+  if (mobile && engine === webkit) {
+    page.on('requestfinished', request => {
+      if (isProfile(request)) loadedProfile.add(page);
+    });
+  }
   page.on('pageerror', error => errors.push(error.message));
   const messages = [];
   page.on('console', message => {
@@ -1302,7 +1312,12 @@ if (!mobile) {
   });
 
   await check('a page of a missing plugin says so', async page => {
+    // Going home starts a profile worker. Leaving immediately can cancel
+    // WebKit's download and surface an unrelated load error in the old page.
     await goHome(page);
+    if (engine === webkit && !loadedProfile.has(page)) {
+      await page.waitForEvent('requestfinished', isProfile);
+    }
     await page.goto(workspaceUrl(page) + '/plugin/org.example.none/none.board');
     await expect(notice(page)).toContainText('org.example.none');
     await notice(page).getByRole('button').tap();

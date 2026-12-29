@@ -7,38 +7,62 @@ import { check, finish, isWebKit, settle } from './editor-page.mjs';
 
 /** One canvas with a plugin, and `canvas` and `edit` in the page. */
 const open = async (page, { readonly = false } = {}) => {
-  await page.evaluate(async readonly => {
-    addNote('a');
-    activate('a', readonly);
-    await start();
-    const editor = await openEditor('a', 'left', 'edgeless');
-    const { binding } = host;
-    // As the detail page has it.
-    binding.view = () => ({
-      mode: 'edgeless',
-      host: editor.host ?? editor.querySelector('editor-host'),
-      switchMode() {},
-    });
-    binding.viewChanged.emit();
-    window.editor = editor;
-    window.canvas = await ctx.canvas.open();
-    const doc = await ctx.docs.current();
-    window.edit = fn => {
-      let result;
-      doc.transact(() => (result = fn(doc)));
-      return result;
-    };
-    window.shape = (x, y, more) => ({
-      kind: 'shape',
-      shape: 'rect',
-      bounds: [x, y, 100, 60],
-      filled: true,
-      ...more,
-    });
-    window.gfx = document.querySelector('affine-edgeless-root').gfx;
-    canvas.setViewport([0, 0], 1);
-    if (readonly) stores.a.readonly = true;
+  // Chromium can collect a long page.evaluate promise and report navigation
+  // (see custom-page.mjs). Keep this one on a handle in the original document
+  // so a real navigation still invalidates the setup.
+  const setup = await page.evaluateHandle(readonly => {
+    const state = { done: false };
+    state.opening = (async () => {
+      addNote('a');
+      activate('a', readonly);
+      await start();
+      const editor = await openEditor('a', 'left', 'edgeless');
+      const { binding } = host;
+      // As the detail page has it.
+      binding.view = () => ({
+        mode: 'edgeless',
+        host: editor.host ?? editor.querySelector('editor-host'),
+        switchMode() {},
+      });
+      binding.viewChanged.emit();
+      window.editor = editor;
+      window.canvas = await ctx.canvas.open();
+      const doc = await ctx.docs.current();
+      window.edit = fn => {
+        let result;
+        doc.transact(() => (result = fn(doc)));
+        return result;
+      };
+      window.shape = (x, y, more) => ({
+        kind: 'shape',
+        shape: 'rect',
+        bounds: [x, y, 100, 60],
+        filled: true,
+        ...more,
+      });
+      window.gfx = document.querySelector('affine-edgeless-root').gfx;
+      canvas.setViewport([0, 0], 1);
+      if (readonly) stores.a.readonly = true;
+    })();
+    state.opening.then(
+      () => {
+        state.done = true;
+      },
+      error => {
+        state.error = error;
+        state.done = true;
+      }
+    );
+    return state;
   }, readonly);
+  try {
+    await page.waitForFunction(state => state.done, setup);
+    await setup.evaluate(state => {
+      if ('error' in state) throw state.error;
+    });
+  } finally {
+    await setup.dispose();
+  }
   await settle(page);
 };
 const client = (page, point) =>

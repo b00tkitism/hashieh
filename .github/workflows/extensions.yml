@@ -160,6 +160,9 @@ jobs:
         if: '!cancelled()'
         run: xvfb-run -a node packages/frontend/plugin-host/test/recovery-desktop.mjs
       - run: yarn workspace @affine/native build:debug
+      # Workspace backup tests open a real SQLite database through this binding.
+      - name: Test desktop workspace backups
+        run: yarn vitest run packages/frontend/apps/electron/test/dialog/workspace-backups.spec.ts --retry=0
       # Pull requests get these with all of AFFiNE's Rust tests.
       - name: Test how the desktop client stores notes
         if: github.event_name != 'pull_request'
@@ -302,6 +305,8 @@ jobs:
             ' "$RUNNER_TEMP/mobile-webkit.log"
             exit 1
           fi
+      - run: node packages/frontend/plugin-host/test/views.mjs --mobile
+      - run: node packages/frontend/plugin-host/test/views.mjs --mobile --webkit
       - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile
       - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile --webkit
       - name: Check mobile workspace access with the public SDK
@@ -352,7 +357,10 @@ jobs:
         run: |
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
           specs() { git diff --relative --name-only --diff-filter=d "$TARGET" HEAD -- "$@" | grep -E '\.spec\.tsx?$'; }
-          specs packages blocksuite | grep -vE '^(packages/backend/server|blocksuite/integration-test)/' > "$RUNNER_TEMP/fork-specs"
+          # The contract job runs the backup suite after building @affine/native.
+          specs packages blocksuite |
+            grep -vE '^(packages/backend/server|blocksuite/integration-test)/' |
+            grep -vxF 'packages/frontend/apps/electron/test/dialog/workspace-backups.spec.ts' > "$RUNNER_TEMP/fork-specs"
           mapfile -t files < "$RUNNER_TEMP/fork-specs"
           failed=0
           yarn vitest run "${files[@]}" || failed=1

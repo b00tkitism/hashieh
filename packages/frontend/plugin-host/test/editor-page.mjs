@@ -4,13 +4,13 @@
 // BA_PART=2/3 runs every third check, from the second one on. browsers.mjs
 // compares what the parts print at the end.
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright';
+
+import { serveEditor } from './editor-fixture.mjs';
 
 export const isWebKit = process.argv.includes('--webkit');
 const fixture = name => resolve(import.meta.dirname, 'fixtures', name);
@@ -38,21 +38,8 @@ const { outputFiles } = await build({
     },
   ],
 });
-const bundle = Buffer.from(outputFiles[0].contents);
-const html =
-  '<!doctype html><meta charset="utf-8"><body><script type="module" src="/app.js"></script>';
-const server = createServer((request, response) => {
-  const { pathname } = new URL(request.url ?? '/', 'http://127.0.0.1');
-  const js = pathname.endsWith('.js');
-  response.writeHead(200, {
-    'content-type': js ? 'text/javascript' : 'text/html; charset=utf-8',
-  });
-  response.end(js ? bundle : html);
-});
-server.listen(0, '127.0.0.1');
-await once(server, 'listening');
-server.unref();
-export const origin = `http://127.0.0.1:${server.address().port}/`;
+const server = await serveEditor(outputFiles[0].contents);
+export const { origin } = server;
 const browser = await (isWebKit ? webkit : chromium).launch();
 const only = process.env.BA_ONLY ?? '';
 const { BA_PART: part = '1/1' } = process.env;
@@ -181,7 +168,6 @@ export async function finish() {
   try {
     await browser.close();
   } finally {
-    server.closeAllConnections?.();
     server.close();
   }
   if (parts > 1) {
