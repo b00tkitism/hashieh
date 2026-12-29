@@ -4,7 +4,8 @@
 //
 //   node tools/extensions/bundle-test-host.mjs <directory of the kit>/dist
 //
-// Three scripts come out, all CommonJS:
+// Three CommonJS scripts and the app-owned isolated worker come out:
+// - isolated-program.js evaluates bounded data in the test worker thread.
 // - platform.cjs holds what a page loads once: the store, the app's note
 //   collection and the shared modules of plugins. `deps` loads them on demand.
 // - host.cjs holds the extension host. The kit runs it once for every editor,
@@ -346,7 +347,19 @@ export async function bundleTestHost(checkout = checkoutOfThisFile) {
     plugins: [patchedUndo(yjsDirectory)],
   });
 
+  const workerBuild = await build({
+    absWorkingDir: root,
+    entryPoints: [join(root, host, 'src/isolated-program.worker.ts')],
+    bundle: true,
+    write: false,
+    platform: 'browser',
+    format: 'iife',
+    target: 'es2022',
+    logLevel: 'silent',
+  });
+
   const scripts = {
+    'isolated-program.js': workerBuild.outputFiles[0].contents,
     'platform.cjs': platformBuild.outputFiles[0].contents,
     'host.cjs': hostBuild.outputFiles[0].contents,
     'undo.cjs': undoBuild.outputFiles[0].contents,

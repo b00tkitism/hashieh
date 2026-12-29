@@ -228,7 +228,7 @@ jobs:
         if: env.EXTENSIONS_REPO != ''
         with:
           repository: ${{ env.EXTENSIONS_REPO }}
-          ref: ${{ vars.EXTENSIONS_REF || (env.EXTENSIONS_REPO == 'b00tkitism/hashieh-extensions' && 'd0f9351ab892e09c16137c281a05ac34274bfc8c') || '' }}
+          ref: ${{ vars.EXTENSIONS_REF || (env.EXTENSIONS_REPO == 'b00tkitism/hashieh-extensions' && '0b5eae0b67e881543469416f8d59e64450856819') || '' }}
           path: extensions
           persist-credentials: false
       - name: Check plugins against this exact build
@@ -256,6 +256,8 @@ jobs:
           yarn affine @affine/web build
           npm --prefix extensions run test:native -- ..
           npm --prefix extensions run test:native -- .. --webkit
+          npm --prefix extensions run --if-present test:access -- ..
+          npm --prefix extensions run --if-present test:access -- .. --webkit --fa
           npm --prefix extensions run --if-present test:shared -- ..
       - name: Build mobile assets without embedding a catalog
         env:
@@ -302,6 +304,11 @@ jobs:
           fi
       - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile
       - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile --webkit
+      - name: Check mobile workspace access with the public SDK
+        if: env.EXTENSIONS_REPO != ''
+        run: |
+          npm --prefix extensions run --if-present test:access -- .. --mobile --fa
+          npm --prefix extensions run --if-present test:access -- .. --webkit --mobile
       - name: Use the shared libraries and services in the mobile app
         if: env.EXTENSIONS_REPO != ''
         run: npm --prefix extensions run --if-present test:shared -- .. --mobile
@@ -509,7 +516,13 @@ jobs:
           TARGET: ${{ needs.upstream.outputs.target }}
         run: |
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
-          { git diff --relative=packages/backend/server --name-only --diff-filter=d "$TARGET" HEAD -- packages/backend/server/src/__tests__ | grep -E '\.(spec|e2e)\.ts$' || true; } > "$RUNNER_TEMP/tests"
+          {
+            git diff --relative=packages/backend/server --name-only --diff-filter=d "$TARGET" HEAD -- \
+              packages/backend/server/src/__tests__ \
+              packages/backend/server/src/core/extensions/__tests__ \
+              packages/backend/server/src/core/realtime/__tests__ |
+              grep -E '\.(spec|e2e)\.ts$' || true
+          } > "$RUNNER_TEMP/tests"
           # ava runs the folder e2e only in this mode, and nothing else in it.
           mapfile -t requests < <(grep '^src/__tests__/e2e/' "$RUNNER_TEMP/tests" || true)
           mapfile -t others < <(grep -v '^src/__tests__/e2e/' "$RUNNER_TEMP/tests" || true)

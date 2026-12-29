@@ -44,6 +44,17 @@ function getBaseWorkerConfigs(
   const workerConfigs = [
     createWorkerTargetConfig(
       pkg,
+      new Package('@affine-ext/host').srcPath.join('isolated-program.worker.ts')
+        .value
+    ),
+    createWorkerTargetConfig(
+      pkg,
+      new Package('@blocksuite/std').srcPath.join(
+        'clipboard/clipboard-snapshot.worker.ts'
+      ).value
+    ),
+    createWorkerTargetConfig(
+      pkg,
       core.srcPath.join(
         'modules/workspace-engine/impls/workspace-profile.worker.ts'
       ).value
