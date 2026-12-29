@@ -125,6 +125,12 @@ const isEmpty = ({ shared, settings, own, notes, files }: PluginData) =>
 export function openPluginData(host: Host, id: string, name: string) {
   const lifetime = new Lifetime();
   const { signal } = lifetime;
+  const { session } = host.binding;
+  if (session.aborted) return;
+  session.addEventListener('abort', () => lifetime.dispose(), {
+    once: true,
+    signal,
+  });
   ui(lifetime).openPanel(
     I18n['com.affine.plugins.data.title']({ name }),
     body => {
@@ -175,6 +181,7 @@ export function openPluginData(host: Host, id: string, name: string) {
         busy = true;
         update();
         try {
+          signal.throwIfAborted();
           const data = await host.pluginData(id, {
             remove,
             signal,
@@ -188,6 +195,7 @@ export function openPluginData(host: Host, id: string, name: string) {
                 : I18n['com.affine.plugins.data.checking'](progress);
             },
           });
+          signal.throwIfAborted();
           const left = data.left.length ? leftNotes(host, data.left) : [];
           const show = !remove && !isEmpty(data);
           if (remove) {
@@ -229,7 +237,7 @@ export function openPluginData(host: Host, id: string, name: string) {
       };
       form.onsubmit = event => {
         event.preventDefault();
-        if (!accept.disabled && !accept.hidden) {
+        if (!signal.aborted && !accept.disabled && !accept.hidden) {
           run(true).catch(console.error);
         }
       };

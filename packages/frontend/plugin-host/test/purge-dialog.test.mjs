@@ -51,8 +51,10 @@ async function open(t, answer) {
     fixture.dispose();
   });
   const calls = [];
+  const session = new AbortController();
   const host = {
     binding: {
+      session: session.signal,
       require: () => ({
         docCollection: {
           meta: {
@@ -78,6 +80,7 @@ async function open(t, answer) {
   return {
     host,
     calls,
+    session,
     settle,
     panel,
     document,
@@ -212,4 +215,15 @@ test('closing the dialog stops the work', async t => {
   cancel.click();
   assert.equal(signal.aborted, true);
   assert.equal(page.document.querySelector('.affine-ext-panel'), null);
+});
+
+test('changing workspaces after counting cannot delete the new workspace data', async t => {
+  const ui = await open(t, () => ({ ...nothing, shared: 1 }));
+  await ui.type('Cards');
+  assert.equal(ui.accept.disabled, false);
+  ui.session.abort();
+  await ui.submit();
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.calls[0].signal.aborted, true);
+  assert.equal(ui.document.querySelector('.affine-ext-panel'), null);
 });

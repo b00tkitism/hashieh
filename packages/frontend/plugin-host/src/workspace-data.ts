@@ -1,7 +1,10 @@
 import { I18n } from '@affine/i18n';
 
 import { copyWorkspaceData, deleteWorkspaceData } from './local-scope';
+import { deleteLocalRecords } from './record-workspaces';
 import { notify } from './ui';
+
+export { cancelRecordMove } from './record-workspaces';
 
 // AFFiNE calls these in every build, because plugin data outlives the plugins
 // and the plugin host.
@@ -24,9 +27,12 @@ export async function copyPluginData(
   }
 }
 
-export async function deletePluginData(workspace: string) {
+export async function deletePluginData(workspace: string, local = false) {
   try {
-    await deleteWorkspaceData(workspace);
+    await Promise.all([
+      deleteWorkspaceData(workspace),
+      local && deleteLocalRecords(workspace),
+    ]);
   } catch (error) {
     // The workspace itself is gone. What is left is only unused space.
     console.warn('Could not delete plugin data', error);

@@ -47,7 +47,39 @@ export type SignIn = { plugin: string; state: string };
 /** Pages that are gone while the app went on, by the name of the page load. */
 export type PageCrashes = Record<string, 'crashed' | 'killed'>;
 
+/** Private one-consumer channel to the exact renderer that holds the grant. */
+export type SystemShortcutRequest =
+ | { type: 'bind'; id: string; keybinding: string; replace?: string }
+ | { type: 'wait' | 'release'; id: string };
+export type SystemShortcutReply = 'bound' | 'conflict' | 'unavailable' | 'pressed' | 'renew' | 'closed';
+export type SystemShortcutIPC = (request: SystemShortcutRequest) => Promise<SystemShortcutReply>;
+
+/** Only the host and the platform adapter exchange native action IDs. */
+export type NativeActionSupport = {
+  tray: boolean;
+  badge: boolean;
+  deepLink: boolean;
+  shortcut: boolean;
+  sharedFile: boolean;
+};
+export type NativeActionRegistration =
+  | { kind: 'badge'; count: number }
+  | { kind: 'tray' | 'deepLink' | 'shortcut'; plugin: string; command: string; title: string };
+export type NativeActionOperation =
+  | { type: 'support' | 'incoming' }
+  | ({ type: 'bind'; id: string } & NativeActionRegistration)
+  | { type: 'wait' | 'release' | 'read'; id: string };
+export type NativeActionResponse =
+  | { status: 'support'; available: NativeActionSupport }
+  | { status: 'bound' | 'renew' | 'pressed' | 'closed' | 'conflict' | 'empty' | 'limit' | 'unavailable' | 'stale' }
+  | { status: 'incoming'; id: string; name: string; size: number; mime: string }
+  | { status: 'read'; id: string; data: string };
+export type NativeActionIPC = (operation: NativeActionOperation) => Promise<NativeActionResponse>;
+export type NativeActionClient = { send: NativeActionIPC; scheme: string };
+
 export type DesktopIpc = {
+  nativeAction: NativeActionIPC;
+  systemShortcut: SystemShortcutIPC;
   safeMode(): Promise<boolean>;
   /** Note a crash of this page. Resolves with those of earlier pages. */
   watchPage(page: string): Promise<PageCrashes>;

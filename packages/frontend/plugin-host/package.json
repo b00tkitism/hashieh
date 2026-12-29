@@ -43,6 +43,7 @@
   },
   "dependencies": {
     "@affine/i18n": "workspace:*",
+    "@affine/realtime": "workspace:*",
     "@blocksuite/global": "workspace:*",
     "@preact/signals-core": "^1.8.0",
     "@toeverything/infra": "workspace:*",

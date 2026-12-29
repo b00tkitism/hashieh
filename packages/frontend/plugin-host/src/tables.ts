@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 
+import { PluginError } from './errors';
 import { updateText } from './text-diff';
 import { writesDirectly } from './transactions';
 
@@ -30,26 +31,43 @@ export function orderAt(index: number) {
 const compare = (a: Line, b: Line) =>
   a.order < b.order ? -1 : a.order > b.order ? 1 : a.id < b.id ? -1 : 1;
 
-function linesOf(block: Block, kind: 'rows' | 'columns'): Line[] {
+export function linesOf(
+  block: Block,
+  kind: 'rows' | 'columns',
+  limit = Infinity
+): Line[] {
   const prefix = `prop:${kind}.`;
   const suffix = '.order';
-  return [...block.keys()]
-    .filter(key => key.startsWith(prefix) && key.endsWith(suffix))
-    .map(key => ({
-      id: key.slice(prefix.length, -suffix.length),
-      order: String(block.get(key)),
-    }))
-    .sort(compare);
+  const field = kind === 'rows' ? 'rowId' : 'columnId';
+  const result: Line[] = [];
+  for (const key of block.keys()) {
+    if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+    // Keep in sync with orderedTableLines. A concurrent move and deletion
+    // can leave just the order register, which is not a visible line.
+    const id = key.slice(prefix.length, -suffix.length);
+    const order = block.get(key);
+    if (
+      !id ||
+      block.get(`${prefix}${id}.${field}`) !== id ||
+      typeof order !== 'string' ||
+      !order
+    )
+      continue;
+    if (result.length >= limit)
+      throw new PluginError('limit', 'Too many table rows or columns');
+    result.push({ id, order });
+  }
+  return result.sort(compare);
 }
 
-const cellKey = (row: Line, column: Line) =>
-  `prop:cells.${row.id}:${column.id}.text`;
+export const cellKey = (rowId: string, columnId: string) =>
+  `prop:cells.${rowId}:${columnId}.text`;
 
 /** The text of every cell, row by row. */
 export function readTable(block: Block) {
   const columns = linesOf(block, 'columns');
   return linesOf(block, 'rows').map(row =>
-    columns.map(column => String(block.get(cellKey(row, column)) ?? ''))
+    columns.map(column => String(block.get(cellKey(row.id, column.id)) ?? ''))
   );
 }
 
@@ -128,7 +146,7 @@ export function updateTable(
   const columns = fit('columns', cells[0].length);
   rows.forEach((row, y) =>
     columns.forEach((column, x) => {
-      const key = cellKey(row, column);
+      const key = cellKey(row.id, column.id);
       const text = block.get(key);
       if (text instanceof Y.Text) {
         updateText(text, cells[y][x]);

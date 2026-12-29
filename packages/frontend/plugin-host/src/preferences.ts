@@ -496,6 +496,15 @@ export class PluginPreferences {
     };
   }
 
+  /** Private, device-local expansion preferences, cleared with this extension. */
+  sidebarStorage(id: string, account: string) {
+    const { get, set } = this.device(id, account);
+    return {
+      get: () => get('sidebar:expanded'),
+      set: (value: Json) => set('sidebar:expanded', value),
+    };
+  }
+
   /** When scheduled tasks last ran. Removed with the plugin's device data. */
   scheduleStorage(id: string, account: string) {
     const { get, set } = this.device(id, account);

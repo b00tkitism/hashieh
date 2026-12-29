@@ -1,3 +1,4 @@
+import { recordType, validDefinitions } from '@affine/realtime/records';
 import type {
   BlockModel,
   BlockSchema,
@@ -65,7 +66,7 @@ export class ExtensionRegistry {
     /** What the cells and views of a plugin in databases can do. */
     private readonly access: (
       entry: Entry
-    ) => Pick<DataContext, 'binding' | 'check' | 'mayWrite'>
+    ) => Pick<DataContext, 'binding' | 'check' | 'mayWrite' | 'watchGrants'>
   ) {}
 
   configure(entry: Entry) {
@@ -78,6 +79,15 @@ export class ExtensionRegistry {
       };
       const result = entry.plugin?.configure?.(api);
       assertSynchronous(result, 'configure');
+      if (
+        !validDefinitions([
+          ...(this.contributions.get(entry)?.recordTypes.values() ?? []),
+        ])
+      )
+        throw new PluginError(
+          'invalid',
+          'Unresolved record definition or validation target'
+        );
     } finally {
       this.configuring = undefined;
     }
@@ -149,6 +159,20 @@ export class ExtensionRegistry {
         .catch(error => lifetime.report('database types', error));
     };
     return {
+      registerRecordType: (input: unknown) => {
+        guard();
+        const parsed = recordType.safeParse(input);
+        if (
+          !parsed.success ||
+          declarations.recordTypes.has(parsed.data.type) ||
+          declarations.recordTypes.size >= 32
+        )
+          throw new PluginError(
+            'invalid',
+            'Expected a unique, valid record type'
+          );
+        declarations.recordTypes.set(parsed.data.type, parsed.data);
+      },
       registerDatabaseColumn: (input: unknown) => {
         guard();
         const spec = declarations.database.addColumn(input, entry);

@@ -1,10 +1,9 @@
 import * as Y from 'yjs';
 
-import type { BlobInfo } from './blob-refs';
 import { referencesOf } from './block-references';
 import { blockAPI } from './blocks';
-import { imageSnapshot } from './canvas';
-import { documentCanvas } from './canvas-content';
+import { bindCanvasFiles } from './canvas-attachments';
+import { documentCanvas, imageSnapshot } from './canvas-content';
 import type { Contributions } from './contributions';
 import type { DatabaseContext } from './database';
 import {
@@ -49,6 +48,7 @@ import {
   wholeWrites,
 } from './transactions';
 import type { DocState, WorkspaceBinding } from './workspace';
+import { type WorkspaceFiles, workspaceFiles } from './workspace-files';
 
 export type DataContext = {
   binding: WorkspaceBinding;
@@ -59,6 +59,8 @@ export type DataContext = {
   writer: boolean;
   /** The plugin has workspace.write now. */
   mayWrite: () => boolean;
+  /** A pending creation cannot outlive this approval. */
+  writeGrant?: () => AbortSignal;
   /** Calls back after what the plugin may do has changed. */
   watchGrants?: Watch;
   contributions?: Contributions;
@@ -66,9 +68,8 @@ export type DataContext = {
   authorizations: WeakMap<object, (doc: Y.Doc, transaction: boolean) => void>;
   /** The documents this plugin has opened, with a check that it may write. */
   writers: WeakMap<Y.Doc, () => void>;
-  /** Files that the plugin has stored, read or released, by key. A file moves
-   * with retain and release, in either order, and keeps its type that way. */
-  files: Map<string, BlobInfo>;
+  /** File metadata belongs to the plugin and the current workspace session. */
+  files: WorkspaceFiles;
 };
 
 export type Bound = NonNullable<ReturnType<WorkspaceBinding['bindDocument']>>;
@@ -94,6 +95,7 @@ export function documentHandle(
     check,
     writer,
     mayWrite,
+    watchGrants,
     contributions,
     authorizations,
     writers,
@@ -115,6 +117,7 @@ export function documentHandle(
     bound.validate();
   };
   const blocks = doc.getMap<Y.Map<unknown>>('blocks');
+  const references = referencesOf({ binding, files }, workspace, blocks);
   let writing = false;
   // Rights can change without notice. This use still gets the last answer.
   const refresh = () => binding.access?.refresh(docId);
@@ -344,8 +347,15 @@ export function documentHandle(
       guard,
       () => binding.editor?.(doc) ?? binding.notes.editor(document),
       contributions,
-      referencesOf({ binding, files }, workspace, blocks),
-      onDatabaseChange
+      references,
+      onDatabaseChange,
+      {
+        check,
+        lifetime,
+        watchGrants,
+        session: binding.session,
+        events: { docId, plugin: id, scope: scoped, binding, workspace },
+      }
     ),
     canvas: documentCanvas({
       id,
@@ -588,7 +598,14 @@ export function documentHandle(
         if (typeof text !== 'string') {
           throw new PluginError('invalid', 'Expected text');
         }
-        const content = blocks.get(blockId)?.get('prop:text');
+        const block = blocks.get(blockId);
+        if (block?.get('sys:flavour') === 'affine:callout') {
+          throw new PluginError(
+            'invalid',
+            'Edit the paragraph inside the callout'
+          );
+        }
+        const content = block?.get('prop:text');
         if (!(content instanceof Y.Text)) {
           throw new PluginError('invalid', 'Block has no text');
         }
@@ -710,6 +727,11 @@ export function documentHandle(
         'Missing document write permission'
       );
     }
+  });
+  bindCanvasFiles(handle, key => {
+    check('notes.read');
+    check('storage');
+    return workspaceFiles(files, binding.session).verified.get(key);
   });
   return handle;
 }

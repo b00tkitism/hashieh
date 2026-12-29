@@ -15,6 +15,7 @@ import { isDenied, patience, whenOpen } from './read-permission';
 import { recordBlock, recordNamespace, removedSuffix } from './records';
 import { readShared, settingsKeys } from './shared-settings';
 import { clearText, parseTextRoot } from './shared-text';
+import { localRecordData } from './structured-records-local';
 import { userMap } from './user-storage';
 import type { Workspace, WorkspaceBinding } from './workspace';
 
@@ -88,14 +89,19 @@ function addFiles(
   }
 }
 
-function addMap(result: Found, map: Y.Map<unknown>, names = [...map.keys()]) {
+function addMap(
+  result: Found,
+  map: Y.Map<unknown>,
+  names = [...map.keys()],
+  anchors = false
+) {
   if (names.length) {
     for (const name of names) {
       const value = map.get(name);
       // Entries for joined lines and in older snapshots hold a map of their
       // own. The others there only note what was removed before.
       if (value instanceof Y.Map) {
-        result.count += value.size;
+        result.count += anchors ? 1 : value.size;
       } else if (!name.endsWith(removedSuffix)) {
         result.count++;
       }
@@ -121,7 +127,12 @@ function inNote(doc: Y.Doc, plugin: string) {
       // Also of blocks that are gone.
       addFiles(result, doc, recordBlock(name), plugin);
     } else if (recordNamespace(name) === 'ext:' + plugin) {
-      addMap(result, doc.getMap(name));
+      addMap(
+        result,
+        doc.getMap(name),
+        undefined,
+        name.startsWith('ext:' + plugin + '$anchors:')
+      );
     }
   }
   return result;
@@ -436,7 +447,16 @@ export async function pluginData(
       removeFrom(userDoc, inUserData(userDoc, plugin));
     }
   }
-  result.files = files.size;
+  if (workspace.flavour === 'local') {
+    validate();
+    const local = await localRecordData(workspace.id, plugin, validate, remove);
+    validate();
+    result.shared += local.count;
+    result.bytes += local.bytes;
+    result.files += local.files;
+    result.fileBytes += local.fileBytes;
+  }
+  result.files += files.size;
   for (const { size = 0 } of files.values()) {
     result.fileBytes += size;
   }

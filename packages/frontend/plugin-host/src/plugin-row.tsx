@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from 'react';
 
 import { changelogText } from './changelog';
 import { errorText } from './errors';
+import { FeatureRequirements } from './feature-requirements';
 import { Glyph } from './glyph';
 import type { Host, PlannedChange } from './host';
 import { localiseSchema } from './i18n';
@@ -21,6 +22,7 @@ import {
   versionName,
 } from './review-dialog';
 import { classifyChange } from './revisions';
+import { RuntimeDiagnosticsPanel } from './runtime-diagnostics-panel';
 import { SettingsForm } from './settings-form';
 import { CommandShortcuts } from './shortcut-settings';
 import { keyFingerprint, publisherStatus } from './signature';
@@ -42,6 +44,7 @@ type PluginRowProps = {
 function Diagnostics({ entry }: { entry: Entry }) {
   const t = useI18n();
   const [, refresh] = useState(0);
+  const [expanded, setExpanded] = useState(false);
   const { running, queued, stalled, tasks } = entry.tasks.stats();
   const resources = Object.entries(entry.lifetime.resources()).sort(
     ([, a], [, b]) => b - a
@@ -49,13 +52,16 @@ function Diagnostics({ entry }: { entry: Entry }) {
   return (
     <details
       className="ext-timings"
+      data-plugin-performance=""
       onToggle={event => {
+        setExpanded(event.currentTarget.open);
         if (event.currentTarget.open) {
           refresh(value => value + 1);
         }
       }}
     >
       <summary>{t['com.affine.plugins.performance.title']()}</summary>
+      {expanded && <RuntimeDiagnosticsPanel lifetime={entry.lifetime} />}
       <p>
         {t['com.affine.plugins.performance.summary']({
           subscriptions: String(entry.lifetime.subscriptions.length),
@@ -206,6 +212,9 @@ export function PluginRow({
   const { manifest, status, source, reason } = entry;
   const name = (id: string) => runtime.entries.get(id)?.manifest.name ?? id;
   const enabled = isEnabled(status);
+  const policy = runtime.binding.policy;
+  const policyDecision = policy?.mode === 'ready' && policy.decision(manifest);
+  const suspended = runtime.policySuspended(entry);
   // One that failed or waits for a reload stays approved and keeps its IDs.
   const approved = !enabled && source.installed && source.enabled;
   const issue = enabled ? undefined : blocked;
@@ -449,9 +458,11 @@ export function PluginRow({
           <Glyph path="m9 6 6 6-6 6" />
         </button>
         {status === 'pending reload' ? (
-          <button onClick={() => perform(reload)}>
-            {t['com.affine.plugins.reload']()}
-          </button>
+          suspended && policyDecision === 'restrict' ? null : (
+            <button onClick={() => perform(reload)}>
+              {t['com.affine.plugins.reload']()}
+            </button>
+          )
         ) : !source.installed ? (
           <button
             className={source.recorded ? 'ext-update' : undefined}
@@ -477,6 +488,17 @@ export function PluginRow({
           </button>
         )}
       </div>
+      {policyDecision === 'recommend' && (
+        <p data-workspace-recommendation="">
+          {t['com.affine.plugins.workspace-extensions.recommended']()}
+        </p>
+      )}
+      {suspended && policyDecision === 'restrict' && !note && (
+        <p>{t['com.affine.plugins.workspace-extensions.blocked']()}</p>
+      )}
+      {suspended && policy?.allowsView && policyDecision !== 'restrict' && (
+        <p>{t['com.affine.plugins.workspace-extensions.pending']()}</p>
+      )}
       {pausedText && kind && (
         <p className="ext-note">
           {changeLabel(kind)}{' '}
@@ -506,6 +528,11 @@ export function PluginRow({
             version: update.manifest.version,
             reason: update.issue,
           })}
+          <FeatureRequirements
+            runtime={runtime}
+            manifest={update.manifest}
+            alternate
+          />
         </p>
       )}
       {untrustedText && (
@@ -566,6 +593,12 @@ export function PluginRow({
           {t['com.affine.plugins.leave-off']()}
         </button>
       )}
+      {manifest.tier === 'isolated' && (
+        <p className="ext-note" data-isolated-execution="">
+          {t['com.affine.plugins.isolated.description']()}
+        </p>
+      )}
+      <FeatureRequirements runtime={runtime} manifest={manifest} open={open} />
       {issue ? (
         <p className="ext-note" id={issueId}>
           {note}

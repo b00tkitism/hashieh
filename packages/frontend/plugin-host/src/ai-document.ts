@@ -644,7 +644,16 @@ export async function prepareDocument(
             before,
             after,
           });
-          steps.push(() => handle.updateBlock(blockId, patch));
+          steps.push(() =>
+            handle.updateBlock(
+              blockId,
+              patch,
+              block.flavour === 'affine:callout' ||
+                block.flavour === 'affine:latex'
+                ? block
+                : undefined
+            )
+          );
           return;
         }
         case 'block.move': {

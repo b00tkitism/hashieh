@@ -7,6 +7,18 @@ import type {
   WorkspaceInfo,
 } from './workspace';
 
+/** A published snapshot shares a workspace ID, never its private data. */
+export function requireWorkspaceData(binding: WorkspaceBinding) {
+  const workspace = binding.require();
+  if (workspace.openOptions?.isSharedMode) {
+    throw new PluginError(
+      'permission_denied',
+      'Published pages cannot access private workspace data'
+    );
+  }
+  return workspace;
+}
+
 /** How long a plugin waits for a permission, in milliseconds. */
 export const patience = 5000;
 

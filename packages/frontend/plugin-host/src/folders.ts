@@ -1,8 +1,11 @@
 import { generateFractionalIndexingKeyBetween } from '@toeverything/infra';
+import { z } from 'zod';
 
+import type { AccessContext } from './access-session';
 import type { FolderRow } from './core-organisation';
 import type { DataContext } from './doc-handle';
-import { PluginError } from './errors';
+import { editOrganisation } from './edit-organisation';
+import { parse, PluginError } from './errors';
 import {
   changeOrganisation,
   type CoreOrganisation,
@@ -25,9 +28,32 @@ export type FolderLink = {
   targetId: string;
 };
 type Position = { before?: string; after?: string };
+const key = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(value => !value.includes('\0'));
+const destination = z
+  .object({ kind: z.enum(['tag', 'collection', 'doc']), targetId: key })
+  .strict();
+const savedLink = destination.extend({ id: key });
+const cancel = z
+  .object({ signal: z.instanceof(AbortSignal).optional() })
+  .strict();
+const linkPosition = cancel
+  .extend({ before: key.optional(), after: key.optional() })
+  .refine(value => !value.before || !value.after);
 
 const byIndex = (a: FolderRow, b: FolderRow) =>
-  a.index < b.index ? -1 : a.index > b.index ? 1 : a.id < b.id ? -1 : 1;
+  a.index < b.index
+    ? -1
+    : a.index > b.index
+      ? 1
+      : a.id < b.id
+        ? -1
+        : a.id > b.id
+          ? 1
+          : 0;
 
 function checkName(name: unknown) {
   const text = typeof name === 'string' ? name.trim() : '';
@@ -37,7 +63,7 @@ function checkName(name: unknown) {
   return text;
 }
 
-export function foldersAPI(context: DataContext) {
+export function foldersAPI(context: DataContext, access: AccessContext) {
   /** Whether a link leads to something that this account can see. */
   function targets(core: CoreOrganisation, workspace: Workspace) {
     const tags = workspace.docCollection.meta as
@@ -47,7 +73,7 @@ export function foldersAPI(context: DataContext) {
       tag: new Set(tags?.properties?.tags?.options?.map(({ id }) => id)),
       collection: new Set(core.collections.list().map(({ id }) => id)),
     };
-    return ({ type, data }: FolderRow) =>
+    return ({ type, data }: Pick<FolderRow, 'type' | 'data'>) =>
       type === 'doc'
         ? visible(context, workspace, data)
         : (type === 'tag' || type === 'collection') && known[type].has(data);
@@ -123,11 +149,11 @@ export function foldersAPI(context: DataContext) {
     }
     const previous = siblings[position - 1]?.index || null;
     const next = siblings[position]?.index || null;
-    // Two devices can have given entries the same key.
-    return generateFractionalIndexingKeyBetween(
-      previous,
-      previous !== null && next !== null && previous >= next ? null : next
-    );
+    // Never silently move a link beyond its chosen neighbor if the
+    // adjacent entries have the same ordering key.
+    if (previous !== null && next !== null && previous >= next)
+      throw new PluginError('conflict', 'Reorder the tied entries first');
+    return generateFractionalIndexingKeyBetween(previous, next);
   }
 
   const change = <T>(
@@ -209,6 +235,73 @@ export function foldersAPI(context: DataContext) {
         );
       });
     },
+    async addLink(
+      ws: WorkspaceInfo,
+      folderId: string,
+      target: Omit<FolderLink, 'id'>,
+      options: Position & { signal?: AbortSignal } = {}
+    ): Promise<string> {
+      const parent = parse(key, folderId);
+      const { kind, targetId } = parse(destination, target);
+      const { signal, ...position } = parse(linkPosition, options);
+      return editOrganisation(
+        context,
+        access,
+        ws,
+        (core, workspace) => {
+          const rows = core.folders.rows();
+          find(rows, parent, true);
+          if (!targets(core, workspace)({ type: kind, data: targetId })) {
+            throw new PluginError(
+              'not_found',
+              'The link target is unavailable'
+            );
+          }
+          const existing = rows.find(
+            row =>
+              row.parentId === parent &&
+              row.type === kind &&
+              row.data === targetId
+          );
+          if (existing) return existing.id;
+          return core.folders.addLink(
+            parent,
+            kind,
+            targetId,
+            indexAt(rows, parent, position)
+          );
+        },
+        { signal, readDoc: kind === 'doc' ? targetId : undefined }
+      );
+    },
+    async removeLink(
+      ws: WorkspaceInfo,
+      folderId: string,
+      link: FolderLink,
+      options: { signal?: AbortSignal } = {}
+    ): Promise<'removed' | 'absent'> {
+      const parent = parse(key, folderId);
+      const { kind, targetId, id } = parse(savedLink, link);
+      const { signal } = parse(cancel, options);
+      return editOrganisation(
+        context,
+        access,
+        ws,
+        core => {
+          const current = core.folders.rows().find(row => row.id === id);
+          if (!current) return 'absent';
+          if (
+            current.type !== kind ||
+            current.data !== targetId ||
+            current.parentId !== parent
+          )
+            throw new PluginError('stale', 'The folder entry changed or moved');
+          core.folders.removeLink(id);
+          return 'removed';
+        },
+        { signal }
+      );
+    },
     async addDoc(
       ws: WorkspaceInfo,
       folderId: string,
@@ -229,8 +322,9 @@ export function foldersAPI(context: DataContext) {
         if (present) {
           return present.id;
         }
-        return core.folders.addDoc(
+        return core.folders.addLink(
           folderId,
+          'doc',
           docId,
           indexAt(rows, folderId, position)
         );

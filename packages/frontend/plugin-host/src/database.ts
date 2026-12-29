@@ -3,6 +3,13 @@ import { z } from 'zod';
 
 import type { BlockAccess } from './block-access';
 import {
+  canReadMembers,
+  type CellPermissions,
+  databaseCellsAPI,
+  rowMetadata,
+} from './database-cells';
+import { databaseChanges } from './database-changes';
+import {
   colorName,
   type Column,
   columnKinds,
@@ -12,6 +19,11 @@ import {
   type Option,
   storedOptions,
 } from './database-columns';
+import {
+  databaseSettings,
+  orderedViews,
+  storeOrder,
+} from './database-settings';
 import {
   columnKindOf,
   type DatabaseTypes,
@@ -65,9 +77,6 @@ const groups: Record<string, string> = {
   select: 'select',
   'multi-select': 'multi-select',
   checkbox: 'boolean',
-  'rich-text': 'text',
-  number: 'number',
-  date: 'date',
 };
 
 export type Row = { id: string; title: string; cells: Record<string, Json> };
@@ -136,11 +145,15 @@ export function newView(
     throw new PluginError('invalid', `Unknown view type: ${type}`);
   }
   const column = columns.find(({ id }) => id === groupBy);
-  if (type === 'kanban' ? !groups[column?.type ?? ''] : groupBy !== undefined) {
+  if (
+    type === 'kanban'
+      ? !Object.hasOwn(groups, column?.type ?? '')
+      : groupBy !== undefined
+  ) {
     throw new PluginError(
       'invalid',
       type === 'kanban'
-        ? 'A kanban view needs groupBy, a column with values to group by'
+        ? 'A kanban view needs a select, multi-select or checkbox grouping column'
         : 'Only a kanban view takes groupBy'
     );
   }
@@ -187,6 +200,7 @@ export function newColumn(
 
 type OnChange = (event: ReturnType<typeof deliver>) => void;
 export type DatabaseContext = {
+  permissions?: CellPermissions;
   /** What the plugin adds. */
   types?: Types;
   access: BlockAccess;
@@ -199,7 +213,7 @@ export type DatabaseContext = {
 
 /** One database block. AFFiNE merges changes to different cells and columns. */
 export function databaseAPI(
-  { access, deleteBlock, onDidChange, types }: DatabaseContext,
+  { access, deleteBlock, onDidChange, types, permissions }: DatabaseContext,
   database: string
 ) {
   const { blocks, get, guard, writable, children, text, assertPlaced, move } =
@@ -296,12 +310,15 @@ export function databaseAPI(
     if (of.type === titleId) {
       return String(get(row).get('prop:text') ?? '');
     }
-    const value =
-      of.type === 'created-time'
-        ? get(row).get('prop:meta:createdAt')
-        : of.type === 'created-by'
-          ? get(row).get('prop:meta:createdBy')
-          : plain(storedCell(row, of.id));
+    if (of.type === 'created-by' || of.type === 'created-time') {
+      const data = rowMetadata(
+        get(row),
+        row,
+        of.type === 'created-by' && canReadMembers(permissions)
+      );
+      return of.type === 'created-by' ? data.createdBy : data.createdAt;
+    }
+    const value = plain(storedCell(row, of.id));
     const known = kind(of.type);
     // What a type means that this host does not know is up to the plugin.
     return copy(known ? known.read(value, of) : ((value ?? null) as Json));
@@ -472,7 +489,31 @@ export function databaseAPI(
     }
   };
 
+  const viewsInOrder = () => orderedViews(block(), list('views'));
   const api = {
+    ...databaseChanges(access, database, permissions),
+    ...databaseCellsAPI({
+      database,
+      access,
+      block,
+      read,
+      checked,
+      storedCell,
+      putCell,
+      share,
+      assertWritable,
+      permissions,
+    }),
+    ...databaseSettings({
+      guard,
+      assertWritable,
+      block,
+      list,
+      columns,
+      newId,
+      share,
+      permissions,
+    }),
     id: database,
     get title() {
       guard();
@@ -505,7 +546,7 @@ export function databaseAPI(
     },
     views(): View[] {
       guard();
-      return list('views').map(view => {
+      return viewsInOrder().map(view => {
         const group = plain(view.get('groupBy'));
         return {
           id: String(view.get('id')),
@@ -642,7 +683,18 @@ export function databaseAPI(
       assertWritable();
       const own = list('columns').map(describe);
       const next = newView(spec, own, newId, types);
+      const ordered = block().has('prop:viewOrder')
+        ? viewsInOrder().map(view => String(view.get('id')))
+        : undefined;
       insert('views', next, before);
+      if (ordered) {
+        ordered.splice(
+          before === undefined ? ordered.length : ordered.indexOf(before),
+          0,
+          next.id
+        );
+        storeOrder(block(), ordered);
+      }
       return next.id;
     },
     deleteView(id: string) {
@@ -651,7 +703,15 @@ export function databaseAPI(
       if (list('views').length < 2) {
         throw new PluginError('invalid', 'A database needs a view');
       }
+      const ids = block().has('prop:viewOrder')
+        ? viewsInOrder().map(view => String(view.get('id')))
+        : undefined;
       stored('views', () => new Y.Array()).delete(index as never);
+      if (ids)
+        storeOrder(
+          block(),
+          ids.filter(key => key !== id)
+        );
     },
     onDidChange(callback: OnChange) {
       guard();

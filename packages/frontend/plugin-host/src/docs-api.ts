@@ -1,3 +1,4 @@
+import type { AccessContext } from './access-session';
 import { convertAPI } from './doc-convert';
 import { type GetNote, noteEditor } from './doc-edit';
 import { type Bound, type DataContext, documentHandle } from './doc-handle';
@@ -24,6 +25,9 @@ import {
 } from './read-permission';
 import { scanner } from './scan';
 import type { KnownWorkspace, OpenTarget, WorkspaceInfo } from './workspace';
+import { workspaceLifecycleAPI } from './workspace-lifecycle';
+import { workspaceLimitsAPI } from './workspace-limits';
+import { workspaceProfilesAPI } from './workspace-profile';
 
 function subscriber({ check, lifetime }: DataContext) {
   return <T>(kind: string, events: Signal<T>, callback: (value: T) => void) => {
@@ -40,7 +44,10 @@ function isPlace(value: unknown): value is OpenTarget['at'] {
   return [undefined, 'active', 'beside', 'new-tab'].includes(value as string);
 }
 
-export function workspacesAPI(context: DataContext) {
+export function workspacesAPI(
+  context: DataContext,
+  collaboration: AccessContext
+) {
   const { binding, check, lifetime } = context;
   const subscribe = subscriber(context);
   const describe = ({ id, activeDocId, flavour, name }: KnownWorkspace) => {
@@ -73,6 +80,9 @@ export function workspacesAPI(context: DataContext) {
     ).map(describe);
   };
   return {
+    ...workspaceLifecycleAPI(collaboration),
+    ...workspaceLimitsAPI(collaboration),
+    ...workspaceProfilesAPI(collaboration),
     get current() {
       check();
       const { current } = binding;

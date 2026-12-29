@@ -1,5 +1,6 @@
 import { PluginError } from './errors';
 import { type ErrorLog, logError, markStalled } from './plugin-errors';
+import { runtimeCounters } from './runtime-diagnostics-counters';
 import type { Timings } from './timings';
 
 export type Disposable = { dispose: () => void };
@@ -98,8 +99,19 @@ export class Lifetime {
     fn: (...args: Args) => Result
   ): (...args: Args) => Result {
     const { timings } = this;
-    const report = (error: unknown) => this.report(name, error);
+    const event = name.startsWith('event:');
     return (...args) => {
+      const delivery = event ? runtimeCounters(this) : undefined;
+      const report = (error: unknown) => {
+        if (
+          delivery &&
+          !this.disposed &&
+          !(error instanceof Error && error.name === 'AbortError')
+        ) {
+          delivery.dropped++;
+        }
+        this.report(name, error);
+      };
       let result: Result;
       try {
         result = timings ? timings.run(name, () => fn(...args)) : fn(...args);
@@ -214,6 +226,24 @@ export async function abortable<T>(
     if (abort) {
       signal.removeEventListener('abort', abort);
     }
+  }
+}
+
+/**
+ * Reading unloaded app tables installs worker subscriptions. Cancel them on
+ * timeout as well as on disposal, even when the source never produces data.
+ */
+export async function awaitTables(
+  signal: AbortSignal,
+  load: (signal: AbortSignal) => Promise<void>
+) {
+  const pending = new AbortController();
+  const combined = AbortSignal.any([signal, pending.signal]);
+  try {
+    combined.throwIfAborted();
+    await bounded(() => abortable(combined, load(combined)));
+  } finally {
+    pending.abort();
   }
 }
 

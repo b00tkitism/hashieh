@@ -124,6 +124,42 @@ const entries = (doc, block) =>
 const file = (text = 'drawing') => new Blob([text], { type: 'image/png' });
 const used = (doc, key) => pluginBlobKeys(doc, new Set([key])).has(key);
 
+test('published notes never read the workspace file cache or follow its state', async t => {
+  const { runtime, workspace, ctx } = await setup(t);
+  const { blobs, workspace: values } = ctx.storage;
+  const key = await blobs.put(file('private'), { ref: 'workspace' });
+  assert.equal(await (await blobs.get(key)).text(), 'private');
+  values.set('draft', 9);
+  const changes = [];
+  values.onDidChange(keys => changes.push(keys));
+  const waiting = blobs.get(key);
+  runtime.binding.set(
+    {
+      ...workspace,
+      flavour: 'affine-cloud',
+      openOptions: { isSharedMode: true },
+    },
+    'note',
+    true
+  );
+  await assert.rejects(waiting, code('closed'));
+  const denied = code('permission_denied');
+  const get = t.mock.method(workspace.engine.blob, 'get');
+  const watch = t.mock.method(workspace.engine.blob, 'blobState$');
+  await assert.rejects(blobs.get(key), denied);
+  await assert.rejects(blobs.get('unrelated'), denied);
+  await assert.rejects(blobs.list(), denied);
+  assert.throws(() => blobs.watch(key, () => {}), denied);
+  assert.equal(get.mock.callCount(), 0);
+  assert.equal(watch.mock.callCount(), 0);
+  assert.throws(() => values.entries(), denied);
+  workspace.rootYDoc.getMap('plugin:' + cards).set('draft', 10);
+  assert.deepEqual(changes, []);
+  runtime.binding.set(workspace, 'note');
+  assert.equal(values.get('draft'), 10);
+  assert.equal(await (await blobs.get(key)).text(), 'private');
+});
+
 // The test of plugin_blob_refs.rs reads the same file.
 test('the app keeps the files that the server keeps', async () => {
   const saved = await readFile(new URL('blob-cases.json', import.meta.url));

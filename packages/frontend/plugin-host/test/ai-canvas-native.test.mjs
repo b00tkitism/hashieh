@@ -423,7 +423,9 @@ test('the review also shows what other blocks of the canvas hold', async t => {
     id
   );
   await settled();
-  const prepared = await note.ask(remove(id, 'unsupported'));
+  assert.equal(note.read(id).kind, 'edgeless-text');
+  const prepared = await note.ask(remove(id, 'edgeless-text'));
+  assert.equal(prepared.preview.changes[0].before.kind, 'edgeless-text');
   assert.deepEqual(
     prepared.preview.changes[0].before.children.map(({ text }) => text),
     ['free text']

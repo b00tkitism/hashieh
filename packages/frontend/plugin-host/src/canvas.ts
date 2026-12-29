@@ -2,23 +2,19 @@ import type { EditorHost } from '@blocksuite/affine/std';
 import type { GfxController } from '@blocksuite/affine/std/gfx';
 import type * as Y from 'yjs';
 
-import { canvasContent, validBounds } from './canvas-content';
+import type { BoardContext } from './canvas-action-access';
+import { canvasActions } from './canvas-actions';
+import { canvasContent } from './canvas-content';
 import { nextFrame } from './canvas-events';
 import {
   clientSpace,
   mountOverlay,
   type OverlayOptions,
 } from './canvas-overlay';
-import {
-  type PresentOptions,
-  presentSchema,
-  type RenderOptions,
-  renderSchema,
-} from './canvas-schema';
+import { type PresentOptions, presentSchema } from './canvas-schema';
 import { pluginTool, type ToolSpec } from './canvas-tool';
 import type { Contributions } from './contributions';
 import { parse, PluginError } from './errors';
-import type { Json } from './json';
 import { isField } from './keybindings';
 import { invoke, Lifetime, Signal } from './lifetime';
 import type { ReadonlyReason, WorkspaceBinding } from './workspace';
@@ -26,31 +22,6 @@ import type { ReadonlyReason, WorkspaceBinding } from './workspace';
 type Point = [number, number];
 type Root = HTMLElement & { gfx: GfxController };
 type Verify = (handle: object, doc: Y.Doc, writing: boolean) => void;
-
-export function imageSnapshot(block?: Y.Map<unknown>) {
-  if (block?.get('sys:flavour') !== 'affine:image') {
-    return;
-  }
-  const sourceId = block.get('prop:sourceId');
-  const caption = block.get('prop:caption') ?? '';
-  const xywh = block.get('prop:xywh');
-  if (
-    typeof sourceId !== 'string' ||
-    typeof caption !== 'string' ||
-    typeof xywh !== 'string'
-  ) {
-    return;
-  }
-  try {
-    const bounds: Json = JSON.parse(xywh);
-    if (validBounds(bounds)) {
-      return { sourceId, caption, bounds };
-    }
-  } catch {
-    // A malformed or incomplete preview must not hide the rest of the canvas.
-  }
-  return undefined;
-}
 
 // Only report an unmodified primary tap with the selection tool. Never
 // intercept the editor's pan, selection, resize, drag or text gestures. If the
@@ -177,7 +148,8 @@ function attach(
   scope: Lifetime,
   verify: Verify,
   check: (capability?: string) => void,
-  contributions?: Contributions
+  contributions?: Contributions,
+  context?: BoardContext
 ) {
   const { gfx } = root;
   const { store } = editor;
@@ -231,6 +203,19 @@ function attach(
   };
   return {
     ...content,
+    ...canvasActions(
+      {
+        editor,
+        gfx,
+        scope,
+        guard,
+        readonly: () => readonly() || store.readonly,
+        element: content.element,
+        query: content.query,
+        elements: content.elements,
+      },
+      context
+    ),
     docId: store.id,
     workspaceId: store.workspace.id,
     get active() {
@@ -331,14 +316,6 @@ function attach(
         editor.std.event.active = true;
       }
     },
-    /** A picture of the canvas, or of a part. */
-    async render(options: RenderOptions = {}) {
-      guard();
-      const parsed = parse(renderSchema, options);
-      const { renderCanvas } = await import('./canvas-render');
-      const { query, elements } = content;
-      return renderCanvas({ editor, gfx, guard, query, elements }, parsed);
-    },
     /** Show frames one after the other, in full screen where possible. */
     async present(options: PresentOptions = {}) {
       guard();
@@ -434,7 +411,8 @@ export function canvasAPI(
   lifetime: Lifetime,
   verify: Verify,
   check: (capability?: string) => void,
-  contributions?: Contributions
+  contributions?: Contributions,
+  context?: BoardContext
 ) {
   let cached: { handle: Handle; scope: Lifetime } | undefined;
   const changes = new Signal<Handle | undefined>();
@@ -492,7 +470,8 @@ export function canvasAPI(
       scope,
       verify,
       check,
-      contributions
+      contributions,
+      context
     );
     editors.set(handle, root.gfx);
     cached = { scope, handle };

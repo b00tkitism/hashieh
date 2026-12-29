@@ -37,8 +37,12 @@ export class ActiveViews<Provider> {
         view.readonly = value;
         view.reason = reason;
         if (this.current === view) {
-          binding.readOnlyReason = reason;
-          binding.readOnly = value;
+          if (binding.policy && binding.displayedWorkspace === view.workspace)
+            binding.set(view.workspace, view.id, value, reason);
+          else {
+            binding.readOnlyReason = reason;
+            binding.readOnly = value;
+          }
         }
       },
       dispose: () => {
@@ -52,10 +56,10 @@ export class ActiveViews<Provider> {
           return;
         }
         const next = this.current;
-        if (next && next.workspace === binding.workspace) {
+        if (next && next.workspace === binding.displayedWorkspace) {
           binding.set(next.workspace, next.id, next.readonly, next.reason);
-        } else if (binding.activeDocId === view.id) {
-          binding.set(binding.workspace);
+        } else if (binding.displayedDocId === view.id) {
+          binding.set(binding.displayedWorkspace);
         }
         this.switched();
       },

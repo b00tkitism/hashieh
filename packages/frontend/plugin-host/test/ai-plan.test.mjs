@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { openWorkspace } from './documents-fixture.mjs';
+import { app, openWorkspace } from './documents-fixture.mjs';
 import { id as plugin } from './host-fixture.mjs';
-import { loadModule } from './load-module.mjs';
 import { until } from './until.mjs';
 
-const { prepareAIEdit } = await loadModule('../src/ai-edits.ts');
+const { prepareAIEdit } = app;
 const { setTimeout: wait } = await import('node:timers/promises');
 
 const text = (value, props) => ({
@@ -233,6 +232,67 @@ test('losing the right to change the second note is reported for that note', asy
     { docId: ids[1], status: 'denied' },
   ]);
   assert.deepEqual(await page.lines(ids[0]), ['one']);
+});
+
+test('reviewing native callout and equation properties keeps the displayed snapshot until confirmation', async t => {
+  const page = await setup(t, [
+    {
+      title: 'Math',
+      blocks: [
+        {
+          flavour: 'affine:callout',
+          text: 'Question',
+          props: { backgroundColorName: 'blue' },
+        },
+        { flavour: 'affine:latex', props: { latex: 'a+b' } },
+      ],
+    },
+  ]);
+  const {
+    ctx,
+    ids: [docId],
+    ws,
+  } = page;
+  const [box, equation] = await page.read(docId);
+  const plan = {
+    summary: 'Edit the question',
+    documents: [
+      {
+        docId,
+        operations: [
+          {
+            type: 'block.update',
+            blockId: box.id,
+            expected: { props: { backgroundColorName: 'blue' } },
+            patch: { backgroundColorName: 'green' },
+          },
+          {
+            type: 'block.update',
+            blockId: equation.id,
+            expected: { props: { latex: 'a+b' } },
+            patch: { latex: 'a-b' },
+          },
+        ],
+      },
+    ],
+  };
+  const { answer, review } = await page.ask(plan);
+  await review.controls.confirm();
+  const result = await answer;
+  assert.equal(result.status, 'applied');
+  const [first, second] = await page.read(docId);
+  assert.equal(first.props.backgroundColorName, 'green');
+  assert.equal(second.props.latex, 'a-b');
+  await result.undo();
+  const stale = await page.ask(plan);
+  await ctx.docs.edit(ws, docId, doc =>
+    doc.updateBlock(equation.id, { latex: 'a=b' }, equation)
+  );
+  await stale.review.controls.confirm();
+  assert.equal((await stale.answer).status, 'stale');
+  const [current, final] = await page.read(docId);
+  assert.equal(current.props.backgroundColorName, 'blue');
+  assert.equal(final.props.latex, 'a=b');
 });
 
 test('each kind of operation is checked before anything is shown or written', async t => {

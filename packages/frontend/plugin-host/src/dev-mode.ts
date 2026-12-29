@@ -99,6 +99,8 @@ export function accessOf(manifest: Manifest) {
 }
 
 function covers(approved: string[], wanted: string[]) {
+  if (approved.includes('notes.scoped') && !wanted.includes('notes.scoped'))
+    return false;
   return wanted.every(
     item =>
       approved.includes(item) ||
@@ -194,6 +196,8 @@ function adopt(
   server: CatalogServer
 ) {
   const manifest = source.manifest as Manifest;
+  if (manifest.tier === 'isolated')
+    throw new Error('Install isolated programs from a verified catalog');
   const { id } = manifest;
   const access = accessOf(manifest);
   const decision = readDeveloper(storage)?.plugins[id];

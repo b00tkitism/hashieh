@@ -104,8 +104,8 @@ function setup() {
       ...extra,
     };
   };
-  device.discover = async (version = '0.27.5', platform = 'web') => {
-    const api = await loadModule('../src/startup.ts', device.globals);
+  device.discover = async (version = '0.27.5', platform = 'web', mocks) => {
+    const api = await loadModule('../src/startup.ts', device.globals, mocks);
     const errors = [];
     const { sources } = await api.discoverSources(
       platform,
@@ -168,6 +168,34 @@ test('the platform and the SDK of a release decide as well', async () => {
     (await device.discover('0.27.5', platform)).source.manifest.version;
   assert.equal(await version('web'), '1.0.0');
   assert.equal(await version('mobile'), '2.0.0');
+});
+
+test('a client without permission support picks the compatible release before reading new manifests', async () => {
+  const device = setup();
+  device.serve([
+    release('2.0.0', {
+      sdkVersion: '1.1.0',
+      manifest: {
+        sdkVersion: '1.1.0',
+        capabilities: ['access.read'],
+        optionalCapabilities: ['docs.delete'],
+      },
+    }),
+    release('1.0.0'),
+  ]);
+  const legacy = await device.discover('0.27.5', 'web', {
+    './sdk-version': {
+      sdkVersion: '1.0.0',
+      supportedSdkVersions: ['1.0.0'],
+      features: new Set(),
+    },
+  });
+  assert.equal(legacy.source.manifest.version, '1.0.0');
+  assert.deepEqual(legacy.errors, []);
+  const current = await device.discover();
+  assert.equal(current.source.manifest.version, '2.0.0');
+  assert.deepEqual(current.source.manifest.capabilities, ['access.read']);
+  assert.deepEqual(current.errors, []);
 });
 
 test('without a release for this client the descriptor says why', async () => {

@@ -17,6 +17,7 @@ __metadata:
   resolution: "@affine-ext/host@workspace:packages/frontend/plugin-host"
   dependencies:
     "@affine/i18n": "workspace:*"
+    "@affine/realtime": "workspace:*"
     "@blocksuite/affine": "workspace:*"
     "@blocksuite/global": "workspace:*"
     "@blocksuite/store": "workspace:*"
@@ -413,6 +414,7 @@ __metadata:
     "@affine/i18n": "workspace:*"
     "@affine/nbstore": "workspace:*"
     "@affine/reader": "workspace:*"
+    "@affine/realtime": "workspace:*"
     "@affine/templates": "workspace:*"
     "@affine/track": "workspace:*"
     "@atlaskit/pragmatic-drag-and-drop": "npm:^2.0.0"
@@ -907,6 +909,7 @@ __metadata:
   resolution: "@affine/realtime@workspace:packages/common/realtime"
   dependencies:
     "@affine/graphql": "workspace:*"
+    zod: "npm:^3.25.76"
   languageName: unknown
   linkType: soft
 

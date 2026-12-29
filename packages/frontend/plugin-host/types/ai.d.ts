@@ -38,7 +38,18 @@ export interface PluginAIDisplay {
   links?: { docId: string; blockId?: string; label: string }[];
 }
 
+/** A single captured composer. Its content never crosses this boundary. */
+export interface PluginAIComposer {
+  workspaceId: string;
+  docId?: string;
+  signal: AbortSignal;
+  isCurrent(): boolean;
+  append(kind: 'context'|'action', text: string): boolean;
+}
+
 export interface PluginAIBridge {
+  hasInterface?(workspaceId: string): boolean;
+  openInterface?(target: PluginAIComposer): Promise<void>;
   accountId(): string | undefined;
   /**
    * With a tool of the host that describes the installed plugins, also if none

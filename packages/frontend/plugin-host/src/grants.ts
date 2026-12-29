@@ -1,5 +1,6 @@
 import { PluginError, storageError } from './errors';
 import { type Lifetime, Signal } from './lifetime';
+import { eraseFolders, eraseRecordDrafts } from './local-database';
 import type { Manifest } from './manifest';
 import type { Entry, Options } from './plugin';
 import { requestedAccess } from './requested-access';
@@ -19,6 +20,12 @@ export type PermissionRequest = {
   signal: AbortSignal;
 };
 
+export type GrantAudit = (
+  entry: Entry,
+  name: string,
+  result: 'granted' | 'refused' | 'revoked' | 'failed' | 'cancelled'
+) => void;
+
 type State = 'allowed' | 'ask' | 'undeclared';
 
 // The decisions belong to one approved package. An update asks again if it
@@ -28,6 +35,8 @@ type Allowed = Record<string, boolean>;
 type Saved = {
   approval: string;
   allowed: Allowed;
+  /** A refused grant cannot revive a previous session after a fast regrant. */
+  epochs?: Record<string, string>;
   /** All that the package requested. Records of older hosts lack it. */
   requested?: string[];
 };
@@ -91,6 +100,8 @@ const goesOn = (
 ) =>
   approval === nextApproval ||
   (!!requested &&
+    (!requested.includes('notes.scoped') ||
+      next.capabilities.includes('notes.scoped')) &&
     requestedAccess(next).every(access => requested.includes(access)));
 
 /** What the user allowed each plugin beyond its installation. */
@@ -100,7 +111,10 @@ export class Grants {
   private readonly known = new WeakMap<Entry, Allowed>();
   private readonly running = new WeakMap<
     Lifetime,
-    Map<string, { target: string | URL; controller: AbortController }>
+    Map<
+      string,
+      { target: string | URL; controller: AbortController; epoch?: string }
+    >
   >();
   private readonly pending = new WeakMap<
     Lifetime,
@@ -118,7 +132,8 @@ export class Grants {
     private readonly storage: Options['storage'],
     private readonly entries: ReadonlyMap<string, Entry>,
     private readonly updated: () => void,
-    private readonly ask?: Options['askPermission']
+    private readonly ask?: Options['askPermission'],
+    private readonly audit?: GrantAudit
   ) {
     if (typeof window !== 'undefined') {
       // Another tab of this account can take a permission away.
@@ -174,18 +189,21 @@ export class Grants {
       const names = Object.keys({ ...before, ...now }).filter(
         name => before[name] !== now[name]
       );
-      if (!names.length) {
-        continue;
-      }
-      any = true;
-      this.known.set(entry, now);
       const running = this.running.get(entry.lifetime);
-      for (const [name, { target, controller }] of running ?? []) {
-        if (this.state(entry, target) !== 'allowed') {
+      const epochs = this.saved(entry.manifest.id)?.epochs;
+      for (const [name, { target, controller, epoch }] of running ?? []) {
+        if (
+          epochs?.[name] !== epoch ||
+          this.state(entry, target) !== 'allowed'
+        ) {
           running?.delete(name);
           controller.abort(this.refusal(entry, name));
+          if (!names.includes(name)) names.push(name);
         }
       }
+      if (!names.length) continue;
+      any = true;
+      this.known.set(entry, now);
       this.changed.emit({ entry, names });
     }
     if (any) {
@@ -246,6 +264,19 @@ export class Grants {
   /** Throws unless the plugin may use this now. */
   check(entry: Entry, target: string | URL) {
     const state = this.state(entry, target);
+    // A suspended window can miss both storage events. Compare generations
+    // on use as well, before accepting any response or scoped revision.
+    const name = typeof target === 'string' ? target : prefix + target.host;
+    const running = this.running.get(entry.lifetime);
+    const prior = running?.get(name);
+    if (
+      prior &&
+      (state !== 'allowed' ||
+        prior.epoch !== this.saved(entry.manifest.id)?.epochs?.[name])
+    ) {
+      running?.delete(name);
+      prior.controller.abort(this.refusal(entry, name));
+    }
     if (state === 'undeclared') {
       throw this.undeclared(entry, target);
     }
@@ -298,10 +329,48 @@ export class Grants {
     this.running.set(entry.lifetime, running);
     const work = running.get(name) ?? {
       target,
+      epoch: this.saved(entry.manifest.id)?.epochs?.[name],
       controller: new AbortController(),
     };
     running.set(name, work);
     return work.controller.signal;
+  }
+
+  /** A device-local generation. Allowing a grant again cannot restore the
+   * folder handles selected before a refusal, even in a different window. */
+  folderEpoch(id: string, initialize = false) {
+    return this.generation('folder-epoch:' + id, initialize);
+  }
+
+  draftEpoch(id: string, initialize = false) {
+    return this.generation('record-draft-epoch:' + id, initialize);
+  }
+
+  private generation(key: string, initialize: boolean) {
+    const saved = this.storage.getItem(key);
+    if (saved || !initialize) return saved;
+    const value = crypto.randomUUID();
+    this.storage.setItem(key, value);
+    return value;
+  }
+
+  forgetDrafts(id: string) {
+    const generation = this.draftEpoch(id);
+    this.storage.removeItem('record-draft-epoch:' + id);
+    if (generation)
+      eraseRecordDrafts(id, generation).catch(() => {
+        console.warn('Could not clear obsolete record drafts');
+      });
+  }
+
+  forgetFolders(id: string) {
+    const generation = this.folderEpoch(id);
+    this.storage.removeItem('folder-epoch:' + id);
+    if (generation) {
+      eraseFolders(id, generation).catch(() => {
+        console.warn('Could not clear obsolete directory handles');
+      });
+    }
   }
 
   /** The user's decision, for this package only. */
@@ -315,37 +384,70 @@ export class Grants {
       allow &&
       names.some(name => name.startsWith(prefix)) &&
       !this.has(entry, 'net');
-    for (const name of net ? ['net', ...names] : names) {
+    const decisions = net ? ['net', ...names] : names;
+    const revoked = new Set(
+      allow ? [] : decisions.filter(name => this.has(entry, name))
+    );
+    for (const name of decisions) {
       allowed[name] = allow;
     }
+    const epochs = { ...this.saved(entry.manifest.id)?.epochs };
+    if (!allow)
+      for (const name of decisions) epochs[name] = crypto.randomUUID();
     const saved: Saved = {
       approval: entry.source.approval,
       allowed,
+      ...(Object.keys(epochs).length ? { epochs } : {}),
       requested: requestedAccess(entry.manifest),
     };
     try {
+      if (
+        !allow &&
+        names.some(
+          n =>
+            n === 'records.read' ||
+            n === 'records.write' ||
+            n === 'records.drafts'
+        )
+      )
+        this.forgetDrafts(entry.manifest.id);
+      if (!allow && names.includes('files.directory'))
+        this.forgetFolders(entry.manifest.id);
       this.storage.setItem(
         storageKey(entry.manifest.id),
         JSON.stringify(saved)
       );
     } catch (error) {
+      for (const name of decisions) this.audit?.(entry, name, 'failed');
       throw storageError(error);
+    }
+    for (const name of decisions) {
+      this.audit?.(
+        entry,
+        name,
+        allow ? 'granted' : revoked.has(name) ? 'revoked' : 'refused'
+      );
     }
     this.refresh();
   }
 
   /**
-   * What Settings shows: optional capabilities, access to AI even if required,
+   * What Settings shows: optional capabilities, AI and sensitive access even if required,
    * and every other question that the user answered. A refused one stays,
    * because it can be allowed only there if the plugin has no button for it.
    */
   list(entry: Entry): { permission: Permission; allowed: boolean }[] {
     const { capabilities, optionalCapabilities = [] } = entry.manifest;
-    const ai = capabilities.filter(name => name.startsWith('ai.'));
+    // Sensitive grants remain individually revocable even when required at
+    // installation. Existing general storage, network and workspace access
+    // have their own settings and device data controls.
+    const revocable = capabilities.filter(
+      name => name !== 'storage' && name !== 'workspace.write' && name !== 'net'
+    );
     const answered = Object.keys(this.allowed(entry)).filter(
       name => name.startsWith(prefix) || name === toolNetwork
     );
-    return [...ai, ...optionalCapabilities, ...answered].map(name => ({
+    return [...revocable, ...optionalCapabilities, ...answered].map(name => ({
       permission: name as Permission,
       allowed: this.has(entry, name),
     }));
@@ -363,6 +465,7 @@ export class Grants {
 
   /** Forget a removed plugin. */
   clear(id: string) {
+    this.forgetDrafts(id);
     this.storage.removeItem(storageKey(id));
   }
 
@@ -421,8 +524,19 @@ export class Grants {
       if (this.has(entry, permission)) {
         return true;
       }
-      const allow = await this.ask({ plugin: manifest, permission, signal });
+      let allow: boolean;
+      try {
+        allow = await this.ask({ plugin: manifest, permission, signal });
+      } catch (error) {
+        this.audit?.(
+          entry,
+          permission,
+          signal.aborted ? 'cancelled' : 'failed'
+        );
+        throw error;
+      }
       if (signal.aborted) {
+        this.audit?.(entry, permission, 'cancelled');
         return false;
       }
       this.set(entry, [permission], allow);

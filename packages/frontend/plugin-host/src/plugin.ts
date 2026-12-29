@@ -2,16 +2,23 @@ import type { NativeFileSaver } from '@blocksuite/affine/shared/utils';
 import type { GeneralIdentifier } from '@toeverything/infra';
 import type { ValidateFunction } from 'ajv';
 
-import type { PageCrashes } from '../types/preload';
+import type {
+  NativeActionClient,
+  PageCrashes,
+  SystemShortcutIPC,
+} from '../types/preload';
 import type { AIAdapter } from './ai';
+import type { ChatAdapter } from './ai-conversation-state';
 import type { AIEditAdapter } from './ai-edits';
 import type { AIReview } from './ai-proposals';
 import type { KeptOff, Page } from './boot-guard';
+import type { ConfirmChange } from './confirmed-change';
 import type { createContext } from './context';
 import type { DatabaseExtensions } from './database-views';
 import type { ExtensionRegistry } from './extension-registry';
 import type { PermissionRequest } from './grants';
 import type { Translations } from './i18n';
+import type { IsolatedReview } from './isolated-review';
 import type { Json } from './json';
 import type { Disposable, Lifetime } from './lifetime';
 import type { Manifest, Platform } from './manifest';
@@ -19,6 +26,8 @@ import type { SendRequest } from './net';
 import type { AuthPlatform } from './oauth';
 import type { ErrorLog } from './plugin-errors';
 import type { Choice } from './revisions';
+import type { scopedContext } from './scoped-notes';
+import type { ScopeReview } from './scoped-notes-model';
 import type {
   ReferencePage,
   ReferenceQuery,
@@ -141,6 +150,11 @@ export type Source = {
   readAsset?: (file: string, signal: AbortSignal) => Promise<Blob>;
   /** Read and check the code that `load` imports, without running any of it. */
   preload?: (signal: AbortSignal) => Promise<void>;
+  /** The isolated tier has no module. The host checks both files against
+   * the user's exact catalog approval before issuing an identity. */
+  isolatedBytes?: (
+    signal: AbortSignal
+  ) => Promise<{ manifest: Blob; program: Blob }>;
   load: (signal: AbortSignal) => Promise<Plugin>;
 };
 
@@ -163,7 +177,9 @@ export type Plugin = {
     host: ReturnType<ExtensionRegistry['stable']> &
       Partial<ReturnType<ExtensionRegistry['internals']>>
   ) => unknown;
-  activate?: (ctx: ReturnType<typeof createContext>) => unknown;
+  activate?: (
+    ctx: ReturnType<typeof createContext> | ReturnType<typeof scopedContext>
+  ) => unknown;
   /** Convert settings of an older `settingsVersion`. */
   migrateSettings?: (
     values: Record<string, Json>,
@@ -222,6 +238,13 @@ export type AccountStorage = {
 };
 
 export type Options = {
+  /** Features that this client cannot provide, e.g. an earlier test client. */
+  unsupportedFeatures?: ReadonlySet<string>;
+  /** Trusted adapter in the test kit. No part of it comes from a catalog. */
+  isolatedRuntime?: {
+    worker: () => Worker;
+    review: (question: IsolatedReview) => Promise<boolean>;
+  };
   /**
    * Safe mode: list the approved plugins and let the user change them, but
    * never load the code of any plugin.
@@ -230,6 +253,8 @@ export type Options = {
   /** How starts are watched. Defaults to the browser's page. */
   page?: Page;
   /** On desktop: note crashes of this page, and tell of earlier ones. */
+  systemShortcut?: SystemShortcutIPC;
+  nativeActions?: NativeActionClient;
   watchPage?: (page: string) => Promise<PageCrashes>;
   /**
    * How long a start waits for plugin files, in milliseconds, before the app
@@ -267,9 +292,14 @@ export type Options = {
   net?: SendRequest;
   /** Shows a question. Without it, nothing optional can be allowed. */
   askPermission?: (request: PermissionRequest) => Promise<boolean>;
+  /** Host UI only. Never accepts a plugin-provided question or answer. */
+  confirmChange?: ConfirmChange;
+  /** Trusted app test dialog. No part comes from an extension. */
+  reviewNoteScope?: ScopeReview;
   /** Opens a web page outside the app where a link cannot. */
   openExternal?: (url: string) => void;
   ai?: AIAdapter;
+  aiConversations?: (account: string) => Promise<ChatAdapter>;
   aiEdits?: AIEditAdapter;
   aiReview?: AIReview;
   nativeSave?: NativeFileSaver;
@@ -289,7 +319,8 @@ export type Options = {
     ws: WorkspaceInfo,
     text: string,
     options: SearchOptions,
-    signal: AbortSignal
+    signal: AbortSignal,
+    mode?: 'direct'
   ) => Promise<SearchPage>;
   references?: (
     ws: WorkspaceInfo,

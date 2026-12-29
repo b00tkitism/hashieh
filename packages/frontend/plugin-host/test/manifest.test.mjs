@@ -840,7 +840,7 @@ test('each rendered slot mounts only its own registrations, for every plugin', a
     const React = await import('react');
     const { PluginSlot } = await loadModule(
       '../src/slots.tsx',
-      { ...globals, React },
+      { ...globals, React, BUILD_CONFIG: { enablePlugins: true } },
       {
         react: React,
         './runtime': {

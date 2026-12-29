@@ -68,6 +68,12 @@ let messages = 0;
 /** `ctx.ui.dismiss` tells a panel that its plugin closes it. */
 export const dismissed = 'affine-ext-dismissed';
 
+// A live announcement or focus bookmark must not enter another extension's
+// panel or a host decision dialog, even if they look alike.
+const panelOwners = new WeakMap<Element, Lifetime>();
+export const ownsPanel = (scope: Element, lifetime: Lifetime) =>
+  panelOwners.get(scope) === lifetime;
+
 export function addStyle(lifetime: Lifetime, css: string, kind = 'host:style') {
   lifetime.assertActive();
   const style = document.createElement('style');
@@ -172,12 +178,76 @@ function rememberFocus() {
   };
 }
 
+export type DecisionField = {
+  label: string;
+  value:
+    | string
+    | ({ before: string; after: string } & (
+        | { mention: string }
+        | { match: string }
+      ));
+  id?: string;
+};
+
+/** This rich description is supplied only by the host. A plugin's question
+ * may contain arbitrary text, but cannot supply a decision or its fields. */
+function decisionDetails(fields: readonly DecisionField[], message: string) {
+  const description = document.createElement('div');
+  description.className = 'ext-decision';
+  const warning = document.createElement('p');
+  warning.className = 'ext-message';
+  warning.textContent = message;
+  const list = document.createElement('dl');
+  for (const field of fields) {
+    const row = document.createElement('div');
+    const label = document.createElement('dt');
+    label.textContent = field.label;
+    const value = document.createElement('dd');
+    const name = document.createElement('bdi');
+    if (typeof field.value === 'string') name.textContent = field.value;
+    else {
+      const { before, after } = field.value;
+      const member = document.createElement('bdi');
+      member.className = 'ext-decision-mention';
+      member.textContent =
+        'mention' in field.value
+          ? '@' + field.value.mention
+          : field.value.match;
+      name.className = 'ext-decision-excerpt';
+      // Isolate names from both surrounding fragments and remove embedded
+      // direction overrides while preserving line breaks in the draft.
+      const fragment = (part: string) => {
+        const element = document.createElement('bdi');
+        element.textContent = part
+          .replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
+          .replaceAll('\0', '\ufffc');
+        return element;
+      };
+      name.append(fragment(before), member, fragment(after));
+    }
+    value.append(name);
+    if (field.id) {
+      const id = document.createElement('bdi');
+      id.dir = 'ltr';
+      id.className = 'ext-decision-id';
+      id.textContent = field.id;
+      value.append(id);
+    }
+    row.append(label, value);
+    list.append(row);
+  }
+  description.append(warning, list);
+  return description;
+}
+
 export function ui(
   lifetime: Lifetime,
   anchor?: (blockId: string) => HTMLElement | undefined,
   /** Calls back when another note becomes active. */
   navigated?: (callback: () => void) => () => void,
-  drafts?: PanelDrafts
+  drafts?: PanelDrafts,
+  /** Only the host asks for authorization. Plugin questions cannot grant it. */
+  decision?: readonly DecisionField[]
 ) {
   function createSandbox(options: { html?: string; allow?: string } = {}) {
     lifetime.assertActive();
@@ -258,6 +328,7 @@ export function ui(
       options.sheet ||
       (presentation === 'auto' && window.matchMedia(smallScreen).matches);
     const dialog = document.createElement('dialog');
+    if (!role) panelOwners.set(dialog, lifetime);
     const controller = new AbortController();
     const previous = rememberFocus();
     // The first event comes late, on a busy page after the focus has moved. By
@@ -737,11 +808,20 @@ export function ui(
         title,
         (el, self) => {
           if (message) {
-            const text = document.createElement('p');
-            text.className = 'ext-message';
-            text.dir = 'auto';
+            const text = decision
+              ? decisionDetails(decision, message)
+              : document.createElement('p');
+            if (!decision) {
+              text.className = 'ext-message';
+              text.dir = 'auto';
+              text.textContent = message;
+            } else {
+              el.parentElement?.classList.add('ext-review');
+              text.tabIndex = 0;
+              text.setAttribute('role', 'region');
+              text.setAttribute('aria-label', title);
+            }
             text.id = `ext-message-${++messages}`;
-            text.textContent = message;
             el.append(text);
             el.parentElement?.setAttribute('aria-describedby', text.id);
           }
@@ -750,10 +830,19 @@ export function ui(
             element.type = 'button';
             element.textContent = label;
             element.className = className;
-            element.onclick = () => {
+            element.addEventListener('click', event => {
+              if (
+                value &&
+                decision &&
+                (!event.isTrusted ||
+                  !element.isConnected ||
+                  !element.closest('dialog[open]') ||
+                  signal?.aborted)
+              )
+                return;
               resolve(value);
               self.dispose();
-            };
+            });
             return element;
           };
           const cancel = button(cancelLabel, 'ext-button', false);
@@ -762,7 +851,7 @@ export function ui(
             danger ? 'ext-accept ext-danger' : 'ext-accept',
             true
           );
-          (danger ? cancel : accept).autofocus = true;
+          (decision || danger ? cancel : accept).autofocus = true;
           const footer = document.createElement('div');
           footer.className = 'ext-footer';
           footer.append(cancel, accept);

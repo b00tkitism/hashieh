@@ -15,6 +15,7 @@ export function configurePluginHostModule(framework: import('@toeverything/infra
 export function bootPluginHost(
   platform: 'web' | 'ios' | 'android' | 'mobile' | 'desktop',
   native?: {
+    nativeActions?: import('./preload').NativeActionIPC;
     /** Encrypted storage. Rejecting or omitting it falls back to the browser. */
     secrets?: (
       request: import('./preload').SecretRequest
@@ -30,6 +31,36 @@ export function bootPluginHost(
 /** Hand over every URL that opened the app. False if no plugin owns it. */
 export function receivePluginCallback(address: string): boolean;
 
+/** Native media menus render these items alongside the app's own controls. */
+export function usePluginAttachmentActions(model: {
+  id: string;
+  store: { id: string; spaceDoc: import('yjs').Doc };
+}, requestId?: string): { id: string; title: string; run: () => void }[];
+
+export function pluginInlineSuggestions(
+  query: string,
+  editor: import('@blocksuite/affine/std').EditorHost,
+  inline: import('@blocksuite/affine/shared/types').AffineInlineEditor,
+  signal: AbortSignal,
+  dismiss: () => void
+): import('@blocksuite/affine/widgets/linked-doc').LinkedMenuGroup[];
+
+export function pluginLinkSuggestions(
+  editor: import('@blocksuite/affine/std').EditorHost,
+  query: string,
+  signal: AbortSignal,
+  update: (items: {
+    id: string;
+    title: string;
+    group: { id: string; label: string };
+    choose: (apply: (id: string) => void) => void;
+  }[]) => void
+): void;
+
+export function connectPluginPDF(connection: import('./pdf').PDFConnection): (() => void) | undefined;
+
+export function PluginSearchResults(props:{workspace:string;query:string;mobile?:boolean}): ReactElement|null;
+
 export function PluginStartup(): ReactElement | null;
 
 /** Without a workbench, the page has to pass `openNote`. */
@@ -39,6 +70,12 @@ export function usePluginWorkspace(
     docId: string,
     blockId?: string,
     mode?: 'page' | 'edgeless'
+  ) => void,
+  jumpWorkspace?: (
+    id: string,
+    page: string,
+    logic?: undefined,
+    options?: { search: URLSearchParams }
   ) => void
 ): void;
 
@@ -59,6 +96,10 @@ export function PluginDocument(props: {
 
 export function PluginSettings(props?: { pluginId?: string }): ReactElement;
 
+export function usePluginContextActions(menu:'folder'|'collection'|'tag'|'sidebar',id:string):{id:string;title:string;run:()=>void}[];
+export function pluginTabActions(tabId:string,basename:string,paneId:string,path:string):{labels:string[];select:(index:number)=>void};
+
+export function MobilePluginSections(): ReactElement | null;
 export function usePluginSettingsTabs(): {
   key: `plugin:${string}`;
   title: string;
@@ -167,6 +208,46 @@ export function usePluginMenu(
   disabled: boolean;
   run: () => void;
 }[];
+
+type PluginAllDocsNative = {
+  groups: {key:string;items:string[]}[];
+  selectedDocIds: string[];
+};
+export function usePluginAllDocs(input: PluginAllDocsNative & {
+  workspaceId: string;
+  active: boolean;
+  read: () => PluginAllDocsNative;
+}): {
+  groups: PluginAllDocsNative['groups'];
+  toolbar: ReactElement;
+  values(docId: string, card: boolean): ReactElement | null;
+  actions(docId: string): {
+    key: string;
+    title: string;
+    owner: string;
+    disabled: boolean;
+    run(): void;
+  }[];
+} | undefined;
+
+export function usePluginMobileActions(
+  surface: 'navigation' | 'quick-create' | 'share' | 'selection',
+  workspaceId: string,
+  docId?: string
+): {
+  key: string;
+  title: string;
+  owner: string;
+  disabled: boolean;
+  valid(): boolean;
+  run(): void;
+}[];
+
+export function PluginDocumentHeader(props: {
+  workspaceId: string;
+  docId: string;
+  compact?: boolean;
+}): ReactElement | null;
 
 export function usePluginSlot(id: string): boolean;
 

@@ -128,9 +128,13 @@ test('every permission has a description', async () => {
       optionalCapabilities: [],
       contributes: { aiTools: [] },
     });
-    // Reading is described for all plugins.
-    assert.equal(described.length, 2);
-    const item = described[1];
+    // Scoped reads replace the broad, implicit read description.
+    assert.deepEqual(
+      described.map(item => item.permission),
+      name === 'notes.scoped' ? [name] : ['read', name],
+      name
+    );
+    const item = described.at(-1);
     assert.match(item.text, /\w+ \w+ \w+/, name);
     // The name from the manifest is for authors. It is behind a fold.
     const technical = new RegExp(`\\b${name.replace('.', '\\.')}\\b`);
@@ -295,6 +299,7 @@ test('an error about the server takes the place of the advice to add a plugin', 
       withdrawn: new Map(),
       published: new Map(),
       waitingForTurn: [],
+      binding: { policy: undefined },
       server: { value: root },
       errors,
       enableIssues: () => new Map(),

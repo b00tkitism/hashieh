@@ -105,7 +105,7 @@ function createClient(platform, { user = null, session } = {}) {
     workspace(key, 'cloud', server);
   client.local = (key = 'offline') => workspace(key, 'local', null);
   // Each call is a new page load.
-  client.open = async first => {
+  client.open = async (first, openPolicy) => {
     const globals = {
       localStorage,
       setTimeout: (run, ms) =>
@@ -180,6 +180,7 @@ function createClient(platform, { user = null, session } = {}) {
         },
       },
     ]);
+    if (openPolicy) host.useWorkspacePolicy(openPolicy);
     page.accounts = connectAccounts(host, {
       cloud,
       framework: { get: () => ({ server: client.server }) },
@@ -272,6 +273,35 @@ for (const platform of ['desktop', 'android', 'ios']) {
     assert.equal(client.server.account.listeners.size, 1);
   });
 }
+
+test('a policy refresh keeps watching a native workspace account during sign-out', async t => {
+  const client = createClient('desktop', { user: alice });
+  const workspace = client.cloud();
+  const target = { accountId: alice.id, workspaceId: workspace.id };
+  const page = await client.open(workspace, async () => ({
+    target,
+    serverKey: 'https://test.invalid',
+    same: () => true,
+    watchAccount: () => () => {},
+    subscribe(_modern, { ready }) {
+      ready();
+      return () => {};
+    },
+    access: async () => ({
+      ...target,
+      access: { permissions: { Workspace_Read: true, Workspace_Sync: true } },
+    }),
+  }));
+  t.after(page.close);
+  const { host } = page;
+  assert.equal(host.binding.workspace, workspace);
+  host.binding.policy.refresh();
+  assert.equal(host.binding.workspace, undefined);
+  assert.equal(host.binding.displayedWorkspace, workspace);
+  assert.equal(host.aiAccount, alice.id);
+  client.server.signIn(null);
+  assert.equal(page.reloads, 1);
+});
 
 test('AI follows the account of each workspace server', async () => {
   const client = createClient('desktop');

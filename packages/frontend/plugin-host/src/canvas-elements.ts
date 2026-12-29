@@ -2,6 +2,7 @@ import { generateKeyBetween } from 'fractional-indexing';
 import * as Y from 'yjs';
 
 import type { ActiveEditor } from './block-access';
+import { attachmentProps } from './canvas-attachments';
 import { customElements } from './canvas-custom';
 import { canvasFrames } from './canvas-frames';
 import {
@@ -102,7 +103,10 @@ export function assertUnchanged(
   const known = current as Record<string, unknown>;
   // The order of what is in a container means nothing.
   const sorted = (key: string, value: unknown) =>
-    key === 'children' && current.kind !== 'note' && Array.isArray(value)
+    key === 'children' &&
+    current.kind !== 'note' &&
+    current.kind !== 'edgeless-text' &&
+    Array.isArray(value)
       ? value.map(String).sort((a, b) => (a < b ? -1 : 1))
       : value;
   for (const [key, value] of Object.entries(expected)) {
@@ -119,7 +123,8 @@ export function canvasElements(
   guard: () => void,
   write: (doc: object) => void,
   editor: () => Pick<ActiveEditor, 'Text' | 'canvas'>,
-  contributions?: Contributions
+  contributions?: Contributions,
+  mayReadFiles?: () => boolean
 ) {
   if (!gfx.surface) {
     throw new PluginError('unavailable', 'Canvas surface unavailable');
@@ -129,7 +134,7 @@ export function canvasElements(
   const blocks = store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
   const layout = canvasFrames(gfx, () => editor().canvas);
   const custom = customElements(gfx, guard, () => editor().Text, contributions);
-  const reader = canvasReader(gfx, layout, custom);
+  const reader = canvasReader(gfx, layout, custom, mayReadFiles);
   // Native indexes and block models are updated by Yjs observers after commit.
   // Consult the shared maps as well, so a deleted endpoint cannot be reattached
   // and a new image or frame can be edited by the code that inserted it.
@@ -176,6 +181,7 @@ export function canvasElements(
         !kind ||
         kind === 'connector' ||
         kind === 'brush' ||
+        kind === 'highlighter' ||
         model?.connectable === false ||
         custom.find(id)?.spec.canvas.connectable === false
       ) {
@@ -944,9 +950,61 @@ export function canvasElements(
     layout.added(id, true);
     return id;
   }
+  function insertBoardBlock(
+    doc: object,
+    input: Of<'attachment' | 'edgeless-text'>
+  ) {
+    const text = input.kind === 'edgeless-text' ? input : undefined;
+    if (
+      text?.children ||
+      (text?.text !== undefined && text.latex !== undefined)
+    )
+      throw new PluginError(
+        'invalid',
+        'Start the text box with text or an equation'
+      );
+    const flavour =
+      input.kind === 'attachment'
+        ? 'affine:attachment'
+        : 'affine:edgeless-text';
+    const props =
+      input.kind === 'attachment'
+        ? attachmentProps(doc, input)
+        : {
+            hasMaxWidth: input.wrap ?? true,
+            ...writeStyle(input.kind, input.style ?? {}),
+          };
+    const id = store.addBlock(
+      flavour,
+      {
+        ...props,
+        xywh: JSON.stringify(input.bounds),
+        index: reserveIndex(gfx),
+        ...(input.rotate !== undefined && { rotate: input.rotate }),
+      },
+      surface.id
+    );
+    if (text) {
+      // The native surface has no standalone equation block. Its text
+      // box supports both equations and ordinary editable paragraphs.
+      if (text.latex !== undefined)
+        store.addBlock('affine:latex', { latex: text.latex }, id);
+      else
+        for (const line of (text.text ?? '').split('\n'))
+          store.addBlock(
+            'affine:paragraph',
+            { text: new (editor().Text)(line) },
+            id
+          );
+    }
+    layout.added(id, true);
+    return id;
+  }
   /** The fields of a new element that need no other element. */
   function primitiveProps(
-    input: Of<'shape' | 'text' | 'brush' | 'connector' | 'mindmap'>
+    input: Of<
+      'shape' | 'text' | 'brush' | 'highlighter' | 'connector' | 'mindmap'
+    >
   ): Record<string, unknown> {
     const rotate =
       'rotate' in input && input.rotate ? { rotate: input.rotate } : {};
@@ -973,9 +1031,10 @@ export function canvasElements(
           ...writeStyle('text', input.style ?? {}),
           ...rotate,
         };
-      case 'brush': {
+      case 'brush':
+      case 'highlighter': {
         const { points, style = {} } = input;
-        return { ...writeStyle('brush', style), points, ...rotate };
+        return { ...writeStyle(input.kind, style), points, ...rotate };
       }
       case 'connector':
         return {
@@ -1009,6 +1068,14 @@ export function canvasElements(
         return insertFrame(parsed);
       case 'note':
         return insertNote(parsed);
+      case 'attachment':
+      case 'edgeless-text':
+        return insertBoardBlock(doc, parsed);
+      case 'embed':
+        throw new PluginError(
+          'invalid',
+          'Use the reviewed canvas embed request'
+        );
       case 'custom': {
         const { bounds } = parsed;
         const id = custom.insert(store, parsed, bounds, reserveIndex(gfx));
@@ -1052,8 +1119,22 @@ export function canvasElements(
   function checkFixed(patch: Patch, current: CanvasElement) {
     const next = patch as Record<string, unknown>;
     const known = current as Record<string, unknown>;
-    for (const key of ['locked', 'parent', 'type', 'flavour', 'block']) {
+    for (const key of [
+      'locked',
+      'parent',
+      'type',
+      'flavour',
+      'block',
+      'sourceId',
+      'size',
+      'mime',
+    ]) {
       if (next[key] !== undefined && next[key] !== known[key]) {
+        if (key === 'sourceId' || key === 'size' || key === 'mime')
+          throw new PluginError(
+            'invalid',
+            'An attachment keeps its original file'
+          );
         throw new PluginError(
           'invalid',
           key === 'flavour' || key === 'block'
@@ -1063,8 +1144,9 @@ export function canvasElements(
       }
     }
     if (
-      patch.kind === 'note' &&
+      (patch.kind === 'note' || patch.kind === 'edgeless-text') &&
       (patch.text !== undefined ||
+        ('latex' in patch && patch.latex !== undefined) ||
         (patch.children && !same(patch.children, known.children)))
     ) {
       throw new PluginError(
@@ -1087,7 +1169,7 @@ export function canvasElements(
       }
     }
     if (
-      patch.kind === 'brush' &&
+      (patch.kind === 'brush' || patch.kind === 'highlighter') &&
       patch.points &&
       !same(patch.points, (current as Of<'brush'>).points) &&
       patch.bounds &&
@@ -1184,10 +1266,28 @@ export function canvasElements(
     ) {
       props.rotate = patch.rotate;
     }
-    if (patch.kind === 'brush' && patch.points) {
+    if (
+      (patch.kind === 'brush' || patch.kind === 'highlighter') &&
+      patch.points
+    ) {
       const { points } = current as Of<'brush'>;
       if (!same(patch.points, points)) {
         props.points = patch.points;
+      }
+    }
+    if (
+      patch.kind === 'edgeless-text' &&
+      patch.wrap !== undefined &&
+      patch.wrap !== (current as Of<'edgeless-text'>).wrap
+    )
+      props.hasMaxWidth = patch.wrap;
+    if (patch.kind === 'attachment') {
+      for (const key of ['name', 'caption'] as const) {
+        if (
+          patch[key] !== undefined &&
+          patch[key] !== (current as Of<'attachment'>)[key]
+        )
+          props[key] = patch[key];
       }
     }
     if (patch.kind === 'shape') {

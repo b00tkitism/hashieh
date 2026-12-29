@@ -1,7 +1,9 @@
+import { CanvasActionMenus } from './canvas-action-menus';
 import { PluginError } from './errors';
 import { copy } from './json';
 import { type Lifetime, Signal } from './lifetime';
 import type { Manifest } from './manifest';
+import { BlockExtras } from './native-block-extras';
 import type { Place } from './selection';
 import { isSameSelection, isTargetValid, type Target } from './targets';
 import type { WorkspaceBinding } from './workspace';
@@ -10,8 +12,8 @@ type Command = Manifest['contributes']['commands'][number];
 
 export type Surface = NonNullable<Command['editor']>['surfaces'][number];
 
-/** Where a command was started. The last two work without a menu. */
-export type Source = Surface | 'palette' | 'shortcut';
+/** Where a command was started, including buttons attached to native blocks. */
+export type Source = Surface | 'palette' | 'shortcut' | 'block';
 
 export type Choice = {
   id: string;
@@ -116,9 +118,11 @@ function readAnswer(answer: Answer): Presented | false {
 export class Actions {
   readonly markers = new Set<Marker>();
   readonly redraw = new Signal<void>();
+  readonly extras = new BlockExtras(() => this.redraw.emit());
   readonly selectionChanged = new Signal<void>();
   /** Presenters may answer differently now, while a menu is open. */
   readonly presented = new Signal<void>();
+  readonly board = new CanvasActionMenus(() => this.presented.emit());
   private readonly commands = new Map<string, Command>();
   private readonly presenters = new Map<string, Presenter>();
   read = (): Target[] => [];
@@ -136,6 +140,7 @@ export class Actions {
     return () => {
       this.commands.delete(command.id);
       this.presenters.delete(command.id);
+      if (this.extras.groups.size) this.redraw.emit();
     };
   }
 
@@ -176,7 +181,8 @@ export class Actions {
       const allowed = !editor?.write || targets.every(at => at.writable);
       return allowed ? { at, args } : undefined;
     }
-    const inMenu = source !== 'palette' && source !== 'shortcut';
+    const inMenu =
+      source !== 'palette' && source !== 'shortcut' && source !== 'block';
     if (
       inMenu &&
       (!editor?.surfaces.includes(source) ||

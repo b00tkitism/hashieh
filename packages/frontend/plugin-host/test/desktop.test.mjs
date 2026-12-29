@@ -14,6 +14,8 @@ const calls = [
   'net',
   'waitForCallback',
   'dropCallback',
+  'systemShortcut',
+  'nativeAction',
 ];
 
 test('desktop exposes only its own calls, even with legacy plugin flags and paths', async () => {

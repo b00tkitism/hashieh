@@ -119,6 +119,9 @@ export async function openWorkspace(
     openOptions = {},
     configure,
     hostOptions,
+    hostClass = Host,
+    settingsProvider,
+    settingsSchema,
   } = {}
 ) {
   const doc = openStore(t, name);
@@ -126,9 +129,12 @@ export async function openWorkspace(
   app.configureCommonModules(framework);
   app.configureBrowserWorkbenchModule(framework);
   app.configureLocalStorageStateStorageImpls(framework);
-  framework.override(app.EditorSettingProvider, {
-    watchAll: () => new BehaviorSubject({}),
-  });
+  framework.override(
+    app.EditorSettingProvider,
+    settingsProvider ?? {
+      watchAll: () => new BehaviorSubject({}),
+    }
+  );
   framework.scope(app.WorkspaceScope).override(app.WorkspaceEngineService, {
     engine: {
       doc,
@@ -165,11 +171,16 @@ export async function openWorkspace(
   }
   docCollection.meta.initialize();
 
-  const host = createHost({ modules, databases, ...hostOptions }, Host);
+  const host = createHost({ modules, databases, ...hostOptions }, hostClass);
   host.binding.documents = app.documentServices();
   host.binding.permission = async () => true;
   host.binding.docPermission = async () => () => true;
-  await host.load([fixture(id, manifest, plugin)]);
+  await host.load([
+    {
+      ...fixture(id, manifest, plugin),
+      ...(settingsSchema && { schema: settingsSchema }),
+    },
+  ]);
   await host.start();
   host.binding.set(workspace);
   const ctx = await host.activate(id);

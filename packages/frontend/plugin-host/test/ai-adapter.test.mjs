@@ -943,3 +943,55 @@ test('a text for the chat goes to the open workspace, and to no server', async (
   assert.equal(calls.length, 0);
   assert.equal(requests.length, 0);
 });
+
+test('AI controls pin an approved managed route and skip unrelated local provider leases', async context => {
+  const fixture = await chatSetup(context);
+  fixture.state.routes.push(
+    { id: 'selected', available: true },
+    { id: 'blocked', available: false }
+  );
+  fixture.state.byokLeaseId = 'private-local-lease';
+  const { signal } = new AbortController();
+  assert.deepEqual(await fixture.adapter.models(fixture.scope, signal), [
+    'chosen',
+    'selected',
+  ]);
+  const allowed = await fixture.adapter.availability(
+    fixture.scope,
+    signal,
+    true,
+    ['blocked', 'selected']
+  );
+  assert.equal(allowed.available, true);
+  assert.equal(fixture.adapter.selectedModel(signal), 'selected');
+  await Array.fromAsync(
+    fixture.adapter.stream(fixture.input, fixture.scope, signal)
+  );
+  assert.equal(fixture.sent.length, 1);
+  assert.equal(fixture.sent[0].body.routeTargetId, 'selected');
+  assert.equal('byokLeaseId' in fixture.sent[0].body, false);
+  assert.equal(fixture.adapter.selectedModel(signal), undefined);
+});
+
+test('unsupported routes and old servers cannot bypass an explicit model restriction', async context => {
+  const fixture = await chatSetup(context);
+  const { signal } = new AbortController();
+  assert.deepEqual(
+    await fixture.adapter.availability(fixture.scope, signal, true, ['absent']),
+    { available: false, reason: 'permission_denied' }
+  );
+  await assert.rejects(
+    Array.fromAsync(
+      fixture.adapter.stream(fixture.input, fixture.scope, signal)
+    ),
+    { code: 'unavailable' }
+  );
+  assert.equal(fixture.sent.length, 0);
+  const old = await setup();
+  assert.deepEqual(await old.adapter.models(old.scope, signal), []);
+  assert.deepEqual(
+    await old.adapter.availability(old.scope, signal, true, ['chosen']),
+    { available: false, reason: 'unavailable' }
+  );
+  assert.equal(old.calls.length, 0);
+});

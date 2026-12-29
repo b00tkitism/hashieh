@@ -8,7 +8,7 @@ import type { noteEditor } from './doc-edit';
 import type { DataContext } from './doc-handle';
 import type { lifecycleAPI } from './doc-lifecycle';
 import { linksAPI } from './doc-links';
-import { assertChangeable, authorize, services } from './doc-writes';
+import { assertChangeable, beginCreation, services } from './doc-writes';
 import { parse, PluginError, stored } from './errors';
 import { abortable } from './lifetime';
 import { readBlob } from './platform-call';
@@ -17,6 +17,7 @@ import { callSignal, isDenied } from './read-permission';
 import { markdownView } from './render-markdown';
 import { writesDirectly } from './transactions';
 import type { Workspace, WorkspaceInfo } from './workspace';
+import { workspaceFiles } from './workspace-files';
 
 const format = z.enum(['markdown', 'html', 'snapshot']);
 // Drawings exported in an iframe have that frame's Blob prototype.
@@ -197,11 +198,13 @@ export function convertAPI(
         into,
         title,
         assets,
-        signal: external,
+        signal: requested,
       } = parse<ImportOptions & { assets: Asset[] }>(importOptions, options);
-      external?.throwIfAborted();
+      requested?.throwIfAborted();
       const workspace = binding.require(ws);
       assertChangeable(context, workspace);
+      const creation = into ? undefined : beginCreation(context, ws, requested);
+      const external = creation?.signal ?? requested;
       if (into && title !== undefined) {
         throw new PluginError('invalid', 'Only a new note takes a title');
       }
@@ -211,16 +214,8 @@ export function convertAPI(
       if ((typeof data === 'string' ? data.length : data.size) > longest) {
         throw new PluginError('limit', 'The file is too large');
       }
-      if (!into) {
-        // Creating it asks again. This spares the work if it is refused.
-        await authorize(
-          context,
-          ws,
-          'Workspace_CreateDoc',
-          undefined,
-          external
-        );
-      }
+      // Creating it asks again. This spares the work if it is refused.
+      await creation?.authorize();
       const text =
         typeof data === 'string'
           ? data
@@ -249,18 +244,26 @@ export function convertAPI(
           await run(
             stored(workspace.engine.blob.set({ key, data, mime: file.type }))
           );
-          context.files.set(key, { size: file.size, mime: file.type });
+          signal.throwIfAborted();
+          workspaceFiles(context.files, binding.session).verified.set(key, {
+            size: file.size,
+            mime: file.type,
+          });
         }
         const { blocks: blockIds, warnings } = content;
         const warnMissing = (ids: string[]) =>
           warnings.push(...ids.map(id => `Missing canvas element: ${id}`));
         if (!into) {
           warnMissing(linkCanvas(content));
-          const docId = await make(ws, {
-            title: content.title,
-            content,
-            signal: external,
-          });
+          const docId = await make(
+            ws,
+            {
+              title: content.title,
+              content,
+              signal: external,
+            },
+            creation
+          );
           return { docId, blockIds, warnings };
         }
         const { doc: docId, parent, before } = into;

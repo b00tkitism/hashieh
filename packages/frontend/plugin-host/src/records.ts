@@ -1,5 +1,7 @@
 import * as Y from 'yjs';
 
+import { rebindAnchors } from './anchors-history';
+import { anchorNamespace, copyAnchors } from './anchors-transfer';
 import { blockRefs, copyBlockRefs } from './blob-refs';
 import { copyTexts, parseTextRoot, removeTexts, textsOf } from './shared-text';
 import { scopeData } from './transactions';
@@ -38,7 +40,11 @@ export function removeBlockData(
 /** Remove what the plugin of this `ext:<plugin ID>` has for a block. */
 export function clearRecords(doc: Y.Doc, namespace: string, id: string) {
   for (const key of doc.share.keys()) {
-    if (!key.startsWith('ext:') || recordNamespace(key) !== namespace) {
+    if (
+      !key.startsWith('ext:') ||
+      anchorNamespace(key) ||
+      recordNamespace(key) !== namespace
+    ) {
       continue;
     }
     const block = recordBlock(key);
@@ -68,6 +74,9 @@ export const joinedRoot = (namespace: string, block: string) =>
 
 /** The `ext:<plugin ID>` that a root with records belongs to. */
 export function recordNamespace(name: string) {
+  // Native purge and delivery include this plugin's anchor roots too.
+  const owner = anchorNamespace(name);
+  if (owner) return owner;
   const block = recordBlock(name);
   const root =
     block === undefined ? name : name.slice(0, name.length - block.length - 1);
@@ -242,6 +251,10 @@ type Popped = Parameters<
 export function followHistory(doc: Y.Doc, history: Y.UndoManager) {
   const update = (name: string, { type, changedParentTypes }: Popped) => {
     const block = recordBlock(name);
+    if (block !== undefined && anchorNamespace(name)) {
+      rebindAnchors(doc, name, block, changedParentTypes);
+      return;
+    }
     const namespace = recordNamespace(name);
     if (block === undefined || name !== joinedRoot(namespace, block)) {
       return;
@@ -310,6 +323,7 @@ export function replaceBlockData(
     }
   }
   for (const namespace of namespaces) {
+    copyAnchors(doc, namespace, from, to);
     const maps = recordMaps(doc, namespace, from);
     const nested = read(doc, namespace);
     if (namespace === blockRefs) {

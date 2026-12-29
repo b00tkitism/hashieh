@@ -578,7 +578,11 @@ await check('pictures have exact bounds and what lies in them', async page => {
       '<style>edgeless-note-background{position:absolute;inset:0;z-index:-1}[data-testid=edgeless-note-container]{position:relative;height:100%}</style>'
     );
 
+    const before = gfx.getElementById(ids.note).xywh;
     window.picture = await canvas.render({ ids: [ids.note] });
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (gfx.getElementById(ids.note).xywh !== before)
+      throw new Error('Taking a picture changed the note');
   });
   found = await inspect(page, [[290, 30]]);
   assert.deepEqual(found.size, [332, 152]);
@@ -669,11 +673,12 @@ await check('a drawing agrees with the picture for every kind', async page => {
       context.drawImage(image, 0, 0);
       return context.getImageData(0, 0, 700, 420).data;
     };
-    const [png, svg] = await Promise.all(
-      ['png', 'svg'].map(async format =>
-        pixels(await canvas.render({ bounds, format, background: '#ffffff' }))
-      )
-    );
+    // Each export is a separate reviewed request. A second confirmation
+    // cannot take over an open prompt.
+    const picture = async format =>
+      pixels(await canvas.render({ bounds, format, background: '#ffffff' }));
+    const png = await picture('png');
+    const svg = await picture('svg');
     let [different, drawn] = [0, 0];
     for (let at = 0; at < png.length; at += 4) {
       const by = [0, 1, 2].map(i => Math.abs(png[at + i] - svg[at + i]));

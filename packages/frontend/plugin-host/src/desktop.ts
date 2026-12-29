@@ -1,13 +1,21 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
-import { app, type IpcMainInvokeEvent } from 'electron';
+import { app, globalShortcut, type IpcMainInvokeEvent } from 'electron';
 
-import type { NetRequest, SecretRequest, SignIn } from '../types/preload';
+import type {
+  NativeActionOperation,
+  NetRequest,
+  SecretRequest,
+  SignIn,
+  SystemShortcutRequest,
+} from '../types/preload';
 import { CallbackInbox } from './callbacks';
+import { DesktopActions } from './desktop-actions';
 import { watchPageCrashes } from './desktop-crashes';
 import { desktopNet } from './desktop-net';
 import { desktopSecrets } from './desktop-secrets';
+import { DesktopShortcuts } from './desktop-shortcuts';
 
 export { isPluginAddress } from './callbacks';
 
@@ -38,6 +46,16 @@ export function receivePluginCallback(address: string) {
   return inbox.receive(address);
 }
 
+// Electron exposes globalShortcut only after app readiness. Route parsing
+// and safe-mode startup also load this module, before a renderer exists.
+let shortcuts: DesktopShortcuts | undefined;
+const actions = new DesktopActions(app);
+export const nativeTrayItems = () => actions.trayItems();
+export const watchNativeTray = (update: () => void) =>
+  actions.watchTray(update);
+export const receiveNativeAction = (address: string, scheme: string) =>
+  actions.receive(address, scheme);
+
 export const pluginHandlers = {
   safeMode: async () => safe,
   watchPage: async ({ sender }: IpcMainInvokeEvent, page: string) =>
@@ -50,4 +68,16 @@ export const pluginHandlers = {
     inbox.wait(plugin, state),
   dropCallback: async (_: IpcMainInvokeEvent, { plugin, state }: SignIn) =>
     inbox.drop(plugin, state),
+  systemShortcut: async (
+    { sender }: IpcMainInvokeEvent,
+    request: SystemShortcutRequest
+  ) =>
+    (shortcuts ??= new DesktopShortcuts(globalShortcut)).handle(
+      sender,
+      request
+    ),
+  nativeAction: async (
+    { sender }: IpcMainInvokeEvent,
+    operation: NativeActionOperation
+  ) => actions.handle(sender, operation),
 };

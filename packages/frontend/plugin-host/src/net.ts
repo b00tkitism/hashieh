@@ -1,4 +1,5 @@
 import type { NetRequest, NetResponse } from '../types/preload';
+import { failedAccess } from './access-audit';
 import { PluginError } from './errors';
 import { abortable, type Lifetime } from './lifetime';
 import type { Platform } from './manifest';
@@ -6,7 +7,13 @@ import { readSource } from './platform-call';
 
 export type SendRequest = (request: NetRequest) => Promise<NetResponse>;
 
+export type NetworkTrace = {
+  visit: (url: URL) => void;
+  finish: (result: 'finished' | 'failed' | 'refused' | 'cancelled') => void;
+};
+
 export type NetworkOptions = {
+  audit?: (kind: 'fetch' | 'socket') => NetworkTrace;
   lifetime: Lifetime;
   platform: Platform;
   /** The app's own network stack, where the client has one. */
@@ -249,7 +256,8 @@ async function nativeFetch(
   { send, allow }: NetworkOptions & { send: SendRequest },
   request: Request,
   stop: AbortSignal,
-  checkBody: () => Promise<void>
+  checkBody: () => Promise<void>,
+  trace?: NetworkTrace
 ) {
   let body: Blob;
   try {
@@ -268,6 +276,7 @@ async function nativeFetch(
   url.hash = '';
   for (let count = 0; ; count++) {
     // A user can take the permission away while the request is under way.
+    trace?.visit(url);
     const signal = AbortSignal.any([stop, await allow(url, stop)]);
     const exchange = new NativeRequest(send, url, signal);
     const answer = await exchange.open(method, headers, body);
@@ -337,7 +346,8 @@ async function browserFetch(
   request: Request,
   stop: AbortSignal,
   checkBody: () => Promise<void>,
-  credentials?: RequestCredentials
+  credentials?: RequestCredentials,
+  trace?: NetworkTrace
 ) {
   const url = new URL(request.url);
   const signal = AbortSignal.any([stop, await allow(url, stop)]);
@@ -366,6 +376,7 @@ async function browserFetch(
   // A browser follows redirects by itself and names only the last address.
   if (response.redirected) {
     const last = new URL(response.url);
+    trace?.visit(last);
     if (!allowed(last)) {
       await response.body?.cancel();
       // Asking now would come after the request.
@@ -428,14 +439,26 @@ async function openSocket(
 
 export function networkAPI(options: NetworkOptions) {
   const { lifetime, check, send } = options;
+  // Keep the existing synchronous capability check before parsing an address.
+  const begin = (kind: 'fetch' | 'socket') => {
+    const trace = options.audit?.(kind);
+    try {
+      check();
+      return trace;
+    } catch (error) {
+      trace?.finish(failedAccess(error));
+      throw error;
+    }
+  };
   const until = (signal?: AbortSignal | null) =>
     signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
   return {
     mode: send ? ('native' as const) : ('browser' as const),
     fetch: (address: string | URL, init: RequestInit = {}) => {
-      check();
+      const trace = begin('fetch');
       return (async (): Promise<Response> => {
         const url = parseAddress(address, ['https:', 'http:']);
+        trace?.visit(url);
         const stop = until(init.signal);
         stop.throwIfAborted();
         let request: Request;
@@ -456,9 +479,25 @@ export function networkAPI(options: NetworkOptions) {
           );
         }
         return send
-          ? nativeFetch({ ...options, send }, request, stop, body.check)
-          : browserFetch(options, request, stop, body.check, init.credentials);
-      })();
+          ? nativeFetch({ ...options, send }, request, stop, body.check, trace)
+          : browserFetch(
+              options,
+              request,
+              stop,
+              body.check,
+              init.credentials,
+              trace
+            );
+      })().then(
+        response => {
+          trace?.finish(response.status >= 400 ? 'failed' : 'finished');
+          return response;
+        },
+        error => {
+          trace?.finish(failedAccess(error));
+          throw error;
+        }
+      );
     },
     connect: (
       address: string | URL,
@@ -467,14 +506,24 @@ export function networkAPI(options: NetworkOptions) {
         signal,
       }: { protocols?: string | string[]; signal?: AbortSignal } = {}
     ) => {
-      check();
-      return (async () =>
-        openSocket(
-          options,
-          parseAddress(address, ['wss:', 'ws:']),
-          protocols,
-          until(signal)
-        ))();
+      const trace = begin('socket');
+      return (async () => {
+        try {
+          const url = parseAddress(address, ['wss:', 'ws:']);
+          trace?.visit(url);
+          const socket = await openSocket(
+            options,
+            url,
+            protocols,
+            until(signal)
+          );
+          trace?.finish('finished');
+          return socket;
+        } catch (error) {
+          trace?.finish(failedAccess(error));
+          throw error;
+        }
+      })();
     },
   };
 }

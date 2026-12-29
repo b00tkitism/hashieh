@@ -45,7 +45,60 @@ export type NewBlockTree = {
 const caption = z.string().max(10_000);
 const length = z.number().finite().min(0).max(100_000);
 const styles = ['vertical', 'horizontal', 'list', 'cube'] as const;
+// Callouts render child paragraphs and lists. Their own text field is
+// reserved by the editor and is not visible in the document.
+const emoji = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine(
+    value =>
+      /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\ufe0f?\u20e3)/u.test(
+        value
+      ) &&
+      !/[\p{Cc}\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(value) &&
+      [
+        ...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(
+          value
+        ),
+      ].length === 1
+  );
 const shapes = {
+  'affine:callout': z
+    .object({
+      icon: z
+        .object({ type: z.literal('emoji'), unicode: emoji })
+        .strict()
+        .optional(),
+      backgroundColorName: z
+        .enum([
+          'default',
+          'red',
+          'orange',
+          'yellow',
+          'green',
+          'teal',
+          'blue',
+          'purple',
+          'grey',
+        ])
+        .optional(),
+    })
+    .strict(),
+  'affine:latex': z
+    .object({
+      latex: z
+        .string()
+        .min(1)
+        .max(10_000)
+        .refine(
+          value =>
+            !!value.trim() &&
+            !value.includes('\0') &&
+            !/[\ud800-\udfff]/u.test(value)
+        ),
+    })
+    .strict(),
   'affine:paragraph': z
     .object({
       type: z
@@ -125,7 +178,11 @@ type Flavour = keyof typeof shapes;
 type Values<F extends Flavour> = z.infer<(typeof shapes)[F]>;
 
 const withText = new Set(['affine:paragraph', 'affine:list', 'affine:code']);
-const withBlocks = new Set(['affine:paragraph', 'affine:list']);
+const withBlocks = new Set([
+  'affine:paragraph',
+  'affine:list',
+  'affine:callout',
+]);
 // AFFiNE has these directly in a note only.
 const topOnly = new Set(['affine:table', 'affine:database']);
 const deepest = 100;
@@ -288,13 +345,36 @@ export function newBlocks(
     if (text !== undefined && typeof text !== 'string') {
       throw new PluginError('invalid', 'Expected text');
     }
-    if (text !== undefined && !withText.has(flavour)) {
+    if (
+      text !== undefined &&
+      !withText.has(flavour) &&
+      flavour !== 'affine:callout'
+    ) {
       throw new PluginError('invalid', `${flavour} has no text`);
     }
     if (depth && topOnly.has(flavour)) {
       throw new PluginError('invalid', `${flavour} cannot be below a block`);
     }
     const nested = newBlocks(children, references, newId, depth + 1);
+    if (flavour === 'affine:callout') {
+      if (
+        nested.some(
+          child => !['affine:paragraph', 'affine:list'].includes(child.flavour)
+        )
+      ) {
+        throw new PluginError(
+          'invalid',
+          'A callout contains paragraphs or lists'
+        );
+      }
+      if (text !== undefined || !nested.length) {
+        nested.unshift({
+          flavour: 'affine:paragraph',
+          props: { text: asText(text ?? '') },
+          children: [],
+        });
+      }
+    }
     if (nested.length && !withBlocks.has(flavour)) {
       throw new PluginError('invalid', `${flavour} has no blocks below it`);
     }
@@ -322,6 +402,12 @@ export function changedProps(
     throw new PluginError('invalid', 'Use DocHandle.database for a database');
   }
   const values = parse<Record<string, unknown>>(shape.partial(), patch);
+  if (
+    (flavour === 'affine:callout' || flavour === 'affine:latex') &&
+    (!Object.keys(values).length || Object.values(values).includes(undefined))
+  ) {
+    throw new PluginError('invalid', 'Supply the fields to change');
+  }
   const { sourceId, pageId, reference } = values as Record<string, string>;
   if (pageId !== undefined) {
     assertNote(references, pageId);

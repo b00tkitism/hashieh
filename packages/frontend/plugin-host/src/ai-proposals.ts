@@ -1,4 +1,5 @@
 import { sessionAIError } from './ai';
+import { aiPlace, recordAIReview } from './ai-controls-store';
 import { editError } from './ai-document';
 import {
   type AIDocumentResult,
@@ -109,6 +110,7 @@ type PendingProposal = {
 };
 type RecordState = {
   state: AIProposalState;
+  place: ReturnType<typeof aiPlace>;
   /** A proposal of a chat belongs to the note beside the chat. */
   scope: Pick<AIToolInvocation, 'account' | 'workspaceId'> &
     Partial<Pick<AIToolInvocation, 'docId' | 'clientId' | 'sessionId'>>;
@@ -277,7 +279,18 @@ export class AIProposals {
     };
   }
 
-  private remember({ state, scope }: RecordState, status: AIOutcomeStatus) {
+  private remember(
+    { state, scope, place }: RecordState,
+    status: AIOutcomeStatus
+  ) {
+    if (status !== 'waiting' && status !== 'applying') {
+      recordAIReview(
+        place,
+        state.id,
+        state.isAction ? 'action' : 'edit',
+        status
+      ).catch(() => {});
+    }
     const { account, sessionId } = scope;
     if (sessionId !== undefined) {
       this.outcomes.save({ id: state.id, account, sessionId, status });
@@ -371,6 +384,7 @@ export class AIProposals {
     const id = crypto.randomUUID();
     const controller = new AbortController();
     const record: RecordState = {
+      place: aiPlace(this.host, manifest),
       state: {
         id,
         status: 'pending',

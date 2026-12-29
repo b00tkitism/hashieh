@@ -1,21 +1,45 @@
+import { I18n } from '@affine/i18n';
+import type { TrashReview } from '@affine/realtime';
 import { type DocMode } from '@blocksuite/affine/model';
 import { Text } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 
+import { initDocFromProps } from '../../core/src/blocksuite/initialization';
 import { generateUrl } from '../../core/src/components/hooks/affine/use-share-url';
 import { WorkspaceServerService } from '../../core/src/modules/cloud';
 import { WorkspaceDBService } from '../../core/src/modules/db';
 import { DocsService } from '../../core/src/modules/doc';
 import { DocPropertiesStore } from '../../core/src/modules/doc/stores/doc-properties';
-import { FavoriteService } from '../../core/src/modules/favorite';
+import {
+  FavoriteService,
+  type FavoriteSupportTypeUnion,
+} from '../../core/src/modules/favorite';
 import { resolveLinkToDoc } from '../../core/src/modules/navigation/utils';
 import { databaseTagColorToAffineLabel } from '../../core/src/modules/tag/entities/utils';
+import { TemplateDocSettingStore } from '../../core/src/modules/template-doc/store/setting';
+import type { TemplateDocSettings } from '../../core/src/modules/template-doc/type';
 import { WorkspacesService } from '../../core/src/modules/workspace';
-import { WorkspacePropertyService } from '../../core/src/modules/workspace-property';
+import { WorkspaceImpl } from '../../core/src/modules/workspace/impls/workspace';
+import {
+  type WorkspacePropertyFilter,
+  WorkspacePropertyService,
+  type WorkspacePropertyType,
+} from '../../core/src/modules/workspace-property';
+import {
+  hasChoices,
+  isTypedProperty,
+  optionKey,
+  type PropertyChoice,
+  propertyChoices,
+  type TypedProperty,
+} from '../../core/src/modules/workspace-property/typed';
 import { affineWorkspace } from './affine-workspace';
 import { addBlocks, type NewBlockTree } from './block-types';
-import { type Content, insertContent, replaceContent } from './copy-blocks';
+import { type Content, insertContent, prepareReplacement } from './copy-blocks';
+import { coreNoteAppearance } from './core-appearance';
+import { coreEditorPreferences } from './core-editor-preferences';
 import { type Cause, causeOf } from './observe';
+import { noteTransfer, type Transfer, transfersOf } from './transfers';
 import type { Workspace } from './workspace';
 
 type TagRecord = { id: string; name: string; color: string };
@@ -26,6 +50,7 @@ export type NewDocument = {
   blocks: NewBlockTree[];
   /** What was read from a file, instead of blocks. */
   content?: Content;
+  transfers?: Transfer[];
 };
 export type DocumentLink = {
   doc: string;
@@ -97,6 +122,17 @@ export function coreDocuments(source: Workspace) {
   const database = () => scope.get(WorkspaceDBService);
   const baseUrl = () =>
     scope.get(WorkspaceServerService).server?.baseUrl ?? location.origin;
+  // A new native write to the same position is still a new revision. Weak
+  // keys keep only entries that still exist in the app's personal table.
+  const positions = new WeakMap<Y.Item, string>();
+  const fieldVersions = new Map<
+    string,
+    { snapshot: string; version: string }
+  >();
+  const templateSettings = () => scope.get(TemplateDocSettingStore);
+  let currentTemplates:
+    | { sources: (object | undefined)[]; version: string }
+    | undefined;
   const favoriteTable = () =>
     database().userdataDB$.value.favorite.props.storageDocId;
   // Reading favorites of a published page would create an empty list.
@@ -145,6 +181,8 @@ export function coreDocuments(source: Workspace) {
 
   return {
     newId: () => docCollection.idGenerator(),
+    appearance: coreNoteAppearance(workspace),
+    editorPreferences: coreEditorPreferences(workspace),
 
     /** The app's converters, which are large, and what they need to know. */
     async converter() {
@@ -164,6 +202,23 @@ export function coreDocuments(source: Workspace) {
               : null;
           },
         }),
+      };
+    },
+
+    // Tags and collection rules live in the workspace root. No note bodies
+    // are needed to know when these tables can be read.
+    catalogIds: () => [...new Set([rootYDoc.guid, ...tables()])],
+    watchCatalog(changed: () => void) {
+      const storage = database().tableDocs;
+      const inputs = [
+        rootYDoc,
+        ...tables().flatMap(id => storage.get(id) ?? []),
+      ];
+      for (const doc of inputs) doc.on('update', changed);
+      const inventory = docCollection.slots.docListUpdated.subscribe(changed);
+      return () => {
+        inventory.unsubscribe();
+        for (const doc of inputs) doc.off('update', changed);
       };
     },
 
@@ -222,18 +277,91 @@ export function coreDocuments(source: Workspace) {
         }
       }),
 
-    create(id: string, { title, mode, blocks, content }: NewDocument) {
+    /** Prepare a native template copy off the live document list. Capture
+     * per-block transfers while the native transformer assigns new IDs. */
+    async prepareTemplate(
+      sourceId: string,
+      target: string,
+      signal: AbortSignal
+    ) {
+      const rootDoc = new Y.Doc();
+      const temporary = new WorkspaceImpl({ id: workspace.id, rootDoc });
+      let ready = false,
+        disposed = false;
+      const dispose = () => {
+        if (disposed) return;
+        disposed = true;
+        temporary.dispose();
+        rootDoc.destroy();
+      };
+      try {
+        signal.throwIfAborted();
+        signal.addEventListener('abort', dispose, { once: true });
+        temporary.meta.initialize();
+        const staged = temporary.createDoc(target).getStore({ id: target });
+        initDocFromProps(staged);
+        const doc = staged.spaceDoc;
+        const transfers: Transfer[] = [];
+        const track = (tx: Y.Transaction) =>
+          transfers.push(...(transfersOf(tx) ?? []));
+        doc.on('afterTransaction', track);
+        try {
+          await docs().copyTemplateContent(sourceId, staged, { signal });
+          signal.throwIfAborted();
+        } finally {
+          doc.off('afterTransaction', track);
+        }
+        if (!staged.root?.children.length) throw new Error('Empty template');
+        const properties = docs().templateProperties(sourceId);
+        ready = true;
+        return {
+          dispose,
+          create: () => {
+            this.create(target, {
+              title: '',
+              blocks: [],
+              transfers,
+              content: {
+                doc,
+                blocks: [],
+                isWhole: true,
+                origins: new Map(),
+                references: new Map(),
+              },
+            });
+            store().updateDocProperties(target, properties);
+          },
+        };
+      } finally {
+        signal.removeEventListener('abort', dispose);
+        if (!ready) dispose();
+      }
+    },
+    create(
+      id: string,
+      { title, mode, blocks, content, transfers }: NewDocument
+    ) {
+      const replace = content?.isWhole
+        ? prepareReplacement(content)
+        : undefined;
+      let complete = false;
       docs().createDoc({
         id,
         title,
         primaryMode: mode,
         docProps: {
           onStoreLoad(note, { noteId, paragraphId }) {
-            if (content?.isWhole) {
-              note.transact(() => replaceContent(content, note.spaceDoc));
+            if (replace) {
+              note.transact(() => {
+                replace(note.spaceDoc);
+                for (const transfer of transfers ?? [])
+                  noteTransfer(note.spaceDoc, transfer);
+                complete = true;
+              });
               return;
             }
             if (!(content ?? { blocks }).blocks.length) {
+              complete = true;
               return;
             }
             note.transact(() => {
@@ -246,10 +374,14 @@ export function coreDocuments(source: Workspace) {
               if (empty) {
                 note.deleteBlock(empty.model);
               }
+              complete = true;
             });
           },
         },
       });
+      // BlockSuite can report a failed transaction through its error hook
+      // and then return normally. An incomplete note is never a success.
+      if (!complete) throw new Error('Could not write all note content');
       // Otherwise the note could be listed before its text is stored.
       const restore = engine.doc.addPriority(id, 1000);
       engine.doc
@@ -261,6 +393,53 @@ export function coreDocuments(source: Workspace) {
     /** Remove a note that could not be finished. */
     async discard(id: string) {
       await docs().list.docsMap$.value.get(id)?.deletePermanently();
+    },
+    async localTrashRevision(id: string, signal: AbortSignal) {
+      if (workspace.flavour !== 'local' || engine.usesWorkspaceState) return;
+      const clocks = await Promise.all(
+        [id, rootYDoc.guid].map(async key => {
+          await engine.doc.waitForUpdated(key, signal);
+          return (
+            await engine.doc.storage.getDocTimestamp(key)
+          )?.timestamp.getTime();
+        })
+      );
+      const [updatedAt, rootUpdatedAt] = clocks;
+      if (!updatedAt || !rootUpdatedAt) return;
+      return { updatedAt, rootUpdatedAt };
+    },
+    deleteCloudTrash(id: string, review: TrashReview) {
+      if (
+        workspace.flavour === 'local' ||
+        engine.usesWorkspaceState !== (review.rootUpdatedAt === null)
+      )
+        return;
+      return engine.doc.applyDocLifecycle(id, review);
+    },
+    /** Call only after host review. Refuse missing or no longer trashed records. */
+    deleteLocalTrash(
+      id: string,
+      trashDate: number,
+      title: string,
+      revision: { updatedAt: number; rootUpdatedAt: number }
+    ) {
+      const current = docCollection.meta.getDocMeta(id);
+      const record = docs().list.docsMap$.value.get(id);
+      if (
+        workspace.flavour !== 'local' ||
+        !record ||
+        !current?.trash ||
+        current.trashDate !== trashDate
+      )
+        return;
+      return engine.doc.applyDocLifecycle(id, {
+        kind: 'delete_local_trash',
+        docId: id,
+        workspaceId: workspace.id,
+        title,
+        trashedAt: trashDate,
+        ...revision,
+      });
     },
     async moveToTrash(id: string) {
       await docs().list.docsMap$.value.get(id)?.moveToTrash();
@@ -292,6 +471,7 @@ export function coreDocuments(source: Workspace) {
       }, 1000);
     },
 
+    hasTag: (id: string) => tagIndex(id) >= 0,
     tags(): TagRecord[] {
       return (tagOptions()?.toArray() ?? []).flatMap(tag => {
         const id = tag instanceof Y.Map && tag.get('id');
@@ -404,6 +584,44 @@ export function coreDocuments(source: Workspace) {
     setProperties(id: string, values: Record<string, string | boolean>) {
       store().updateDocProperties(id, values);
     },
+    personalTemplates: {
+      table: () => templateSettings().storageDocId,
+      read() {
+        const { settings, sources } = templateSettings().readSetting();
+        if (
+          !currentTemplates ||
+          sources.some(
+            (item, index) => item !== currentTemplates?.sources[index]
+          )
+        ) {
+          currentTemplates = { sources, version: crypto.randomUUID() };
+        }
+        return { settings, version: currentTemplates.version };
+      },
+      update: (patch: TemplateDocSettings) =>
+        templateSettings().updateSettings(patch),
+    },
+    personalFavorites: {
+      matches: (owner: string) =>
+        !shared &&
+        favoriteTable() ===
+          database().userdataDB(owner).favorite.props.storageDocId,
+      rows: () => favorites().sortedList$.value,
+      version(type: FavoriteSupportTypeUnion, id: string) {
+        const table = database().tableDocs.get(favoriteTable());
+        const item = table?.share.get(type + ':' + id)?._map.get('index');
+        if (!item || item.deleted) return;
+        const token = positions.get(item) ?? crypto.randomUUID();
+        positions.set(item, token);
+        return token;
+      },
+      add: (type: FavoriteSupportTypeUnion, id: string, index: string) =>
+        favorites().add(type, id, index),
+      move: (type: FavoriteSupportTypeUnion, id: string, index: string) =>
+        favorites().reorder(type, id, index),
+      remove: (type: FavoriteSupportTypeUnion, id: string) =>
+        favorites().remove(type, id),
+    },
     favorites: () =>
       new Set(
         shared
@@ -420,6 +638,88 @@ export function coreDocuments(source: Workspace) {
       }
     },
 
+    /** Load the app's labels and filter methods only on demand. The view
+     * classes, native ordering keys and system values never leave the host. */
+    async propertyLayout() {
+      const { WorkspacePropertyTypes } =
+        await import('../../core/src/components/workspace-property-types');
+      return () => {
+        const all = definitions().sortedProperties$.value;
+        const live = new Set(all.map(f => f.id));
+        for (const id of fieldVersions.keys())
+          if (!live.has(id)) fieldVersions.delete(id);
+        const table = database().tableDocs.get(
+          database().db.docCustomPropertyInfo.props.storageDocId
+        );
+        return all.map(row => {
+          const { id, type: stored, name, index, show } = row;
+          const options = hasChoices(stored) ? propertyChoices(row) : undefined;
+          const type = Object.hasOwn(WorkspacePropertyTypes, stored)
+            ? stored
+            : 'unknown';
+          const info = WorkspacePropertyTypes[type];
+          const map = table?.share.get(id)?._map;
+          const snapshot = JSON.stringify([
+            stored,
+            name,
+            index,
+            show,
+            options,
+            ...[
+              'name',
+              'index',
+              'show',
+              'type',
+              'isDeleted',
+              'additionalData',
+              ...(options?.map(o => optionKey(o.id)) ?? []),
+            ].map(k => map?.get(k)?.id),
+          ]);
+          let revision = fieldVersions.get(id);
+          if (revision?.snapshot !== snapshot) {
+            revision = { snapshot, version: crypto.randomUUID() };
+            fieldVersions.set(id, revision);
+          }
+          return {
+            index: index ?? '',
+            field: {
+              id,
+              type,
+              name: name || I18n.t(info.name),
+              show: show ?? 'always-show',
+              ...(options && { options }),
+              builtIn:
+                !isTypedProperty(type) &&
+                !['text', 'number', 'date', 'checkbox', 'unknown'].includes(
+                  type
+                ),
+              readOnly:
+                (type === 'person' && workspace.flavour === 'local') ||
+                [
+                  'createdAt',
+                  'updatedAt',
+                  'createdBy',
+                  'updatedBy',
+                  'unknown',
+                ].includes(type),
+              operators: Object.keys(
+                info.filterMethod ?? {}
+              ) as WorkspacePropertyFilter<WorkspacePropertyType>[],
+              version: revision.version,
+            },
+          };
+        });
+      };
+    },
+    arrangeField(
+      id: string,
+      patch: {
+        index?: string;
+        show?: 'always-hide' | 'always-show' | 'hide-when-empty';
+      }
+    ) {
+      definitions().updatePropertyInfo(id, patch);
+    },
     definitions: () =>
       definitions().sortedProperties$.value.map(({ id, name, type, show }) => ({
         id,
@@ -427,13 +727,25 @@ export function coreDocuments(source: Workspace) {
         type: type as string,
         show: show ?? undefined,
       })),
+    typedCell(id: string, fieldId: string) {
+      const db = database();
+      const column = 'custom:' + fieldId;
+      const table = db.tableDocs.get(db.db.docProperties.props.storageDocId);
+      const item = table?.share.get(id)?._map.get(column);
+      return {
+        raw: store().getDocProperties(id)[column] as unknown,
+        clock: item?.id,
+        deleted: item?.deleted,
+      };
+    },
     /** Also of a property that was removed. */
     storedType: (id: string): string | undefined =>
       database().db.docCustomPropertyInfo.get(id)?.type,
     createDefinition: (definition: {
       id?: string;
       name: string;
-      type: 'text' | 'number' | 'checkbox' | 'date';
+      type: 'text' | 'number' | 'checkbox' | 'date' | TypedProperty;
+      additionalData?: { options: PropertyChoice[] };
       show?: 'always-show' | 'always-hide' | 'hide-when-empty';
     }) =>
       definitions().createProperty({
@@ -441,6 +753,16 @@ export function coreDocuments(source: Workspace) {
         index: definitions().indexAt('after'),
         isDeleted: false,
       }).id,
+    renameTypedField(
+      id: string,
+      name: string | undefined,
+      labels: PropertyChoice[]
+    ) {
+      definitions().updatePropertyInfo(id, {
+        ...(name !== undefined && { name }),
+        ...Object.fromEntries(labels.map(o => [optionKey(o.id), o.name])),
+      });
+    },
     updateDefinition(
       id: string,
       values: {

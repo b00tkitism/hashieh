@@ -66,11 +66,12 @@ export function connectAccounts(
   function follow() {
     leaveWorkspace?.();
     leaveWorkspace = undefined;
-    if (!binding.workspace) {
+    const current = binding.displayedWorkspace;
+    if (!current) {
       setAIAccount();
       return;
     }
-    const workspace = affineWorkspace(binding.workspace);
+    const workspace = affineWorkspace(current);
     const local = workspace.flavour === 'local';
     const bound = workspace.scope.get(cloud.WorkspaceServerService);
     let account: { unsubscribe(): void } | undefined;
@@ -164,14 +165,18 @@ export function connectAccounts(
         resolveScope = resolve;
       })
     : confirmSession();
-  cleanups.push(
-    binding.opened.subscribe(follow),
-    binding.closed.subscribe(() => {
-      if (!binding.workspace) {
-        follow();
-      }
-    })
-  );
+  // Suspending extension access must never detach the native account
+  // listener. In particular a policy check can race the sign-out event.
+  if (binding.policy) cleanups.push(binding.displayedChanged.subscribe(follow));
+  else
+    cleanups.push(
+      binding.opened.subscribe(follow),
+      binding.closed.subscribe(() => {
+        if (!binding.workspace) {
+          follow();
+        }
+      })
+    );
   follow();
   return { ready, dispose };
 }

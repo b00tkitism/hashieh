@@ -105,8 +105,8 @@ export async function renderCanvas(scene: Scene, options: RenderOptions) {
   }
 
   /** What lies in the area, from the back to the front. */
-  function select(bounds: Bounds) {
-    const chosen = ids && withContents(ids);
+  function select(bounds: Bounds, selected = ids) {
+    const chosen = selected && withContents(selected);
     const items = scene
       .query({ bounds })
       .filter(({ id }) => !chosen || chosen.has(id))
@@ -223,11 +223,16 @@ export async function renderCanvas(scene: Scene, options: RenderOptions) {
       throw new PluginError('unavailable', `Element ${id} is not on the page`);
     }
     // The editor takes some far blocks out of the page while the user zooms.
-    const parent = view.isConnected ? undefined : view.parentNode;
-    if (!view.isConnected) {
-      gfx.surfaceComponent?.append(view);
-    }
+    const temporary = !view.isConnected;
+    const measuring = temporary || view.classList.contains('block-idle');
+    const parent = view.parentNode;
+    const after = view.nextSibling;
+    const surface = gfx.surfaceComponent;
     try {
+      // A virtualized note can be idle or detached. Its native size observer
+      // must not write new layout measurements for an off-screen picture.
+      if (measuring) view.dataset.affineCanvasCapture = '';
+      if (temporary) surface?.append(view);
       const { default: html2canvas } = await import('html2canvas');
       const around = new Set<Node>();
       for (let node: Node | null = view; node;) {
@@ -268,7 +273,20 @@ export async function renderCanvas(scene: Scene, options: RenderOptions) {
         },
       });
     } finally {
-      parent?.append(view);
+      if (measuring) {
+        try {
+          if (temporary && surface && view.parentNode === surface) {
+            if (parent)
+              parent.insertBefore(
+                view,
+                after?.parentNode === parent ? after : null
+              );
+            else view.remove();
+          }
+        } finally {
+          delete view.dataset.affineCanvasCapture;
+        }
+      }
     }
   }
 
@@ -461,8 +479,15 @@ export async function renderCanvas(scene: Scene, options: RenderOptions) {
       : [areaOf(everything())];
   const { PDFDocument } = await import('pdf-lib');
   const pdf = await PDFDocument.create();
-  for (const area of pages) {
-    const png = await raster(area, select(area), fill);
+  for (const [index, area] of pages.entries()) {
+    // Each slide belongs to its own frame even where two frames overlap.
+    const slide =
+      !options.bounds && frames.length === ids?.length && frames[index];
+    const png = await raster(
+      area,
+      select(area, slide ? [slide.id] : ids),
+      fill
+    );
     const picture = await pdf.embedPng(await png.arrayBuffer());
     const size: [number, number] = [area[2], area[3]];
     pdf.addPage(size).drawImage(picture, {

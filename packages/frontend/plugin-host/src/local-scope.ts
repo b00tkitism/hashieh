@@ -19,6 +19,11 @@ import {
   StoredCollection,
 } from './local-format';
 import { flushWriters } from './local-writer';
+import {
+  cancelRecordMove,
+  prepareRecordMove,
+  recordDatabase,
+} from './record-workspaces';
 
 export type Scope = { account: string; workspace: string };
 export type Place = { db: string; workspace: string };
@@ -165,7 +170,8 @@ export async function copyWorkspaceData(
   const earlier = new Map<string, Move | undefined>();
   let isMarked = false;
   try {
-    await hold(sources, async inside => {
+    await hold([...sources, recordDatabase], async inside => {
+      await prepareRecordMove(inside, from, to);
       for (const { account: owner, id } of saved) {
         const source = { db: database(owner, id), workspace: from };
         const target = {
@@ -195,6 +201,7 @@ export async function copyWorkspaceData(
     });
   } catch (error) {
     if (isMarked) {
+      await cancelRecordMove(from, to).catch(console.warn);
       // Some of the databases can have been saved.
       for (const [source, known] of earlier) {
         await transact(source, 'readwrite', async store => {

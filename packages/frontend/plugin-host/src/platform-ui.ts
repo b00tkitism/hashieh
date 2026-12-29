@@ -4,6 +4,7 @@ import { formControls } from './form-controls';
 import { formFields } from './form-field';
 import { currentLanguage } from './i18n';
 import { invoke, type Lifetime } from './lifetime';
+import { sharedControls, type SharedTargets } from './shared-controls';
 import { sortables } from './sortable';
 import { dismissed } from './ui';
 
@@ -16,14 +17,22 @@ type Appearance = {
   direction: 'rtl' | 'ltr';
   reducedMotion: boolean;
   coarsePointer: boolean;
+  contrast: 'default' | 'more' | 'less' | 'custom';
+  forcedColors: boolean;
+  reducedTransparency: boolean;
 };
 const media = [
   '(prefers-color-scheme: dark)',
   '(prefers-reduced-motion: reduce)',
   '(pointer: coarse)',
+  '(prefers-contrast: more)',
+  '(prefers-contrast: less)',
+  '(prefers-contrast: custom)',
+  '(forced-colors: active)',
+  '(prefers-reduced-transparency: reduce)',
 ];
 
-export function platformUI(lifetime: Lifetime) {
+export function platformUI(lifetime: Lifetime, targets?: SharedTargets) {
   // Plugins use the theme variables from their first line on.
   installControlStyle();
   function appearance(): Appearance {
@@ -41,6 +50,15 @@ export function platformUI(lifetime: Lifetime) {
       direction: getComputedStyle(root).direction === 'rtl' ? 'rtl' : 'ltr',
       reducedMotion: matchMedia(media[1]).matches,
       coarsePointer: matchMedia(media[2]).matches,
+      contrast: matchMedia(media[3]).matches
+        ? 'more'
+        : matchMedia(media[4]).matches
+          ? 'less'
+          : matchMedia(media[5]).matches
+            ? 'custom'
+            : 'default',
+      forcedColors: matchMedia(media[6]).matches,
+      reducedTransparency: matchMedia(media[7]).matches,
     };
   }
   function onAppearanceChange(callback: (value: Appearance) => void) {
@@ -102,6 +120,7 @@ export function platformUI(lifetime: Lifetime) {
     controls: {
       ...nativeControls(lifetime),
       ...formControls(lifetime),
+      ...sharedControls(lifetime, targets),
       formField: formFields(lifetime),
       field(
         label: string,

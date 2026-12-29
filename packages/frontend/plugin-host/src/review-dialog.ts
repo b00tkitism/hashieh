@@ -260,6 +260,11 @@ function describe(item: ReviewItem, name: HTMLElement) {
   };
   fact(I18n['com.affine.plugins.review.id'](), manifest.id);
   fact(I18n['com.affine.plugins.review.tier'](), manifest.tier);
+  if (manifest.requiredFeatures)
+    fact(
+      I18n['com.affine.plugins.compatibility.required'](),
+      manifest.requiredFeatures.join(', ')
+    );
   fact(I18n['com.affine.plugins.review.source'](), item.base);
   fact(I18n['com.affine.plugins.review.fingerprint'](), item.approval);
   const { publisher, knownKey } = item;
@@ -396,7 +401,12 @@ export function reviewPlugins({
         });
         content.append(
           element('style', style),
-          element('p', I18n['com.affine.plugins.trust']()),
+          element(
+            'p',
+            items.every(item => item.manifest.tier === 'isolated')
+              ? I18n['com.affine.plugins.isolated.description']()
+              : I18n['com.affine.plugins.trust']()
+          ),
           ...(note ? [element('p', note)] : []),
           ...rows
         );

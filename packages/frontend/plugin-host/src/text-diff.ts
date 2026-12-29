@@ -6,6 +6,17 @@ type Run = { insert?: unknown; attributes?: Record<string, unknown> };
 // that character, and copied onto other text they would hide it.
 const objects = new Set(['reference', 'mention', 'latex', 'footnote']);
 
+export function hasInlineObject(
+  attributes: Record<string, unknown> | undefined
+) {
+  return (
+    !!attributes &&
+    Object.keys(attributes).some(
+      key => objects.has(key) && attributes[key] != null
+    )
+  );
+}
+
 /** The style of one character, or none outside the text. */
 export function formatAt(text: Y.Text, index: number) {
   let offset = 0;

@@ -1,6 +1,6 @@
 import type { Store } from '@blocksuite/affine/store';
 import type * as Y from 'yjs';
-import { z } from 'zod';
+import type { z } from 'zod';
 
 import {
   blockAccess,
@@ -19,27 +19,13 @@ import type { Contributions, CustomBlock } from './contributions';
 import { customBlockAPI } from './custom-blocks';
 import { databaseAPI, type DatabaseContext } from './database';
 import { parse, PluginError } from './errors';
-import type { TextRun } from './read-blocks';
+import { stableText } from './json';
+import type { Block, TextRun } from './read-blocks';
 import { rectangle, tableFlavour, updateTable } from './tables';
 import { formatAt } from './text-diff';
+import { marks } from './text-marks';
 import { wholeWrites } from './transactions';
 
-const marks = z
-  .object({
-    bold: z.boolean().optional(),
-    italic: z.boolean().optional(),
-    underline: z.boolean().optional(),
-    strike: z.boolean().optional(),
-    code: z.boolean().optional(),
-    link: z
-      .string()
-      .max(4096)
-      .url()
-      .regex(/^(?:https?:|mailto:)/i)
-      .nullable()
-      .optional(),
-  })
-  .strict();
 type Inherit = 'none' | 'left' | 'replaced';
 type TextEdit = {
   id: string;
@@ -79,7 +65,8 @@ export function blockAPI(
   active: () => BlockEditor | undefined,
   contributions: Contributions | undefined,
   known: References,
-  onDidChange: DatabaseContext['onDidChange']
+  onDidChange: DatabaseContext['onDidChange'],
+  permissions?: DatabaseContext['permissions']
 ) {
   const access = blockAccess(blocks, guard, active);
   const {
@@ -87,6 +74,7 @@ export function blockAPI(
     text,
     children,
     parent,
+    onSurface,
     writable,
     container,
     position,
@@ -103,12 +91,9 @@ export function blockAPI(
   const isOwn = (id: string) => {
     const flavour = flavourOf(id);
     const own = !!contributions?.blocks.has(flavour);
-    const around = own ? undefined : parent(id);
     if (
       !own &&
-      (!flavour.startsWith('affine:') ||
-        fixed.has(flavour) ||
-        (around && flavourOf(around) === 'affine:surface'))
+      (!flavour.startsWith('affine:') || fixed.has(flavour) || onSurface(id))
     ) {
       throw new PluginError('invalid', `Unsupported block type: ${flavour}`);
     }
@@ -249,10 +234,37 @@ export function blockAPI(
       assertFits(store, tree.flavour, flavour);
       return addBlocks(store, Text, [tree], parent, index)[0];
     },
-    updateBlock(id: string, patch: object) {
+    updateBlock(id: string, patch: object, expected?: Block) {
       const { store } = writable();
-      const values = changedProps(flavourOf(id), patch, references);
+      if (onSurface(id))
+        throw new PluginError(
+          'invalid',
+          'Use canvas operations for whiteboard elements'
+        );
+      const flavour = flavourOf(id);
+      const values = changedProps(flavour, patch, references);
       assertEditable(id);
+      if (flavour === 'affine:callout' || flavour === 'affine:latex') {
+        if (!expected?.props)
+          throw new PluginError('invalid', 'Pass the block that you read');
+        const current = get(id).toJSON();
+        if (
+          expected.id !== id ||
+          expected.flavour !== flavour ||
+          Object.keys(values).some(
+            key =>
+              stableText(expected.props[key]) !==
+              stableText(current['prop:' + key])
+          )
+        ) {
+          throw new PluginError('stale', 'Read the block again');
+        }
+      } else if (expected !== undefined) {
+        throw new PluginError(
+          'invalid',
+          'This block does not support a conditional update'
+        );
+      }
       if (flavourOf(id) === tableFlavour) {
         if (values.cells) {
           updateTable(get(id), rectangle(values.cells as string[][]), () =>
@@ -270,6 +282,7 @@ export function blockAPI(
           access,
           deleteBlock: row => deleteBlock(row, { recursive: true }),
           onDidChange,
+          permissions,
           types: contributions?.database,
         },
         id

@@ -4,6 +4,7 @@ import type { References } from './block-types';
 import type { DataContext } from './doc-handle';
 import { isDenied } from './read-permission';
 import type { Workspace } from './workspace';
+import { workspaceFiles } from './workspace-files';
 
 type Blocks = Y.Map<Y.Map<unknown>>;
 
@@ -26,9 +27,11 @@ export function referencesOf(
   blocks?: Blocks
 ): References {
   const { docs } = workspace.docCollection;
+  const { session } = binding;
   return {
     file(key) {
-      const known = files.get(key);
+      const { verified, released } = workspaceFiles(files, session);
+      const known = verified.get(key) ?? released.get(key);
       if (known) {
         return known;
       }

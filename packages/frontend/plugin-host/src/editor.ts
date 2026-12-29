@@ -1,4 +1,5 @@
 import { I18n } from '@affine/i18n';
+import { EdgelessLegacySlotIdentifier } from '@blocksuite/affine/blocks/surface';
 import {
   BlockSelection,
   type EditorHost,
@@ -18,14 +19,17 @@ import {
   toolbarButtons,
 } from './action-menus';
 import type { Source } from './actions';
+import { attachmentItems, invokeAttachment } from './attachment-actions';
 import { setupCustomElements } from './canvas-custom-view';
 import { canvasTools } from './canvas-native';
+import { presentedFrame, trackPresentation } from './canvas-tool-state';
 import { canvasToolExtensions } from './canvas-toolbar';
 import { caretOf, composedCaret, placeAt } from './caret';
 import { errorText } from './errors';
 import type { Host } from './host';
 import { cellFlavours, type Page } from './input-shared';
 import { isField } from './keybindings';
+import { BlockExtraViews, isExtraButton } from './native-block-extras-ui';
 import { isLocked, rectsOf, selections, selectPlaces } from './selection';
 import {
   blockRevision,
@@ -85,6 +89,7 @@ type Badges = Map<string, HTMLButtonElement>;
 export class EditorBridge {
   private readonly editors = new Set<EditorHost>();
   private readonly badges = new Map<EditorHost, Badges>();
+  private readonly extras = new BlockExtraViews();
   /** The DI containers of editors that can be edited, not of previews. */
   private readonly surfaces = new WeakSet<object>();
   private frame = 0;
@@ -143,9 +148,10 @@ export class EditorBridge {
           : []
       );
     };
-    actions.presented.subscribe(() =>
-      this.editors.forEach(editor => refreshToolbar(editor))
-    );
+    actions.presented.subscribe(() => {
+      this.editors.forEach(editor => refreshToolbar(editor));
+      if (actions.extras.groups.size) this.refresh();
+    });
     host.input.connect(this.page());
     binding.activeChanged.subscribe(() => {
       actions.selectionChanged.emit();
@@ -275,7 +281,11 @@ export class EditorBridge {
   }
 
   private receiverAt(inner: EventTarget | null) {
-    if (isField(inner) || (inner instanceof HTMLElement && isOwnText(inner))) {
+    if (
+      isField(inner) ||
+      isExtraButton(inner) ||
+      (inner instanceof HTMLElement && isOwnText(inner))
+    ) {
       return;
     }
     const focused = document.activeElement;
@@ -644,7 +654,22 @@ export class EditorBridge {
         rememberToolbar(editor, context);
         const { targets, several } = this.toolbarTargets(context);
         const items = this.host.actions.forTargets(targets, surface, several);
+        const model = context.getCurrentModel();
+        const id = model?.id ?? targets[0]?.id;
+        const media =
+          surface === 'more' && !several && id
+            ? attachmentItems(
+                this.host,
+                editor.store.id,
+                id,
+                editor.store.spaceDoc
+              )
+            : [];
+        for (const { id, title } of media)
+          items.push({ id, title, aliases: [], group: 'attachments' });
         const run = (id: string, choice?: string) => {
+          const item = media.find(item => item.id === id);
+          if (item) return invokeAttachment(item);
           this.runLive(id, editor, targets, surface, choice).catch(
             console.error
           );
@@ -658,6 +683,69 @@ export class EditorBridge {
         };
       },
     }));
+    if (isEdgeless) {
+      const surfaceKey = { ...key, variant: 'custom:affine:surface:*' };
+      const surfaceBase = di.getFactory(surfaceKey);
+      const canvasGroups = (['selection', 'frame', 'export'] as const).map(
+        place => ({
+          id: 'x.extension-' + place,
+          placement: 2,
+          generate: (context: Toolbar) => {
+            rememberToolbar(context.host, context);
+            const { items, run } = this.host.actions.board.menu(
+              context.host,
+              place
+            );
+            if (!items.length) return { when: false };
+            const title =
+              place === 'selection'
+                ? I18n['com.affine.plugins.board-actions']()
+                : place === 'frame'
+                  ? I18n['com.affine.plugins.board-frame']()
+                  : I18n['com.affine.plugins.board-export']();
+            const icon =
+              place === 'export'
+                ? 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5'
+                : place === 'frame'
+                  ? 'M3 7h18M3 17h18M7 3v18M17 3v18'
+                  : fallbackIcon;
+            return {
+              when: true,
+              content: toolbarButtons(
+                [
+                  {
+                    id: 'canvas-' + place,
+                    title,
+                    icon,
+                    aliases: [],
+                    items,
+                  },
+                ],
+                context,
+                (_id, choice) => {
+                  if (choice)
+                    run(choice).catch(error => notify(errorText(error)));
+                }
+              ),
+            };
+          },
+        })
+      );
+      di.addFactory(
+        surfaceKey,
+        provider => {
+          const base = surfaceBase?.(provider);
+          return {
+            ...base,
+            config: {
+              ...base?.config,
+              actions: [...(base?.config.actions ?? []), ...canvasGroups],
+            },
+          };
+        },
+        { override: true }
+      );
+    }
     di.addFactory(
       key,
       provider => {
@@ -715,6 +803,14 @@ export class EditorBridge {
 
   mount(editor: EditorHost) {
     this.editors.add(editor);
+    const detachInstance = this.host.instances.mount(editor);
+    const frame = editor.std
+      .getOptional?.(EdgelessLegacySlotIdentifier)
+      ?.navigatorFrameChanged.subscribe(current =>
+        presentedFrame(editor, current?.id)
+      );
+    const gfx = frame && editor.std.getOptional?.(GfxControllerIdentifier);
+    const stopFrame = gfx?.tool ? trackPresentation(editor, gfx) : undefined;
     const clearDecorations = this.host.decorations.mount(editor);
     const readonly = editor.store.readonly$.subscribe(this.refresh);
     const selection = editor.std.selection.slots.changed.subscribe(() => {
@@ -740,7 +836,8 @@ export class EditorBridge {
               node instanceof Element && node.matches('affine-edgeless-root')
           )
         ) ||
-        (this.host.actions.markers.size &&
+        ((this.host.actions.markers.size ||
+          this.host.actions.extras.groups.size) &&
           list.some(mutation =>
             [...mutation.addedNodes, ...mutation.removedNodes].some(
               node =>
@@ -760,12 +857,17 @@ export class EditorBridge {
     this.refresh();
     return () => {
       this.editors.delete(editor);
+      frame?.unsubscribe();
+      if (stopFrame) stopFrame();
+      else if (frame) presentedFrame(editor);
+      detachInstance?.();
       if (this.lastFocused === editor) {
         this.lastFocused = undefined;
       }
       editor.removeEventListener('focusin', focused);
       editor.removeEventListener('pointerdown', focused);
       clearDecorations();
+      this.extras.clear(editor);
       readonly();
       selection.unsubscribe();
       stopObserving();
@@ -787,8 +889,22 @@ export class EditorBridge {
         this.drawMarkers(editor);
       }
     }
+    const { groups } = this.host.actions.extras;
     for (const editor of this.editors) {
       this.drawMarkers(editor);
+      if (groups.size && this.isNote(editor)) {
+        this.extras.draw(
+          {
+            editor,
+            current: () =>
+              this.editors.has(editor) && this.current() === editor,
+            target: id => this.target(editor, id),
+          },
+          groups
+        );
+      } else {
+        this.extras.clear(editor);
+      }
     }
   }
 

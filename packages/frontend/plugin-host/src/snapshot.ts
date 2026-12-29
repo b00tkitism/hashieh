@@ -4,6 +4,12 @@ import type {
 } from '@blocksuite/affine/store';
 import * as Y from 'yjs';
 
+import {
+  anchorNamespace,
+  isAnchorKey,
+  portableAnchors,
+  restoreAnchors,
+} from './anchors-transfer';
 import { blockRefs, readBlockRefs, readRefs, retainBlob } from './blob-refs';
 import { copy, type Json } from './json';
 import { identifier } from './manifest';
@@ -44,6 +50,15 @@ export function restoreBlockData(doc: Y.Doc, id: string, snapshot: object) {
     retainBlob(doc, id, plugin, key, info);
   }
   for (const [key, values] of Object.entries(data)) {
+    const owner = anchorNamespace(key);
+    if (
+      owner &&
+      isAnchorKey(owner, key) &&
+      identifier.safeParse(owner.slice(4)).success
+    ) {
+      restoreAnchors(doc, owner, id, values, undefined, snapshot);
+      continue;
+    }
     const plugin = key.slice(4, -textsSuffix.length);
     if (
       key === `ext:${plugin}${textsSuffix}` &&
@@ -194,7 +209,20 @@ export function snapshotMiddleware(source?: Y.Doc): TransformerMiddleware {
       }
       const extra: NonNullable<Extra['pluginData']> = {};
       index(doc);
+      const selected =
+        e.snapshot.flavour === 'affine:surface'
+          ? e.snapshot.props.elements
+          : undefined;
+      const elements =
+        selected && typeof selected === 'object' ? selected : undefined;
       for (const key of namespaces) {
+        for (const [name, anchors] of portableAnchors(
+          doc,
+          key,
+          e.model.id,
+          elements
+        ))
+          extra[name] = anchors;
         const nested = doc.share.has(key) && doc.getMap(key).get(e.model.id);
         for (const map of recordMaps(doc, key, e.model.id)) {
           extra[map === nested ? key : key + ':records'] = copy(

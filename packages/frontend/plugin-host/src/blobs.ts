@@ -19,9 +19,16 @@ import { PluginError, stored } from './errors';
 import { copy } from './json';
 import { abortable } from './lifetime';
 import { readBlob } from './platform-call';
-import { callSignal, isDenied, whenOpen } from './read-permission';
+import {
+  callSignal,
+  isDenied,
+  requireWorkspaceData,
+  whenOpen,
+} from './read-permission';
+import type { uploadReceipts } from './storage-archives-receipts';
 import { runningWrite } from './transactions';
 import type { BlobState, Workspace, WorkspaceInfo } from './workspace';
+import { workspaceFiles } from './workspace-files';
 
 type BlobRef = 'workspace' | { doc: string; block: string };
 type HeldBlob = BlobInfo & { key: string; refs: BlobRef[] };
@@ -95,12 +102,14 @@ async function upload(
 }
 
 export function workspaceBlobs(
-  { binding, id, lifetime, check, writers, files: seen }: DataContext,
-  openDocument: (ws: WorkspaceInfo, docId: string) => Promise<unknown>
+  { binding, id, lifetime, check, writers, files }: DataContext,
+  openDocument: (ws: WorkspaceInfo, docId: string) => Promise<unknown>,
+  receipt?: ReturnType<typeof uploadReceipts>
 ) {
   /** Size and type of a file, as far as known without waiting for storage. */
   function describe(workspace: Workspace, key: string): BlobInfo {
-    const known = seen.get(key);
+    const { verified, released } = workspaceFiles(files, binding.session);
+    const known = verified.get(key) ?? released.get(key);
     if (known?.mime) {
       return known;
     }
@@ -355,12 +364,17 @@ export function workspaceBlobs(
   return {
     watch(key: string, callback: (state: BlobState) => void) {
       check('storage');
-      const workspace = binding.require();
+      const workspace = requireWorkspaceData(binding);
+      const { session } = binding;
       const notify = lifetime.timed('event:blobs', callback);
       const subscription = workspace.engine.blob
         .blobState$?.(key)
         .subscribe(state => {
-          if (!lifetime.disposed && binding.workspace === workspace) {
+          if (
+            !lifetime.disposed &&
+            !session.aborted &&
+            binding.workspace === workspace
+          ) {
             notify(copy(state));
           }
         });
@@ -369,6 +383,7 @@ export function workspaceBlobs(
         subscription?.unsubscribe();
         off();
       }, 'event:blobs');
+      if (session.aborted) handle.dispose();
       return handle;
     },
     async retry(key: string, options?: { signal?: AbortSignal }) {
@@ -407,17 +422,22 @@ export function workspaceBlobs(
     },
     async get(key: string) {
       check('storage');
-      const workspace = binding.require();
+      const workspace = requireWorkspaceData(binding);
+      const { session } = binding;
       const result = await workspace.engine.blob.get(key);
       check('storage');
-      if (binding.workspace !== workspace) {
+      if (session.aborted || binding.workspace !== workspace) {
         throw new PluginError('closed', 'Closed workspace');
       }
       if (!result) {
+        workspaceFiles(files, session).verified.delete(key);
         return undefined;
       }
       const { data, mime } = result;
-      seen.set(key, { size: data.length, mime });
+      workspaceFiles(files, session).verified.set(key, {
+        size: data.length,
+        mime,
+      });
       return new Blob([new Uint8Array(data)], { type: mime });
     },
     async put(
@@ -431,11 +451,13 @@ export function workspaceBlobs(
       check('storage');
       check('workspace.write');
       const workspace = binding.writable();
+      const { session } = binding;
       const { ref, waitForUpload } = options;
       options.signal?.throwIfAborted();
       const validate = () => {
+        check('storage');
         check('workspace.write');
-        if (binding.workspace !== workspace) {
+        if (session.aborted || binding.workspace !== workspace) {
           throw new PluginError('closed', 'Closed workspace');
         }
         options.signal?.throwIfAborted();
@@ -449,24 +471,31 @@ export function workspaceBlobs(
         }
         target(ref, workspace, true);
       }
+      const remember = receipt?.(workspace);
       const bytes = await readBlob(blob);
       // The sync server checks the native BlockSuite blob ID on upload.
       const key = await sha(bytes);
+      const details = { size: bytes.byteLength, mime: blob.type };
       validate();
       binding.writable();
       await stored(
         workspace.engine.blob.set({
           key,
           data: new Uint8Array(bytes),
-          mime: blob.type,
+          mime: details.mime,
         })
       );
       validate();
-      const details = { size: blob.size, mime: blob.type };
-      seen.set(key, details);
+      workspaceFiles(files, session).verified.set(key, details);
       if (ref !== undefined) {
         const { doc, block } = target(ref, workspace, true);
         doc.transact(() => retainBlob(doc, block, id, key, details), id);
+      }
+      // Optional local evidence for future portability. A device without
+      // IndexedDB must still support ordinary uploads.
+      if (remember) {
+        await remember(key, details).catch(() => undefined);
+        validate();
       }
       if (waitForUpload) {
         await during(workspace, options.signal, signal =>
@@ -480,16 +509,17 @@ export function workspaceBlobs(
       retain(ref, changing(key), key);
     },
     release(key: string, ref: BlobRef) {
-      const { doc, block } = target(ref, changing(key), false);
+      const workspace = changing(key);
+      const { doc, block } = target(ref, workspace, false);
       const held = heldInfo(doc, block, id, key);
       if (held?.mime !== undefined) {
-        seen.set(key, held);
+        workspaceFiles(files, binding.session).released.set(key, held);
       }
       doc.transact(() => releaseBlob(doc, block, id, key), id);
     },
     async list(options?: { signal?: AbortSignal }) {
       check('storage');
-      const workspace = binding.require();
+      const workspace = requireWorkspaceData(binding);
       return during(workspace, options?.signal, signal =>
         inventory(workspace, signal)
       );

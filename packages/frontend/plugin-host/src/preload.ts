@@ -7,8 +7,16 @@ export function pluginPreload(ipc: DesktopIpc, scheme: string) {
       return;
     }
     claimed = true;
-    const { safeMode, watchPage, secrets, net, waitForCallback, dropCallback } =
-      ipc;
+    const {
+      safeMode,
+      watchPage,
+      secrets,
+      net,
+      waitForCallback,
+      dropCallback,
+      systemShortcut,
+      nativeAction,
+    } = ipc;
     return {
       scheme,
       safeMode,
@@ -17,6 +25,8 @@ export function pluginPreload(ipc: DesktopIpc, scheme: string) {
       net,
       waitForCallback,
       dropCallback,
+      systemShortcut,
+      nativeAction,
     };
   };
 }

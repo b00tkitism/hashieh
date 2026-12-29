@@ -24,6 +24,12 @@ export type Callbacks = {
   drop(plugin: string, state: string): void;
 };
 
+export type SignInTrace = {
+  provider: (host: string) => void;
+  finished: () => void;
+  failed: (error: unknown) => void;
+};
+
 export type AuthPlatform = {
   redirectUri(plugin: string): string;
   callbacks: Callbacks;
@@ -399,12 +405,15 @@ export class PluginAuth {
     lifetime: Lifetime,
     check: () => void,
     pin: () => AccountSecrets,
-    request: AuthorizeRequest
+    request: AuthorizeRequest,
+    provider?: (host: string) => void
   ): Promise<AuthorizeResult> {
     // Everything up to open() must stay synchronous to keep the user's click.
     check();
     const platform = this.require();
     const target = externalUrl(request.url, ['https:', 'http:']);
+    // The audit receives neither the request nor any callback parameters.
+    provider?.(target.host);
     const redirectParam = request.redirectParam ?? 'redirect_uri';
     const redirectUri =
       request.redirectUri === undefined
@@ -616,7 +625,8 @@ export class PluginAuth {
     name: string,
     lifetime: Lifetime,
     check: () => void,
-    pin: () => AccountSecrets
+    pin: () => AccountSecrets,
+    audit?: () => SignInTrace
   ) {
     if (this.platform) {
       this.tidy(plugin, lifetime, check);
@@ -625,8 +635,25 @@ export class PluginAuth {
     const uri = this.platform?.redirectUri(plugin) ?? '';
     return {
       redirectUri: uri,
-      authorize: (request: AuthorizeRequest) =>
-        this.authorize(plugin, name, lifetime, check, pin, request),
+      authorize: async (request: AuthorizeRequest) => {
+        const trace = audit?.();
+        try {
+          const answer = await this.authorize(
+            plugin,
+            name,
+            lifetime,
+            check,
+            pin,
+            request,
+            trace?.provider
+          );
+          trace?.finished();
+          return answer;
+        } catch (error) {
+          trace?.failed(error);
+          throw error;
+        }
+      },
       onDidResume: (fn: Resume) => {
         check();
         let current = new AbortController();

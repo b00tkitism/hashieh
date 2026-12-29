@@ -12,8 +12,13 @@ import {
   ShapeType,
   sync,
 } from './native-fixture.mjs';
+import { i18n } from './ui-fixture.mjs';
 
-const { prepareAIEdit } = await loadModule('../src/ai-edits.ts');
+const { prepareAIEdit } = await loadModule(
+  '../src/ai-edits.ts',
+  {},
+  { '@affine/i18n': i18n }
+);
 
 const shape = (x, y, text = 'Step') => ({
   kind: 'shape',

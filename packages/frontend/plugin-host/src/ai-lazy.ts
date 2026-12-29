@@ -19,8 +19,10 @@ export function lazyAI(getWorkspace: () => Workspace): AIAdapter {
         throw error;
       }));
   return {
-    availability: async (scope, signal, starting) =>
-      (await load()).availability(scope, signal, starting),
+    availability: async (...args) => (await load()).availability(...args),
+    selectedModel: signal => loaded?.selectedModel?.(signal),
+    models: async (scope, signal) =>
+      (await (await load()).models?.(scope, signal)) ?? [],
     async *stream(input, scope, signal) {
       yield* (await load()).stream(input, scope, signal);
     },

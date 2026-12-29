@@ -2,6 +2,12 @@ import { satisfies, valid, validRange } from 'semver';
 import { z } from 'zod';
 
 import { compileAIToolSchema } from './ai-schema';
+import {
+  compatibility,
+  type FeatureOverrides,
+  requiredFeatures,
+  supportsPlatform,
+} from './feature-compatibility';
 import { supportedSdkVersions } from './sdk-version';
 
 export const identifier = z
@@ -50,6 +56,82 @@ export const capability = z.enum([
   'net',
   'ai.generate',
   'ai.tools',
+  'access.read',
+  'docs.delete',
+  'links.read',
+  'links.publish',
+  'links.copy',
+  'grants.read',
+  'grants.manage',
+  'invites.read',
+  'invites.manage',
+  'invites.copy',
+  'membership.read',
+  'membership.invite',
+  'membership.manage',
+  'history.read',
+  'history.restore',
+  'canvas.export',
+  'pdf.read',
+  'clipboard.copy',
+  'notes.export',
+  'notes.import',
+  'workbench.read',
+  'workbench.navigate',
+  'workbench.manage',
+  'settings.open',
+  'workspaces.open',
+  'workspaces.create',
+  'sync.read',
+  'sync.retry',
+  'workspaces.profile',
+  'storage.limits',
+  'workspaces.export',
+  'workspaces.import',
+  'calendar.read',
+  'shortcuts.system',
+  'integrations.read',
+  'integrations.sync',
+  'native.actions',
+  'files.shared',
+  'files.directory',
+  'ai.conversations',
+  'ai.interface',
+  'records.read',
+  'records.export',
+  'records.write',
+  'records.manage',
+  'records.authorize',
+  'records.files.read',
+  'records.files.write',
+  'storage.export',
+  'storage.import',
+  'records.history',
+  'records.share',
+  'records.delete',
+  'records.drafts',
+  'records.sync',
+  'records.approve',
+  'records.jobs',
+  'records.connections',
+  'records.notify',
+  'records.submissions',
+  'editor.fields',
+  'editor.observe',
+  'editor.suggest',
+  'embeds.external',
+  'search.provide',
+  'appearance.read',
+  'appearance.manage',
+  'templates.read',
+  'templates.manage',
+  'favorites.write',
+  'notes.scoped',
+  'workspaces.cross',
+  'notes.read',
+  'mentions.notify',
+  'inbox.read',
+  'inbox.write',
   'members.read',
   'comments.read',
   'comments.write',
@@ -192,11 +274,12 @@ export const manifest = z
       .optional(),
     version: z.string().refine(value => !!valid(value)),
     sdkVersion: z.string().refine(value => valid(value) === value),
+    requiredFeatures: requiredFeatures.optional(),
     /** The format of the settings. Without it, 1. */
     settingsVersion: z.number().int().positive().optional(),
     engines: z.object({ affine: range }).strict().optional(),
-    tier: z.enum(['stable', 'internals']),
-    main: z.literal('dist/renderer.js'),
+    tier: z.enum(['stable', 'internals', 'isolated']),
+    main: z.enum(['dist/renderer.js', 'dist/program.json']),
     activation: z
       .array(
         z
@@ -244,6 +327,241 @@ export const manifest = z
     const reject = (message: string, ...path: (string | number)[]) =>
       ctx.addIssue({ code: 'custom', message, path });
     const { capabilities, optionalCapabilities = [], contributes } = definition;
+    if (
+      (definition.tier === 'isolated') !==
+      (definition.main === 'dist/program.json')
+    ) {
+      reject(
+        'Isolated packages use dist/program.json and never a renderer',
+        'main'
+      );
+    }
+    if (definition.tier === 'isolated') {
+      if (definition.sdkVersion !== '1.1.0')
+        reject('Isolated programs require SDK 1.1.0', 'sdkVersion');
+      if (!definition.requiredFeatures?.includes('isolated-execution'))
+        reject('Declare isolated-execution', 'requiredFeatures');
+      if (
+        capabilities.length > 1 ||
+        capabilities.some(value => value !== 'storage')
+      )
+        reject(
+          'An isolated program can request only private storage',
+          'capabilities'
+        );
+      if (
+        definition.activation.length ||
+        definition.hosts ||
+        definition.icon ||
+        definition.locales ||
+        definition.lazyAssets ||
+        definition.settingsVersion !== undefined ||
+        Object.keys(definition.dependencies).length ||
+        definition.optionalDependencies ||
+        definition.optionalCapabilities
+      )
+        reject('An isolated program only runs its declared commands', 'tier');
+      const {
+        commands,
+        slots,
+        views,
+        aiTools,
+        settings,
+        blockFlavours,
+        inlineAttributes,
+      } = contributes;
+      if (
+        !commands.length ||
+        commands.length > 16 ||
+        slots.length ||
+        views.length ||
+        aiTools.length ||
+        settings ||
+        blockFlavours.length ||
+        inlineAttributes.length ||
+        commands.some(
+          command =>
+            command.id.length > 200 ||
+            !pluginName.safeParse(command.title).success ||
+            Object.keys(command).some(name => name !== 'id' && name !== 'title')
+        )
+      )
+        reject(
+          'Declare one to sixteen commands with id and title only',
+          'contributes'
+        );
+    }
+    if (optionalCapabilities.includes('workspaces.cross'))
+      reject(
+        'Choose cross-workspace access explicitly',
+        'optionalCapabilities'
+      );
+    if (capabilities.includes('workspaces.cross')) {
+      if (!capabilities.includes('notes.scoped'))
+        reject('Cross-workspace access requires scoped notes', 'capabilities');
+      if (!definition.requiredFeatures?.includes('cross-workspace-notes'))
+        reject('Declare cross-workspace-notes', 'requiredFeatures');
+    }
+    if (optionalCapabilities.includes('notes.scoped'))
+      reject(
+        'A scoped package must always require notes.scoped',
+        'optionalCapabilities'
+      );
+    if (capabilities.includes('notes.scoped')) {
+      const allowed = new Set<string>([
+        'notes.scoped',
+        'notes.read',
+        'workspace.write',
+        'storage',
+        'notes.export',
+        'links.read',
+        'links.publish',
+        'members.read',
+        'grants.read',
+        'grants.manage',
+      ]);
+      if (capabilities.includes('workspaces.cross')) {
+        allowed.add('workspaces.cross');
+        allowed.add('notes.import');
+      }
+      if (definition.tier !== 'stable')
+        reject('Only stable packages may use scoped notes', 'tier');
+      if (definition.sdkVersion !== '1.1.0')
+        reject('Scoped notes require SDK 1.1.0', 'sdkVersion');
+      if (!definition.requiredFeatures?.includes('scoped-notes'))
+        reject('Declare scoped-notes', 'requiredFeatures');
+      if (
+        !capabilities.includes('notes.read') ||
+        capabilities.some(key => !allowed.has(key))
+      )
+        reject(
+          'Scoped notes require notes.read and only support note actions',
+          'capabilities'
+        );
+      if (definition.optionalCapabilities)
+        reject(
+          'All scoped data permissions must be explicit',
+          'optionalCapabilities'
+        );
+      if (
+        Object.keys(definition.dependencies).length ||
+        definition.optionalDependencies
+      )
+        reject('Scoped packages cannot use dependencies', 'dependencies');
+      if (
+        definition.activation.some(
+          name => name !== 'onWorkspace' && !name.startsWith('onCommand:')
+        )
+      )
+        reject('Activate on a workspace or a declared command', 'activation');
+      const {
+        commands,
+        slots,
+        views,
+        aiTools,
+        settings,
+        blockFlavours,
+        inlineAttributes,
+      } = contributes;
+      if (
+        definition.settingsVersion !== undefined ||
+        !commands.length ||
+        commands.length > 16 ||
+        slots.length ||
+        views.length ||
+        aiTools.length ||
+        settings ||
+        blockFlavours.length ||
+        inlineAttributes.length ||
+        commands.some(
+          command =>
+            command.id.length > 200 ||
+            !pluginName.safeParse(command.title).success ||
+            Object.keys(command).some(name => name !== 'id' && name !== 'title')
+        )
+      )
+        reject(
+          'Declare one to sixteen commands with id and title only',
+          'contributes'
+        );
+    }
+    if (definition.sdkVersion === '1.0.0' && definition.requiredFeatures) {
+      reject('Required features need SDK 1.1.0', 'sdkVersion');
+    }
+    if (
+      definition.sdkVersion === '1.0.0' &&
+      [...capabilities, ...optionalCapabilities].some(
+        permission =>
+          permission === 'access.read' ||
+          permission === 'docs.delete' ||
+          permission.startsWith('links.') ||
+          permission.startsWith('grants.') ||
+          permission.startsWith('invites.') ||
+          permission.startsWith('membership.') ||
+          permission === 'mentions.notify' ||
+          permission === 'inbox.read' ||
+          permission === 'inbox.write' ||
+          permission === 'notes.read' ||
+          permission === 'favorites.write' ||
+          permission === 'templates.manage' ||
+          permission === 'templates.read' ||
+          permission === 'appearance.manage' ||
+          permission === 'appearance.read' ||
+          permission === 'search.provide' ||
+          permission === 'embeds.external' ||
+          permission === 'editor.suggest' ||
+          permission === 'editor.observe' ||
+          permission === 'canvas.export' ||
+          permission === 'pdf.read' ||
+          permission === 'clipboard.copy' ||
+          permission === 'notes.export' ||
+          permission === 'notes.import' ||
+          permission === 'workbench.read' ||
+          permission === 'workbench.navigate' ||
+          permission === 'workbench.manage' ||
+          permission === 'settings.open' ||
+          permission === 'workspaces.open' ||
+          permission === 'workspaces.create' ||
+          permission === 'sync.read' ||
+          permission === 'sync.retry' ||
+          permission === 'workspaces.profile' ||
+          permission === 'storage.limits' ||
+          permission === 'workspaces.export' ||
+          permission === 'workspaces.import' ||
+          permission === 'calendar.read' ||
+          permission === 'shortcuts.system' ||
+          permission === 'integrations.read' ||
+          permission === 'integrations.sync' ||
+          permission === 'native.actions' ||
+          permission === 'files.shared' ||
+          permission === 'files.directory' ||
+          permission === 'ai.conversations' ||
+          permission === 'ai.interface' ||
+          permission === 'records.read' ||
+          permission === 'records.export' ||
+          permission === 'records.write' ||
+          permission === 'records.manage' ||
+          permission === 'records.authorize' ||
+          permission === 'records.files.read' ||
+          permission === 'records.files.write' ||
+          permission === 'storage.export' ||
+          permission === 'storage.import' ||
+          permission === 'records.history' ||
+          permission === 'records.share' ||
+          permission === 'records.delete' ||
+          permission === 'records.drafts' ||
+          permission === 'records.sync' ||
+          permission === 'records.approve' ||
+          permission === 'records.jobs' ||
+          permission === 'records.connections' ||
+          permission === 'records.notify' ||
+          permission === 'records.submissions' ||
+          permission === 'editor.fields' ||
+          permission.startsWith('history.')
+      )
+    ) {
+      reject('These permissions require SDK 1.1.0', 'sdkVersion');
+    }
     if (definition.tier === 'internals' && !definition.engines) {
       reject('Internals require engines.affine', 'engines');
     }
@@ -416,9 +734,14 @@ export function hostIssue(
     sdkVersion,
     engines,
     platforms,
-  }: Pick<Manifest, 'sdkVersion' | 'engines' | 'platforms'>,
+    requiredFeatures: names,
+  }: Pick<
+    Manifest,
+    'sdkVersion' | 'engines' | 'platforms' | 'requiredFeatures'
+  >,
   platform: Platform,
-  version?: string
+  version?: string,
+  overrides?: FeatureOverrides
 ): string | undefined {
   if (!supportedSdkVersions.some(supported => supported === sdkVersion)) {
     return `Requires SDK ${sdkVersion}; host provides ${supportedSdkVersions.join(', ')}`;
@@ -426,11 +749,13 @@ export function hostIssue(
   if (engines && version && !satisfies(version, engines.affine)) {
     return `Requires AFFiNE ${engines.affine}`;
   }
-  if (
-    !platforms.includes(platform) &&
-    !(['ios', 'android'].includes(platform) && platforms.includes('mobile'))
-  ) {
+  if (!supportsPlatform(platforms, platform)) {
     return `Unsupported platform: ${platform}`;
+  }
+  if (names?.length) {
+    const { missing } = compatibility(names, platform, overrides);
+    if (missing.length)
+      return `Missing required features: ${missing.join(', ')}`;
   }
   return undefined;
 }
@@ -440,7 +765,8 @@ export function resolvePlugins(
   platform: Platform,
   version: string,
   /** Plugins that keep what they claim. Defaults to those accepted so far. */
-  enabled?: Manifest[]
+  enabled?: Manifest[],
+  overrides?: FeatureOverrides
 ) {
   const failures = new Map<string, string>();
   const order: string[] = [];
@@ -464,7 +790,7 @@ export function resolvePlugins(
     if (!definition) {
       return false;
     }
-    const issue = hostIssue(definition, platform, version);
+    const issue = hostIssue(definition, platform, version, overrides);
     if (issue) {
       return fail(issue);
     }

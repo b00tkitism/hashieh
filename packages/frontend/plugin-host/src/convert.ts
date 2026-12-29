@@ -177,12 +177,15 @@ export async function exportNote(
     content,
     format,
     blockIds,
+    omitFiles = false,
     signal,
   }: {
     id: string;
     content: Uint8Array;
     format: Format;
     blockIds?: string[];
+    /** Internal snapshot preflight before the user approves reading files. */
+    omitFiles?: boolean;
     signal: AbortSignal;
   }
 ) {
@@ -206,7 +209,8 @@ export async function exportNote(
     }
     const warnings: string[] = [];
     const { assetsManager: assets } = job;
-    const keys = filesOf(snapshot.blocks);
+    const keys =
+      format === 'snapshot' && omitFiles ? [] : filesOf(snapshot.blocks);
     for (const key of keys) {
       await assets.readFromBlob(key).catch(() => {});
       signal.throwIfAborted();
@@ -318,7 +322,9 @@ export async function readContent(
     title?: string;
     assets: Asset[];
     signal: AbortSignal;
-  }
+  },
+  // Host-verified immutable archive blobs shared by several staged notes.
+  verifiedFiles?: ReadonlyMap<Blob, string>
 ): Promise<Imported> {
   const { collection, files, job: newJob, provider } = converter(source);
   try {
@@ -359,7 +365,7 @@ export async function readContent(
     );
     const { assetsManager } = job;
     for (const { path, blob } of assets) {
-      const key = await hash(blob);
+      const key = verifiedFiles?.get(blob) ?? (await hash(blob));
       const name = path.split('/').at(-1) ?? path;
       assetsManager.getAssets().set(key, new File([blob], name, blob));
       const clean = path.replace(/^(?:\.?\/)+/, '');

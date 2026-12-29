@@ -392,6 +392,7 @@ export function setSourceEnabled(
 
 type Selection = {
   root: string;
+  featureOverrides?: Client['featureOverrides'];
   platform: Platform;
   version?: string;
   storage: ReturnType<typeof accountStorage>;
@@ -402,7 +403,15 @@ type Selection = {
 async function selectRevision(
   current: Source,
   saved: string | null,
-  { root, platform, version, storage, server, listing }: Selection
+  {
+    root,
+    platform,
+    version,
+    storage,
+    server,
+    listing,
+    featureOverrides,
+  }: Selection
 ) {
   const { id } = current.manifest as Manifest;
   const decision = readDecision(saved);
@@ -432,7 +441,12 @@ async function selectRevision(
     source.publisherIssue = problem?.kind;
     const issue =
       problem?.reason ??
-      hostIssue(source.manifest as Manifest, platform, version);
+      hostIssue(
+        source.manifest as Manifest,
+        platform,
+        version,
+        featureOverrides
+      );
     return { approval: source.approval, revoked: source.revoked, issue };
   };
   const changed = !!approval && approval !== current.approval;
@@ -688,7 +702,9 @@ export async function discoverSources(
   {
     saved = false,
     version,
+    featureOverrides,
   }: {
+    featureOverrides?: Client['featureOverrides'];
     /** Safe mode: use the catalog of the last start and load no plugin files. */
     saved?: boolean;
     /** The version of AFFiNE, to tell which updates cannot run here. */
@@ -710,7 +726,7 @@ export async function discoverSources(
     storage.setAccount(account);
   }
   const settings = web ? storage : localStorage;
-  const client = { platform, version };
+  const client = { platform, version, featureOverrides };
   const server = catalogServer(settings, client, account);
   const root = catalogRoot(server.value);
   if (!root) {
@@ -762,6 +778,7 @@ export async function discoverSources(
   );
   const selection: Selection = {
     root,
+    featureOverrides,
     platform,
     version,
     storage,

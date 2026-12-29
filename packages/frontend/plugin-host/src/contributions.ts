@@ -1,3 +1,4 @@
+import type { RecordType } from '@affine/realtime/records';
 import { z } from 'zod';
 
 import { DatabaseTypes } from './database-types';
@@ -200,6 +201,7 @@ export function inlineFields(spec: InlineSpec) {
 
 // Each plugin owns its own write schema, even when two plugins share a store.
 export class Contributions {
+  readonly recordTypes = new Map<string, RecordType>();
   readonly blocks = new Map<string, BlockSpec>();
   readonly inlines = new Map<string, InlineSpec>();
   readonly database = new DatabaseTypes();

@@ -28,6 +28,7 @@ import {
   type AIScope,
 } from './ai';
 import type { AIChatInput } from './ai-chat';
+import { modelId } from './ai-controls-store';
 
 const promptName = 'Chat With AFFiNE AI';
 
@@ -171,7 +172,8 @@ function textRequest({ prompt, context }: AIInput, maximum: number): Words {
 export function affineAI(getWorkspace: () => Workspace): AIAdapter {
   type Current = ReturnType<typeof current>;
   type Server = Awaited<ReturnType<typeof ask>>;
-  type Resolved = Current & Server & { routeTargetId?: string };
+  type Resolved = Current &
+    Server & { routeTargetId?: string; restricted?: boolean };
 
   const resolved = new WeakMap<AbortSignal, Resolved>();
   /** By the account object, which signing in or out replaces. */
@@ -236,7 +238,8 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
     return {
       models: (routes?.choices ?? [])
         .filter(choice => choice.available)
-        .map(choice => choice.id),
+        .map(choice => choice.id)
+        .filter(id => modelId.safeParse(id).success),
       checksRoute: capabilities.routeCheck === 1,
       reportsFinish: capabilities.finishReason === 1,
       ephemeral: capabilities.ephemeral === 1,
@@ -319,7 +322,9 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
       return;
     }
     const parameters = new URLSearchParams({ workspaceId: scope.workspaceId });
-    const byokLeaseId = await lease(context, scope, signal);
+    const byokLeaseId = context.restricted
+      ? undefined
+      : await lease(context, scope, signal);
     if (byokLeaseId) parameters.set('byokLeaseId', byokLeaseId);
     if (context.routeTargetId) {
       parameters.set('routeTargetId', context.routeTargetId);
@@ -407,7 +412,9 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
     if (!fits(request, context.maxInputChars)) {
       throw new AIError('limit_exceeded');
     }
-    const byokLeaseId = await lease(context, scope, signal);
+    const byokLeaseId = context.restricted
+      ? undefined
+      : await lease(context, scope, signal);
     const { routeTargetId } = context;
     const { fetch } = context.server.scope.get(FetchService);
     yield* streamPluginChat(
@@ -423,9 +430,30 @@ export function affineAI(getWorkspace: () => Workspace): AIAdapter {
   }
 
   return {
-    async availability(scope, signal, starting) {
+    selectedModel: signal => resolved.get(signal)?.routeTargetId,
+    async models(scope, signal) {
+      const context = await resolve(scope, signal);
+      return context.chat && context.checksRoute
+        ? [...new Set(context.models)]
+        : [];
+    },
+    async availability(scope, signal, starting, approvedModels) {
       try {
-        const context = await resolve(scope, signal);
+        const context: Resolved = await resolve(scope, signal);
+        if (approvedModels) {
+          // Explicit managed targets never fall back to another managed model
+          // or BYOK. Earlier servers did not guarantee this routing contract.
+          if (!context.chat || !context.checksRoute)
+            throw new AIError('unavailable');
+          const preferred = context.routeTargetId;
+          const selected =
+            preferred && approvedModels.includes(preferred)
+              ? preferred
+              : approvedModels.find(id => context.models.includes(id));
+          if (!selected) throw new AIError('permission_denied');
+          context.routeTargetId = selected;
+          context.restricted = true;
+        }
         try {
           // The request itself reports a missing route on newer servers.
           if (!starting || !context.chat) {

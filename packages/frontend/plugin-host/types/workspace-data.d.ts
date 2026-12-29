@@ -10,4 +10,7 @@ export function copyPluginData(
 ): Promise<boolean>;
 
 /** Delete what plugins keep on this device for a deleted workspace. */
-export function deletePluginData(workspace: string): Promise<void>;
+export function deletePluginData(workspace: string, local?: boolean): Promise<void>;
+
+/** Release the fence when the original local workspace cannot be deleted. */
+export function cancelRecordMove(workspace: string, destination: string): Promise<void>;

@@ -1,4 +1,5 @@
 import type { Store } from '@blocksuite/affine/store';
+import type * as Y from 'yjs';
 
 import type { ActiveEditor } from './block-access';
 import { canvasElements } from './canvas-elements';
@@ -7,6 +8,7 @@ import { type CanvasSource, storeCanvas } from './canvas-model';
 import { type Bounds } from './canvas-schema';
 import type { Contributions } from './contributions';
 import { PluginError, stored } from './errors';
+import type { Json } from './json';
 import { invoke, type Lifetime } from './lifetime';
 import { readBlob } from './platform-call';
 import { wholeWrites } from './transactions';
@@ -26,6 +28,31 @@ export function validBounds(bounds: unknown): bounds is Bounds {
     bounds[2] > 0 &&
     bounds[3] > 0
   );
+}
+
+export function imageSnapshot(block?: Y.Map<unknown>) {
+  if (block?.get('sys:flavour') !== 'affine:image') {
+    return;
+  }
+  const sourceId = block.get('prop:sourceId');
+  const caption = block.get('prop:caption') ?? '';
+  const xywh = block.get('prop:xywh');
+  if (
+    typeof sourceId !== 'string' ||
+    typeof caption !== 'string' ||
+    typeof xywh !== 'string'
+  ) {
+    return;
+  }
+  try {
+    const bounds: Json = JSON.parse(xywh);
+    if (validBounds(bounds)) {
+      return { sourceId, caption, bounds };
+    }
+  } catch {
+    // A malformed or incomplete preview must not hide the rest of the canvas.
+  }
+  return undefined;
 }
 
 function properties({ caption, sourceId, size, bounds }: Image) {
@@ -93,7 +120,15 @@ export function canvasContent({
     doomedBy: _doomed,
     removeDoomed: _remove,
     ...elements
-  } = canvasElements(source, guard, write, editor, contributions);
+  } = canvasElements(source, guard, write, editor, contributions, () => {
+    try {
+      check('notes.read');
+      return true;
+    } catch {
+      // Geometry remains usable when file metadata is unavailable.
+      return false;
+    }
+  });
   return wholeWrites(store.spaceDoc, {
     ...elements,
     onDidChangeElements(fn: (event: ElementsChange) => void) {

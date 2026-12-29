@@ -16,7 +16,9 @@ export function userStorage(context: DataContext) {
   const { binding, id } = context;
   const data = () => {
     const { workspace } = binding;
-    return workspace && binding.userData?.(workspace);
+    return workspace && !workspace.openOptions?.isSharedMode
+      ? binding.userData?.(workspace)
+      : undefined;
   };
   const current = (): Place | undefined => {
     const doc = data()?.current();

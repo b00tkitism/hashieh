@@ -263,7 +263,7 @@ export function prepareAIEdit(
     mayWrite: () => true,
     authorizations: new WeakMap(),
     writers: new WeakMap(),
-    files: new Map(),
+    files: new WeakMap(),
   };
   return async ({ docId }, output, signal, context) =>
     prepareEdit(

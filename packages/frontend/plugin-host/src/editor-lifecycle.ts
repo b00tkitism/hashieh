@@ -100,9 +100,15 @@ export class PluginViewBridge extends ViewExtensionProvider {
     // Copied blocks carry their plugin data in safe mode and default builds
     // too, and Undo covers it. Without a host this does nothing else.
     context.register(PluginEditor);
-    if (host?.entries.size && !context.scope.startsWith('preview')) {
-      const isEdgeless = this.isEdgeless(context.scope);
-      context.register({ setup: di => editor?.setup(di, isEdgeless) });
+    if (host?.entries.size) {
+      const { scope } = context;
+      const isEdgeless = this.isEdgeless(scope);
+      context.register({
+        setup: di => {
+          host?.instances.configure(di, scope);
+          if (!scope.startsWith('preview')) editor?.setup(di, isEdgeless);
+        },
+      });
     }
     bridge(context, 'views');
   }

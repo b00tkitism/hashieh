@@ -38,7 +38,7 @@ const plugins = new Map(
       tier: 'stable',
       main: 'dist/renderer.js',
       platforms: ['web', 'mobile'],
-      capabilities: ['workspace.write'],
+      capabilities: ['workspace.write', 'storage'],
       activation: [
         'onSlot:doc.sidebar',
         ...(name === 'alpha' ? [`onBlock:${id}:card`] : []),
@@ -1137,6 +1137,32 @@ if (!mobile) {
           })
         );
         assert.equal(await open(page, 'alpha', 'alpha.board'), 'unavailable');
+        // A public snapshot can have the same ID as a member workspace.
+        const access = await page.evaluate(async () => {
+          const { storage, tasks } = window.viewContexts.alpha;
+          async function result(read) {
+            try {
+              await read();
+              return 'allowed';
+            } catch (error) {
+              return error.code;
+            }
+          }
+          return {
+            files: await result(() => storage.blobs.get('example')),
+            collections: await result(() => storage.local.collections()),
+            workspace: await result(() => storage.workspace.entries()),
+            user: await result(() => storage.user.entries()),
+            lock: await result(() => tasks.exclusive('example', () => {})),
+          };
+        });
+        assert.deepEqual(access, {
+          files: 'permission_denied',
+          collections: 'permission_denied',
+          workspace: 'permission_denied',
+          user: 'unavailable',
+          lock: 'permission_denied',
+        });
         const signIn = page.getByRole('button', { name: /Login or Sign Up/ });
         await expect(signIn).toHaveCount(signedIn ? 0 : 1);
         assert.equal(await entry(page, 'alpha.header').count(), 0);

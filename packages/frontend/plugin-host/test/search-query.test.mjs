@@ -122,9 +122,10 @@ async function library(t, notes, remote) {
   const { signal } = new AbortController();
   return {
     index,
+    storage: local,
     hidden,
-    search: (text, query = {}) =>
-      searchNotes(index, access, text, query, query.signal ?? signal),
+    search: (text, query = {}, mode) =>
+      searchNotes(index, access, text, query, query.signal ?? signal, mode),
     references: (query = {}) =>
       findReferences(index, access, query, query.signal ?? signal),
     async ready() {
@@ -239,6 +240,34 @@ test('pages reach every note once, also with filters and hidden notes', async t 
   for (const query of [{ limit: 0 }, { limit: 201 }, { cursor: 'x' }]) {
     await assert.rejects(search('comet', query), { code: 'invalid' });
   }
+});
+
+test('combined search requires a real remote index while ordinary search can fall back to local', async t => {
+  const { search, ready, index, storage } = await library(t, {
+    device: note('comet'),
+  });
+  await ready();
+  const options = { prefer: 'remote' };
+  const ordinary = await search('comet', options);
+  assert.deepEqual(
+    ordinary.items.map(x => x.docId),
+    ['device']
+  );
+  await assert.rejects(
+    search('comet', options, 'direct'),
+    /Remote index unavailable/
+  );
+  const local = await search('comet', { prefer: 'local' }, 'direct');
+  assert.deepEqual(local.items, ordinary.items);
+  const remote = limited(storage);
+  index.setRemotes({ cloud: remote });
+  const result = await search('comet', options, 'direct');
+  assert.deepEqual(result.items, ordinary.items);
+  index.setRemotes({});
+  await assert.rejects(
+    search('comet', options, 'direct'),
+    /Remote index unavailable/
+  );
 });
 
 // A server refuses larger queries than these.
@@ -997,7 +1026,24 @@ test('references equal a scan of every note, in pages and by direction', async t
         'embed-synced-doc',
         { pageId: 'c', params: { blockIds: ['x'] } },
       ],
-      db: ['database', { title: yText('Data'), cells }, ['r1', 'r2']],
+      db: [
+        'database',
+        {
+          title: yText('Data'),
+          cells,
+          columns: Y.Array.from([
+            new Y.Map([
+              ['id', 'text'],
+              ['type', 'rich-text'],
+            ]),
+            new Y.Map([
+              ['id', 'number'],
+              ['type', 'number'],
+            ]),
+          ]),
+        },
+        ['r1', 'r2'],
+      ],
       r1: paragraph(link('c')),
       r2: paragraph('no link'),
       table: ['table', { 'cells.r:c.text': yText(link('b')) }],

@@ -1,6 +1,9 @@
 import { useI18n } from '@affine/i18n';
 import { useEffect, useId } from 'react';
 
+import { auditVisible } from './access-audit-store';
+import { AccessAudit } from './access-audit-view';
+import { AIControlSettings } from './ai-controls-view';
 import { installControlStyle } from './control-style';
 import { errorText } from './errors';
 import type { Host } from './host';
@@ -11,6 +14,7 @@ import {
   technicalName,
 } from './permissions';
 import type { Entry } from './plugin';
+import { ScopeSettings } from './scoped-notes-settings';
 import { notify } from './ui';
 
 /** `allowed` is undefined where there is nothing to change. */
@@ -133,6 +137,13 @@ export function PluginGrants({
           }}
         />
       ))}
+      {manifest.capabilities.includes('notes.scoped') && !runtime.isShared && (
+        <ScopeSettings entry={entry} />
+      )}
+      <AIControlSettings runtime={runtime} entry={entry} />
+      {auditVisible(runtime, entry) && (
+        <AccessAudit runtime={runtime} entry={entry} />
+      )}
     </div>
   );
 }

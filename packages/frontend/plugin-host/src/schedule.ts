@@ -1,6 +1,8 @@
 import { PluginError } from './errors';
 import { copy, type Json } from './json';
 import { abortable, type Lifetime, Signal } from './lifetime';
+import { requireWorkspaceData } from './read-permission';
+import { runtimeCounters } from './runtime-diagnostics-counters';
 import { checkTimeout, type TaskControl, type TaskQueue } from './tasks';
 import { checkName } from './timings';
 import type { WorkspaceBinding } from './workspace';
@@ -322,13 +324,24 @@ export function schedules(options: Options) {
           typeof navigator !== 'undefined' &&
           navigator.onLine === false;
         if (remaining > 0 || offline) {
-          await pause(offline ? minuteMs : remaining, signal);
+          const counts = refused ? runtimeCounters(lifetime) : undefined;
+          if (counts) counts.waiting++;
+          try {
+            await pause(offline ? minuteMs : remaining, signal);
+          } finally {
+            if (counts) counts.waiting--;
+          }
           continue;
         }
         now = false;
         const page = watchPage();
         try {
-          const result = await attempt(page, last?.failures ?? 0, crashes);
+          const result = await attempt(
+            page,
+            last?.failures ?? 0,
+            crashes,
+            refused
+          );
           if (!result || (signal.aborted && !isOurs())) {
             return;
           }
@@ -342,7 +355,8 @@ export function schedules(options: Options) {
       async function attempt(
         page: ReturnType<typeof watchPage>,
         failures: number,
-        crashes: number
+        crashes: number,
+        retry: boolean
       ): Promise<Saved | undefined> {
         const started = Date.now();
         // What the next window finds if this one ends during the run. It does
@@ -370,7 +384,11 @@ export function schedules(options: Options) {
         try {
           await run(
             name,
-            (signal, task) => (work = (async () => fn(signal, task))()),
+            (signal, task) => {
+              const counts = retry ? runtimeCounters(lifetime) : undefined;
+              if (counts) counts.retries++;
+              return (work = (async () => fn(signal, task))());
+            },
             { signal, timeoutMs }
           );
         } catch (error) {
@@ -407,7 +425,10 @@ export function schedules(options: Options) {
     const controller = new AbortController();
     const follow = () => {
       const workspace = binding.current?.id;
-      if (workspace === undefined) {
+      if (
+        workspace === undefined ||
+        binding.workspace?.openOptions?.isSharedMode
+      ) {
         return;
       }
       const signal = AbortSignal.any([binding.session, controller.signal]);
@@ -450,7 +471,7 @@ export function schedules(options: Options) {
     }
     let workspace: string | null = null;
     if (scope === 'workspace') {
-      workspace = binding.require().id;
+      workspace = requireWorkspaceData(binding).id;
       signals.push(binding.session);
     } else if (scope !== 'account') {
       throw new PluginError('invalid', 'Expected workspace or account');

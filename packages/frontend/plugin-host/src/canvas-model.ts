@@ -8,9 +8,11 @@ import type { CanvasFrames } from './canvas-frames';
 import type { Box } from './canvas-native';
 import {
   arrows,
+  attachmentInfo,
   type Bounds,
   type CanvasElement,
   color,
+  embedFlavour,
   type Kind,
   layouts,
   type MapNode,
@@ -109,6 +111,8 @@ const native = {
   },
   text: { color: 'color', fontSize: 'fontSize', textAlign: 'textAlign' },
   brush: { stroke: 'color', strokeWidth: 'lineWidth' },
+  highlighter: { stroke: 'color', strokeWidth: 'lineWidth' },
+  'edgeless-text': { color: 'color', textAlign: 'textAlign' },
   connector: {
     stroke: 'stroke',
     strokeWidth: 'strokeWidth',
@@ -233,7 +237,8 @@ const shapes = new Set(['rect', 'ellipse', 'diamond', 'triangle']);
 export function canvasReader(
   source: CanvasSource,
   layout: CanvasFrames,
-  custom: CustomElements
+  custom: CustomElements,
+  mayReadFiles: () => boolean = () => false
 ) {
   const { doc: store } = source;
   const blocks = store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
@@ -241,6 +246,20 @@ export function canvasReader(
   const elements = () => surface.elements.getValue();
   const primitive = (id: string) =>
     elements()?.has(id) ? surface.getElementById(id) : null;
+
+  function fileOf(id: string) {
+    if (!mayReadFiles()) return;
+    const block = blocks.get(id);
+    const get = (key: string) => block?.get('prop:' + key);
+    const info = attachmentInfo.safeParse({
+      sourceId: get('sourceId'),
+      name: get('name'),
+      ...(get('caption') != null && { caption: get('caption') }),
+      size: get('size'),
+      mime: get('type'),
+    });
+    return info.success ? info.data : undefined;
+  }
 
   function kindOf(id: string): Kind | undefined {
     const data = elements()?.get(id);
@@ -255,6 +274,7 @@ export function canvasReader(
         case 'connector':
         case 'group':
         case 'brush':
+        case 'highlighter':
         case 'mindmap':
           return type;
         default:
@@ -265,6 +285,10 @@ export function canvasReader(
     if (!flavour || !layout.onCanvas(id)) {
       return undefined;
     }
+    if (flavour === 'affine:edgeless-text') return 'edgeless-text';
+    if (flavour === 'affine:attachment')
+      return fileOf(id) ? 'attachment' : 'unsupported';
+    if (embedFlavour.safeParse(flavour).success) return 'embed';
     return flavour === 'affine:frame'
       ? 'frame'
       : flavour === 'affine:note'
@@ -361,7 +385,8 @@ export function canvasReader(
             ...place,
           }
         );
-      case 'brush': {
+      case 'brush':
+      case 'highlighter': {
         const points = (get('points') as number[][] | undefined) ?? [];
         return (
           bounds && {
@@ -400,6 +425,32 @@ export function canvasReader(
           }
         );
       }
+      case 'edgeless-text': {
+        const children = block?.get('sys:children');
+        return bounds && children instanceof Y.Array
+          ? {
+              kind,
+              bounds,
+              children: children.toArray(),
+              wrap: get('hasMaxWidth') === true,
+              style: readStyle(kind, get),
+              ...place,
+            }
+          : undefined;
+      }
+      case 'attachment': {
+        const info = fileOf(id);
+        return bounds && info && { kind, bounds, ...place, ...info };
+      }
+      case 'embed':
+        return (
+          bounds && {
+            kind,
+            bounds,
+            flavour: embedFlavour.parse(block?.get('sys:flavour')),
+            ...place,
+          }
+        );
       case 'custom': {
         const found = custom.read(id);
         return bounds && found && { kind, bounds, ...found, ...place };

@@ -90,6 +90,7 @@ const identity = [
   'workspace',
   'doc',
   'id',
+  'kind',
   'offset',
   'length',
   'selected',

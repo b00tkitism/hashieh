@@ -6,7 +6,11 @@ import { useEffect, useRef, useSyncExternalStore } from 'react';
 import pkg from '../../core/package.json';
 import type * as Registry from '../../core/src/commands/registry';
 import type { WorkspacesService } from '../../core/src/modules/workspace';
-import type { SecretRequest, SecretResponse } from '../types/preload';
+import type {
+  NativeActionIPC,
+  SecretRequest,
+  SecretResponse,
+} from '../types/preload';
 import { bindPermissions } from './access';
 import { connectAccounts } from './accounts';
 import { ActiveViews } from './active-views';
@@ -15,6 +19,7 @@ import { setPluginAIHost } from './ai-bridge';
 import { prepareAIEdit } from './ai-edits';
 import { lazyAI } from './ai-lazy';
 import { presentAIReview } from './ai-review';
+import { captureAnchorSplit } from './anchors-split';
 import { archiveNotice } from './archive-notice';
 import { connectWindows } from './cross-window';
 import { reviewedOrigin } from './data';
@@ -63,6 +68,7 @@ import {
 } from './startup';
 import { connectUpdates } from './update-notices';
 import type { ReadonlyReason, Workspace } from './workspace';
+import type { WorkspaceJump } from './workspace-lifecycle-adapter';
 
 export let host: Host | undefined;
 /**
@@ -115,6 +121,7 @@ type SendSecret = (request: SecretRequest) => Promise<SecretResponse>;
 
 /** What the Android and iOS apps lend to plugins. */
 export type NativeClient = {
+  nativeActions?: NativeActionIPC;
   secrets?: SendSecret;
   net?: SendRequest;
   openExternal?: (url: string) => void;
@@ -182,6 +189,7 @@ export async function bootPluginHost(
   transferHooks.beforeReplace.add(convertBlockData);
   transferHooks.afterCopy.add(duplicateBlockData);
   transferHooks.afterRebuild.add(pasteBlockData);
+  transferHooks.beforeTextSplit.add(captureAnchorSplit);
   transferHooks.archiveNotices.set('plugins', archiveNotice);
   transferHooks.archiveData.set('plugins', {
     save: saveWorkspaceData,
@@ -241,8 +249,19 @@ export async function bootPluginHost(
       openExternal,
       net: api?.net ?? native.net,
       watchPage: api?.watchPage,
+      systemShortcut: api?.systemShortcut,
+      nativeActions: api?.nativeAction
+        ? { send: api.nativeAction, scheme: api.scheme }
+        : platform === 'android' && native.nativeActions
+          ? { send: native.nativeActions, scheme: 'affine' }
+          : undefined,
       askPermission,
       ai: lazyAI(() => affineWorkspace(runtime.binding.require())),
+      aiConversations: async account =>
+        (await import('./ai-conversation-adapter')).conversationAdapter(
+          runtime,
+          account
+        ),
       aiEdits: (...args) =>
         prepareAIEdit(runtime.binding, reviewedOrigin)(...args),
       aiReview: presentAIReview,
@@ -270,6 +289,20 @@ export async function bootPluginHost(
     }
     // Loading a plugin that is on starts this.
     runtime.binding.setObserving(false);
+    if (platform === 'desktop') {
+      runtime.binding.nativeFind = async () => {
+        const { FindInPageService } =
+          await import('../../core/src/modules/find-in-page');
+        const find = affineWorkspace(
+          runtime.binding.require()
+        ).scope.getOptional(FindInPageService)?.findInPage;
+        if (!find)
+          throw new PluginError('unavailable', 'Desktop search unavailable');
+        return query => find.findInPage(query);
+      };
+    }
+    runtime.binding.backlinkViewer = async () =>
+      (await import('./core-backlinks')).backlinkViewer;
     if (api) {
       // Before any plugin loads, because the user can close the app meanwhile.
       runtime.unsavedWork.connectDesktop(reportPageWork);
@@ -296,9 +329,15 @@ export async function bootPluginHost(
     });
 
     bindPermissions(runtime);
+    runtime.useWorkspacePolicy(async workspace =>
+      (await import('./workspace-extension-adapter')).workspacePolicyAdapter(
+        workspace
+      )
+    );
     transferHooks.beforeDelete.add(removeBlockData);
 
     const found = await discoverSources(platform, storage, runtime.errors, {
+      featureOverrides: runtime.featureOverrides,
       version: pkg.version,
     });
     const { sources, withdrawn, account, server, developer } =
@@ -465,8 +504,18 @@ export function PluginStartup() {
 /** Without a workbench, the page has to pass `openNote`. */
 export function usePluginWorkspace(
   workspace: unknown,
-  openNote?: Host['views']['openNote']
+  openNote?: Host['views']['openNote'],
+  jumpWorkspace?: WorkspaceJump
 ) {
+  useEffect(() => {
+    if (!workspace || !jumpWorkspace || !host) return;
+    const { binding } = host;
+    binding.jumpWorkspace = jumpWorkspace;
+    return () => {
+      if (binding.jumpWorkspace === jumpWorkspace)
+        binding.jumpWorkspace = undefined;
+    };
+  }, [workspace, jumpWorkspace]);
   useEffect(() => {
     const views = host?.views;
     if (!views || !openNote) {
@@ -486,22 +535,23 @@ export function usePluginWorkspace(
     if (comesFromSettings()) {
       openPluginSettings(workspace as Workspace).catch(console.warn);
     }
-    if (!host.entries.size && !host.withdrawn.size) {
-      // Tell the index that text from plugins removed since has to go.
-      const { id } = workspace as Workspace;
-      return listen(
-        () => id,
-        () => [],
-        { storage: host.storage }
-      );
-    }
     const { binding } = host;
+    // Administrators can manage policy even with no installed extensions.
+    const removed =
+      !host.entries.size && !host.withdrawn.size
+        ? listen(
+            () => (workspace as Workspace).id,
+            () => [],
+            { storage: host.storage }
+          )
+        : undefined;
     // A child document can mount first. Keep its selection and permissions.
-    if (binding.workspace !== workspace) {
+    if (binding.displayedWorkspace !== workspace) {
       binding.set(workspace as Workspace);
     }
     return () => {
-      if (binding.workspace === workspace) {
+      removed?.();
+      if (binding.displayedWorkspace === workspace) {
         binding.set();
       }
     };

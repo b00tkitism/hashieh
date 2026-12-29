@@ -37,9 +37,13 @@ export function collectionsAPI(context: DataContext) {
 
   // Two devices that changed one collection at once can leave two entries. The
   // app, find() and every change use the first one.
-  function list(core: CoreOrganisation, workspace: Workspace): Collection[] {
+  function list(
+    core: CoreOrganisation,
+    workspace: Workspace,
+    versions = false
+  ): Collection[] {
     const unique = new Map<string, Collection>();
-    for (const row of core.collections.list()) {
+    for (const row of core.collections.list(versions)) {
       if (!unique.has(row.id)) {
         unique.set(row.id, row);
       }
@@ -204,7 +208,7 @@ export function collectionsAPI(context: DataContext) {
         ws,
         'event:collections',
         (core, changed) => core.watch(changed),
-        list,
+        (core, workspace) => list(core, workspace, true),
         () => callback()
       );
     },

@@ -1,8 +1,10 @@
 import { useI18n } from '@affine/i18n';
+import { useEffect, useState } from 'react';
 
 import type { Host } from './host';
 import { pluginsWithData } from './purge';
 import { openPluginData } from './purge-dialog';
+import { localRecordOwners } from './structured-records-local';
 
 // It is gone for everyone in the workspace, so this is for owners and admins.
 const mayDelete = ({ binding }: Host) =>
@@ -38,12 +40,32 @@ export function PluginDataButton({
 export function UnlistedPluginData({ runtime }: { runtime: Host }) {
   const t = useI18n();
   const { workspace } = runtime.binding;
+  const [owners, setOwners] = useState<{
+    workspace: typeof workspace;
+    ids: string[];
+  }>();
+  useEffect(() => {
+    if (workspace?.flavour !== 'local' || !mayDelete(runtime)) return;
+    let active = true;
+    localRecordOwners(workspace.id).then(
+      ids => {
+        if (active) setOwners({ workspace, ids });
+      },
+      () => undefined
+    );
+    return () => {
+      active = false;
+    };
+  }, [workspace, runtime]);
   if (!workspace || !mayDelete(runtime)) {
     return null;
   }
-  const ids = pluginsWithData(workspace.rootYDoc).filter(
-    id => !runtime.entries.has(id)
-  );
+  const ids = [
+    ...new Set([
+      ...pluginsWithData(workspace.rootYDoc),
+      ...(owners?.workspace === workspace ? owners.ids : []),
+    ]),
+  ].filter(id => !runtime.entries.has(id));
   return (
     ids.length > 0 && (
       <section>

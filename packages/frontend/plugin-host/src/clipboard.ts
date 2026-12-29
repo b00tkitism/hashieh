@@ -1,6 +1,11 @@
 import { PluginError } from './errors';
-import { abortable, type Lifetime } from './lifetime';
-import { callSignals, platformCall, readSource } from './platform-call';
+import { abortable, bounded, Lifetime } from './lifetime';
+import {
+  callSignals,
+  platformCall,
+  platformError,
+  readSource,
+} from './platform-call';
 
 type Content = { text?: string; html?: string; image?: Blob };
 
@@ -122,7 +127,8 @@ let unfinished: { cancel: () => void; settled: Promise<unknown> } | undefined;
 // and hands over its own content only when that one can change nothing more.
 async function writeItem(
   lifetime: Lifetime,
-  content: Record<string, Blob | Promise<Blob>>
+  content: Record<string, Blob | Promise<Blob>>,
+  beforeRelease?: () => void
 ) {
   const last = unfinished;
   last?.cancel();
@@ -134,9 +140,18 @@ async function writeItem(
       last || value instanceof Promise
         ? abortable(
             signal,
-            Promise.all([value, last?.settled]).then(([blob]) => blob)
+            Promise.all([value, last?.settled]).then(([blob]) => {
+              // Access can end while this write queues behind a previous one.
+              beforeRelease?.();
+              return blob;
+            })
           )
         : value;
+  }
+  // A platform can reject the constructor or write synchronously. Observe
+  // every pending item even when control never reaches Promise.all below.
+  for (const value of Object.values(data)) {
+    if (value instanceof Promise) value.catch(() => {});
   }
   const written = navigator.clipboard.write([new ClipboardItem(data)]);
   const current = {
@@ -155,6 +170,119 @@ async function writeItem(
     Promise.all([...Object.values(data), written]).then(() => undefined),
     signal
   );
+}
+
+/** Reserve a user-initiated write while the host rechecks access. Only
+ * commit receives the text. A rejected review leaves the clipboard intact. */
+export function reviewedClipboard() {
+  const lifetime = new Lifetime();
+  let deliver: ((blob: Blob) => void) | undefined;
+  let cancel: (() => void) | undefined;
+  let pending: Promise<void> | undefined;
+  return {
+    accepted() {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined')
+        return;
+      const body = new Promise<Blob>((resolve, reject) => {
+        deliver = resolve;
+        cancel = () => reject(unavailable());
+      });
+      pending = writeItem(lifetime, { 'text/plain': body });
+      // A platform can reject the gesture before the server replies.
+      pending.catch(() => {});
+    },
+    async commit(text: string) {
+      if (!pending) return clipboardAPI(lifetime).writeText(text);
+      if (!deliver) throw unavailable();
+      deliver(plainText(text));
+      await pending;
+    },
+    dispose() {
+      cancel?.();
+      lifetime.dispose();
+    },
+  };
+}
+
+/** A rich native transfer always needs both formats. Keep both promises
+ * pending during authorization, including when a previous write is active. */
+export function reviewedSelectionClipboard() {
+  if (
+    !globalThis.navigator?.clipboard?.write ||
+    typeof ClipboardItem === 'undefined' ||
+    ClipboardItem.supports?.('text/html') === false
+  )
+    throw unavailable();
+  const lifetime = new Lifetime();
+  type Item = { text: string; html: string; check: () => void };
+  let release: ((item: Item) => void) | undefined;
+  let cancel: (() => void) | undefined;
+  let pending: Promise<void> | undefined;
+  let guard: (() => void) | undefined;
+  let previous: Promise<unknown> | undefined;
+  return {
+    accepted() {
+      // Capture the exact queue predecessor synchronously with reservation.
+      previous = unfinished?.settled;
+      const transfer = new Promise<Item>((resolve, reject) => {
+        release = resolve;
+        cancel = () => reject(unavailable());
+      });
+      pending = writeItem(
+        lifetime,
+        {
+          'text/plain': transfer.then(item => plainText(item.text)),
+          'text/html': transfer.then(
+            item => new Blob([item.html], { type: 'text/html' })
+          ),
+        },
+        () => {
+          lifetime.assertActive();
+          guard?.();
+        }
+      );
+      pending.catch(() => {});
+    },
+    async waitForTurn() {
+      const queued = previous;
+      if (queued) await bounded(() => abortable(lifetime.signal, queued));
+    },
+    async commit(item: Item) {
+      if (!pending || !release) throw unavailable();
+      item.check();
+      guard = item.check;
+      try {
+        release(item);
+        await bounded(() => pending);
+      } catch (error) {
+        const cause = platformError(error);
+        if (
+          cause instanceof PluginError ||
+          (cause instanceof Error && cause.name === 'AbortError')
+        )
+          throw cause;
+        throw unavailable();
+      }
+    },
+    dispose() {
+      cancel?.();
+      lifetime.dispose();
+    },
+  };
+}
+
+export async function copyReviewedLink(
+  clipboard: ReturnType<typeof reviewedClipboard>,
+  url: string
+) {
+  try {
+    await bounded(() => clipboard.commit(url));
+  } catch (error) {
+    throw new PluginError(
+      error instanceof PluginError ? error.code : 'unavailable',
+      'The link could not be copied'
+    );
+  }
 }
 
 export function clipboardAPI(lifetime: Lifetime) {

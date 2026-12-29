@@ -1,6 +1,6 @@
 import type { AffineIndexer } from './affine-workspace';
 import { PluginError } from './errors';
-import { abortable } from './lifetime';
+import { abortable, bounded } from './lifetime';
 
 export type Highlight = {
   field: 'title' | 'content';
@@ -21,10 +21,11 @@ export type SearchPage = {
   items: SearchHit[];
   cursor?: string;
   indexing: boolean;
+  unavailable?: 'remote' | 'local';
 };
 
 export type SearchOptions = {
-  prefer?: 'local' | 'remote';
+  prefer?: 'local' | 'remote' | 'combined';
   limit?: number;
   cursor?: string;
   docIds?: string[];
@@ -84,6 +85,7 @@ type Source<T> = {
 type Bucket = { key: string; score?: number; hits: { nodes: Row[] } };
 type Page<T> = T & { pagination: { hasMore: boolean } };
 type Status = {
+  batterySaveMode?: boolean;
   completed: boolean;
   indexing: number;
   total: number;
@@ -153,10 +155,50 @@ const status = async (index: Index, signal: AbortSignal) => {
   return {
     // A client that cannot index says that it finished with nothing.
     complete: state.completed && state.total > 0,
+    limited: state.batterySaveMode === true,
     // A note that cannot be read stays out until it changes.
     indexing: !state.completed && (state.indexing > 0 || !state.errorMessage),
   };
 };
+
+export async function batteryLimited(
+  indexer: AffineIndexer,
+  signal: AbortSignal
+) {
+  const { complete, limited } = await status(
+    indexer as unknown as Index,
+    signal
+  );
+  return limited && !complete;
+}
+
+// Only pass recently authorized IDs. A delayed index can still return partial
+// results, so release all priorities after a short wait on the first page.
+export async function prioritizeNotes(
+  indexer: AffineIndexer,
+  ids: string[],
+  signal: AbortSignal
+) {
+  if (!ids.length) return;
+  const priority = new AbortController();
+  const pending = AbortSignal.any([priority.signal, signal]);
+  try {
+    pending.throwIfAborted();
+    await bounded(
+      () =>
+        Promise.all(
+          ids.map(id =>
+            indexer.waitForDocCompletedWithPriority(id, 10, pending)
+          )
+        ),
+      1500
+    );
+  } catch {
+    signal.throwIfAborted();
+  } finally {
+    priority.abort();
+  }
+}
 
 function limitOf(limit: number | undefined, max: number, fallback: number) {
   if (limit === undefined) {
@@ -271,7 +313,8 @@ export async function searchNotes(
   notes: Notes,
   text: string,
   options: SearchOptions,
-  signal: AbortSignal
+  signal: AbortSignal,
+  mode?: 'direct'
 ): Promise<SearchPage> {
   const index = indexer as unknown as Index;
   const limit = limitOf(options.limit, pageRows, 50);
@@ -297,7 +340,10 @@ export async function searchNotes(
   // each when the caller wants few, so every request reads more than the last.
   let size = Math.min(used + limit, pageRows);
   const items: SearchHit[] = [];
-  const { indexing } = await status(index, signal);
+  const indexing =
+    mode === 'direct' && remote
+      ? false
+      : (await status(index, signal)).indexing;
   if (!text.trim() || docIds?.size === 0 || flavours?.length === 0) {
     return { items, indexing };
   }
@@ -332,7 +378,7 @@ export async function searchNotes(
         index.aggregate$('block', query, 'docId', {
           pagination: { limit: count, skip },
           hits,
-          prefer,
+          prefer: mode === 'direct' && remote ? 'require-remote' : prefer,
         }),
         signal
       );
@@ -410,6 +456,9 @@ export async function searchNotes(
       return { items, cursor: `c${next}`, indexing };
     }
   }
+  // Cross-index queries merge direct matches only. A row selected via
+  // another note's title would need separate access checks for both.
+  if (mode === 'direct') return { items, indexing };
   if (items.length === limit) {
     return { items, cursor: 'r0.0', indexing };
   }
@@ -631,6 +680,109 @@ export async function findReferences(
       return { items, complete };
     }
   }
+}
+
+/** Fetch incoming blocks, without the native Markdown (which can include
+ * labels and URLs of notes other than the two authorized endpoints). */
+export function incoming(
+  indexer: AffineIndexer,
+  target: string,
+  signal: AbortSignal
+) {
+  const index = indexer as unknown as Index;
+  return {
+    status: () => status(index, signal),
+    // The server can help identify sources in battery saving mode. It
+    // doesn't have the same coverage for database cells or simple tables.
+    async candidates() {
+      const page = await take(
+        index.search$('block', all(match('refDocId', target)), {
+          fields: ['docId'],
+          pagination: { skip: 0, limit: 32 },
+          prefer: 'remote',
+        }),
+        signal
+      );
+      return [
+        ...new Set(page.nodes.map(({ fields }) => first(fields.docId))),
+      ].slice(0, 8);
+    },
+    async batch(skip: number) {
+      const page = await take(
+        index.search$('block', all(match('refDocId', target)), {
+          fields: [
+            'docId',
+            'blockId',
+            'flavour',
+            'content',
+            'additional',
+            'parentBlockId',
+            'parentFlavour',
+            'refDocId',
+          ],
+          pagination: { skip, limit: 96 },
+          prefer: 'local',
+        }),
+        signal
+      );
+      return {
+        more: page.pagination.hasMore,
+        rows: page.nodes.map(({ fields }, i) => ({
+          position: skip + i,
+          docId: first(fields.docId),
+          blockId: first(fields.blockId),
+          matches: list(fields.refDocId).includes(target),
+          content: first(fields.content),
+          flavour: first(fields.flavour),
+          additional: first(fields.additional),
+          parentBlockId: first(fields.parentBlockId),
+          parentFlavour: first(fields.parentFlavour),
+        })),
+      };
+    },
+  };
+}
+
+/** Discover only candidate IDs. The database reader resolves names, schema
+ * and rows from the live document after checking current access. */
+export function databaseCandidates(
+  indexer: AffineIndexer,
+  signal: AbortSignal,
+  docId?: string
+) {
+  const index = indexer as unknown as Index;
+  const query = all(
+    match('flavour', 'affine:database'),
+    ...(docId ? [match('docId', docId)] : [])
+  );
+  return {
+    status: () => status(index, signal),
+    async batch(skip: number) {
+      const page = await take(
+        index.search$('block', query, {
+          fields: ['docId', 'blockId', 'flavour'],
+          pagination: { skip, limit: 64 },
+          prefer: 'local',
+        }),
+        signal
+      );
+      if (
+        !Array.isArray(page.nodes) ||
+        page.nodes.length > 64 ||
+        (!page.nodes.length && page.pagination.hasMore)
+      )
+        throw new PluginError('unavailable', 'Database index unavailable');
+      return {
+        more: page.pagination.hasMore,
+        rows: page.nodes.map(({ fields }, index) => ({
+          position: skip + index,
+          docId: first(fields.docId),
+          blockId: first(fields.blockId),
+          matches: first(fields.flavour) === 'affine:database',
+        })),
+      };
+    },
+  };
 }
 
 /** Calls back when indexing progresses, at most once a second. */

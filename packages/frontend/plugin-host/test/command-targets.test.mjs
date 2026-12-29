@@ -314,7 +314,12 @@ test('settings show the keys that work on this device', async t => {
   const shown = async platform => {
     const { PluginRow } = await loadModule(
       '../src/plugin-row.tsx',
-      { React, window, document: window.document, navigator: { platform } },
+      {
+        React,
+        window,
+        document: window.document,
+        navigator: { platform, userAgent: window.navigator.userAgent },
+      },
       {
         react: React,
         '@affine/i18n': { I18n: labels, useI18n: () => labels },

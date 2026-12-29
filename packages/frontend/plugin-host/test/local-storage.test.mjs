@@ -106,6 +106,31 @@ const dismiss = () =>
   notices().forEach(notice => notice.lastElementChild.click());
 afterEach(dismiss);
 
+test('a published note cannot reopen or drop private collections with the same workspace ID', async t => {
+  const member = workspace('published-collections', 'affine-cloud');
+  const { host, local } = await setup(t, member, { account: 'reader' });
+  const store = await local.open('notes');
+  await store.commit([{ key: 'one', value: 'private' }]);
+  host.binding.set(
+    {
+      ...workspace(member.id, member.flavour),
+      openOptions: { isSharedMode: true },
+    },
+    'shared',
+    true
+  );
+  const denied = { code: 'permission_denied' };
+  await assert.rejects(store.get('one'), { name: 'AbortError' });
+  await assert.rejects(local.open('notes'), denied);
+  await assert.rejects(local.collections(), denied);
+  await assert.rejects(local.drop('notes'), denied);
+  assert.throws(() => local.writer('notes', () => []), denied);
+  host.binding.set(member);
+  assert.deepEqual(await pairs(await local.open('notes')), [
+    ['one', 'private'],
+  ]);
+});
+
 test('a commit that reached the disk never rejects', async t => {
   const { ctx, host, local } = await setup(t, workspace('durable'));
   const store = await local.open('notes');

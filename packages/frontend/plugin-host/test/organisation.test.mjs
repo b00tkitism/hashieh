@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
 
 import { app, openWorkspace, sync } from './documents-fixture.mjs';
+import { id as plugin } from './host-fixture.mjs';
 import { Y } from './load-module.mjs';
 import { until } from './until.mjs';
 
@@ -392,6 +393,67 @@ function fakeServer(me = { id: 'u1', label: 'Ada', avatar: '/ada.png' }) {
   server.realtime = {
     request: async (name, input) => {
       calls.push(name);
+      if (name === 'comment.entries.get') {
+        const { id, docId, workspaceId, threadId, after, limit } = input;
+        server.meanwhile?.(name);
+        const row = (item, root) => ({
+          id: item.id,
+          kind: root === item ? 'comment' : 'reply',
+          threadId: root.id,
+          content: structuredClone(item.content),
+          user: { ...item.user },
+          resolved: root.resolved,
+          mode: root.content?.mode ?? 'page',
+          createdAt: Date.parse(item.createdAt),
+          updatedAt: Date.parse(item.updatedAt),
+        });
+        const all = comments
+          .filter(c => c.docId === docId)
+          .flatMap(root => [
+            row(root, root),
+            ...root.replies.map(r => row(r, root)),
+          ]);
+        const found = all.filter(item =>
+          id
+            ? item.id === id
+            : threadId
+              ? item.threadId === threadId && item.kind === 'reply'
+              : item.kind === 'comment'
+        );
+        const index = after
+          ? found.findIndex(item => item.id === after) + 1
+          : 0;
+        return answer(() => ({
+          accountId: server.actor ?? account$.value.id,
+          workspaceId,
+          docId,
+          items: found.slice(index, index + limit),
+          hasMore: found.length > index + limit,
+          stale: !!after && index === 0,
+        }));
+      }
+      if (name === 'comment.snapshot.replace') {
+        server.meanwhile?.(name);
+        const {
+          id,
+          docId,
+          workspaceId,
+          accountId,
+          kind,
+          expectedUpdatedAt,
+          snapshot,
+        } = input;
+        const found = replyAt(id);
+        const entry =
+          kind === 'comment' ? comment(id) : found?.item.replies[found.index];
+        const target = { accountId, workspaceId, docId };
+        if (!entry || Date.parse(entry.updatedAt) !== expectedUpdatedAt)
+          return { ...target, status: 'stale' };
+        entry.content.snapshot = structuredClone(snapshot);
+        const updatedAt = Math.max(Date.now(), expectedUpdatedAt + 1);
+        entry.updatedAt = new Date(updatedAt).toISOString();
+        return { ...target, status: 'updated', updatedAt };
+      }
       assert.equal(name, 'workspace.members.get');
       assert.equal(input.query, undefined, 'the server must not search');
       return answer(() => ({
@@ -414,9 +476,10 @@ async function cloud(t, server, options = {}) {
     manifest: { capabilities: everything },
     configure(framework) {
       framework.override(app.DefaultServerService, { server });
-      framework
-        .scope(app.WorkspaceScope)
-        .override(app.WorkspaceServerService, { server });
+      framework.scope(app.WorkspaceScope).override(app.WorkspaceServerService, {
+        server,
+        server$: new BehaviorSubject(server),
+      });
     },
     ...options,
   });
@@ -924,6 +987,19 @@ test('marks on canvas elements are resolved and removed', async t => {
   assert.deepEqual(element.get('comments'), { [made.id]: false, other: true });
   await ctx.comments.remove(ws, id, made.id);
   assert.deepEqual(element.get('comments'), { other: true });
+  const point = { blockId: canvas, elementId: 'el' };
+  const direct = await ctx.comments.create(ws, id, {
+    text: 'Circle',
+    anchors: [point],
+  });
+  assert.deepEqual(direct.anchors, [point]);
+  assert.deepEqual(element.get('comments'), { other: true, [direct.id]: true });
+  const reply = await ctx.comments.reply(ws, id, direct.id, 'Reply');
+  const current = await ctx.comments.get(ws, id, reply.id);
+  assert.equal(current.mode, 'edgeless');
+  assert.deepEqual(current.anchors, [point]);
+  await ctx.comments.remove(ws, id, direct.id);
+  assert.deepEqual(element.get('comments'), { other: true });
 });
 
 test('changing the words keeps the attachments', async t => {
@@ -1170,4 +1246,326 @@ test('folders and collections are for every member, as in the sidebar', async t 
     ctx.folders.create(ws, { name: 'Lost' }),
     code('permission_denied')
   );
+});
+
+test('rich comments, linked replies, pages and conditional editing', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws, host } = space;
+  const { id, block } = await note(space);
+  const rich = {
+    paragraphs: [
+      [
+        { kind: 'text', text: 'دربارهٔ ', style: { bold: true, italic: true } },
+        {
+          kind: 'text',
+          text: 'source',
+          style: { link: 'https://example.test/one?q=2', underline: true },
+        },
+      ],
+      [],
+      [{ kind: 'reference', docId: id, blockIds: [block], mode: 'page' }],
+    ],
+  };
+  const made = await ctx.comments.create(ws, id, {
+    text: rich,
+    anchors: [
+      { blockId: block, start: 0, length: 5 },
+      { blockId: block, start: 6, length: 5 },
+    ],
+  });
+  assert.equal(made.kind, 'comment');
+  assert.equal(made.threadId, made.id);
+  assert.equal(made.quote, 'Hello\nbrave');
+  assert.equal(made.anchors.length, 2);
+  assert.equal(made.body.complete, true);
+  assert.deepEqual(made.body.paragraphs, rich.paragraphs);
+  const reply = await ctx.comments.reply(ws, id, made.id, rich);
+  assert.equal(reply.kind, 'reply');
+  assert.equal(reply.threadId, made.id);
+  assert.deepEqual(reply.body, made.body);
+  const another = await ctx.comments.create(ws, id, { text: 'Second' });
+  const first = await ctx.comments.page(ws, id, { limit: 1 });
+  assert.deepEqual(
+    first.items.map(item => item.id),
+    [made.id]
+  );
+  assert.equal(first.nextAfter, made.id);
+  first.items[0].body.paragraphs[0][0].text = 'shadow';
+  assert.equal(
+    (await ctx.comments.get(ws, id, made.id)).body.paragraphs[0][0].text,
+    'دربارهٔ '
+  );
+  assert.deepEqual(
+    (await ctx.comments.page(ws, id, { after: first.nextAfter })).items.map(
+      item => item.id
+    ),
+    [another.id]
+  );
+  const answers = await ctx.comments.page(ws, id, { threadId: made.id });
+  assert.deepEqual(
+    answers.items.map(item => item.id),
+    [reply.id]
+  );
+  assert.deepEqual(answers.items[0].body, made.body);
+  const anchors = (await ctx.comments.get(ws, id, reply.id)).anchors;
+  assert.deepEqual(anchors, made.anchors);
+  const navigation = [];
+  const ready = Promise.withResolvers();
+  host.binding.waitForNavigation = () => ready.promise;
+  host.binding.openDoc = (id, target) => navigation.push({ id, target });
+  const opening = ctx.comments.open(ws, id, reply.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(navigation, []);
+  ready.resolve();
+  assert.deepEqual(await opening, {
+    threadId: made.id,
+  });
+  assert.deepEqual(navigation, [
+    { id, target: { commentId: made.id, mode: 'page' } },
+  ]);
+  const next = structuredClone(rich);
+  next.paragraphs[0][0].text = 'Edited ';
+  const version = await ctx.comments.edit(
+    ws,
+    id,
+    reply.id,
+    reply.updatedAt,
+    next
+  );
+  const saved = await ctx.comments.get(ws, id, reply.id);
+  assert.equal(saved.updatedAt, version.updatedAt);
+  assert.deepEqual(saved.body.paragraphs, next.paragraphs);
+  await assert.rejects(
+    ctx.comments.edit(ws, id, reply.id, reply.updatedAt, rich),
+    code('stale')
+  );
+  server.meanwhile = name => {
+    if (name === 'comment.snapshot.replace')
+      server.comments[0].updatedAt = new Date(5000).toISOString();
+  };
+  await assert.rejects(
+    ctx.comments.edit(ws, id, made.id, made.updatedAt, next),
+    code('stale')
+  );
+  server.actor = 'other';
+  await assert.rejects(
+    ctx.comments.open(ws, id, reply.id),
+    code('permission_denied')
+  );
+  assert.equal(navigation.length, 1);
+});
+
+test('unsupported rich content stays intact, unsafe links, unapproved mentions and invalid anchors are refused', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws } = space;
+  const { id, block } = await note(space);
+  const anchor = { blockId: block, start: 0, length: 5 };
+  for (const input of [
+    { text: { paragraphs: [[{ kind: 'mention', memberId: 'bob' }]] } },
+    {
+      text: {
+        paragraphs: [
+          [{ kind: 'text', text: 'A', style: { link: 'javascript:void(0)' } }],
+        ],
+      },
+    },
+    { text: { paragraphs: [[{ kind: 'text', text: 'test', unknown: true }]] } },
+    { text: { paragraphs: [] } },
+    { text: 'test', anchors: [] },
+    { text: 'test', anchors: [anchor, anchor] },
+    { text: 'test', anchors: [anchor, { ...anchor, start: 4 }] },
+    { text: 'test', blockId: block, anchors: [anchor] },
+    { text: 'test', anchors: [{ ...anchor, elementId: 'not-canvas' }] },
+    { text: 'test', anchors: Array.from({ length: 33 }, () => anchor) },
+  ])
+    await assert.rejects(ctx.comments.create(ws, id, input), code('invalid'));
+  assert.equal(server.comments.length, 0);
+  const made = await ctx.comments.create(ws, id, { text: 'mixed' });
+  const root = server.comments[0].content.snapshot.blocks;
+  const props = root.children[0].children[0].props;
+  props.textAlign = 'center';
+  assert.equal((await ctx.comments.get(ws, id, made.id)).body.complete, false);
+  await assert.rejects(
+    ctx.comments.update(ws, id, made.id, 'replacement'),
+    code('unavailable')
+  );
+  assert.equal(props.textAlign, 'center');
+  delete props.textAlign;
+  const op = props.text.delta[0];
+  op.attributes = { future: true, link: 'https://example.test' };
+  const current = await ctx.comments.get(ws, id, made.id);
+  assert.equal(current.body.complete, false);
+  assert.equal(
+    current.body.paragraphs[0][0].style.link,
+    'https://example.test'
+  );
+  await assert.rejects(
+    ctx.comments.edit(ws, id, made.id, current.updatedAt, 'new'),
+    code('unavailable')
+  );
+  assert.equal(op.insert, 'mixed');
+  assert.equal(op.attributes.future, true);
+});
+
+test('comment reads, pending navigation, writes and watches stop on account or grant changes', async t => {
+  for (const reason of ['account', 'read grant']) {
+    const server = liveServer();
+    const space = await cloud(t, server);
+    const { ctx, ws, host } = space;
+    const { id } = await note(space);
+    const made = await ctx.comments.create(ws, id, { text: 'unchanged' });
+    const lists = [];
+    ctx.comments.watch(ws, id, x => lists.push(x));
+    await until(
+      () => lists.length === 1 && server.live.size === 1,
+      'subscribed'
+    );
+    const before = server.account$.value;
+    server.hang = true;
+    host.binding.waitForNavigation = () => new Promise(() => {});
+    host.binding.openDoc = () => assert.fail('stale navigation');
+    const tasks = [
+      ctx.comments.list(ws, id),
+      ctx.comments.get(ws, id, made.id),
+      ctx.comments.open(ws, id, made.id),
+      ctx.comments.edit(ws, id, made.id, made.updatedAt, 'change'),
+    ];
+    const code = reason === 'account' ? 'closed' : 'permission_denied';
+    const checks = tasks.map(task => assert.rejects(task, { code }));
+    await settle();
+    if (reason === 'account') {
+      server.account$.next({ id: 'other', label: 'Bob' });
+      server.account$.next(before);
+    } else {
+      const entry = host.entries.get(plugin);
+      host.grants.set(entry, ['comments.read'], false);
+      host.grants.set(entry, ['comments.read'], true);
+    }
+    await Promise.all(checks);
+    assert.equal(server.live.size, 0);
+    server.hang = false;
+    server.another();
+    await settle();
+    assert.equal(lists.length, 1);
+    assert.equal((await ctx.comments.get(ws, id, made.id)).text, 'unchanged');
+  }
+});
+test('refuse ranges inside a Unicode character and oversized serialized comments before posting', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws, workspace } = space;
+  const { id, block } = await note(space);
+  const text = workspace.docCollection.docs
+    .get(id)
+    .spaceDoc.getMap('blocks')
+    .get(block)
+    .get('prop:text');
+  text.insert(0, '🌱');
+  for (const [start, length] of [
+    [1, 1],
+    [0, 1],
+    [1, 2],
+  ])
+    await assert.rejects(
+      ctx.comments.create(ws, id, {
+        text: 'broken',
+        blockId: block,
+        start,
+        length,
+      }),
+      code('invalid')
+    );
+  await assert.rejects(
+    ctx.comments.create(ws, id, {
+      text: Array.from({ length: 512 }, () => 'line').join('\n'),
+    }),
+    code('limit')
+  );
+  assert.equal(server.comments.length, 0);
+  const made = await ctx.comments.create(ws, id, {
+    text: 'whole',
+    blockId: block,
+    start: 0,
+    length: 2,
+  });
+  assert.equal(made.quote, '🌱');
+});
+test('a watch compares hidden attachments, refuses incomplete snapshots and retries after a large discussion shrinks', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws } = space;
+  const { id } = await note(space);
+  const made = await ctx.comments.create(ws, id, { text: 'one' });
+  const events = [],
+    errors = [];
+  const sub = ctx.comments.watch(
+    ws,
+    id,
+    (values, changes) => events.push(changes),
+    error => errors.push(error.code)
+  );
+  await until(() => events.length === 1, 'initial list');
+  server.comments[0].content.attachments = [{ id: 'one' }];
+  server.changed.next({});
+  await until(() => events.length === 2, 'attachments changed');
+  assert.deepEqual(events[1], [
+    { type: 'edited', id: made.id, threadId: made.id },
+  ]);
+  const root = server.comments[0];
+  // This fake server sends one thread per page.
+  for (let i = 0; i < 100; i++)
+    server.comments.unshift({ ...root, id: 'new' + i });
+  server.changed.next({});
+  await until(() => errors.length > 0, 'explicit limit');
+  assert.deepEqual(errors, ['limit']);
+  assert.equal(events.length, 2);
+  assert.equal((await ctx.comments.get(ws, id, made.id)).id, made.id);
+  server.comments.splice(0, 100);
+  root.resolved = true;
+  server.changed.next({});
+  await until(() => events.length === 3, 'small again');
+  assert.deepEqual(events[2], [
+    { type: 'resolved', id: made.id, threadId: made.id },
+  ]);
+  sub.dispose();
+});
+
+test('comment changes distinguish a new reply from editing it and resolving a thread', async t => {
+  const server = fakeServer();
+  const space = await cloud(t, server);
+  const { ctx, ws } = space;
+  const { id } = await note(space);
+  const seen = [];
+  const events = [];
+  const sub = ctx.comments.watch(ws, id, (items, changes) => {
+    seen.push(items);
+    events.push(...changes);
+  });
+  await until(() => seen.length === 1, 'initial');
+  const made = await ctx.comments.create(ws, id, { text: 'First' });
+  await until(() => events.length === 1, 'created');
+  const reply = await ctx.comments.reply(ws, id, made.id, 'reply');
+  await until(() => events.length === 2, 'reply');
+  await ctx.comments.edit(ws, id, reply.id, reply.updatedAt, 'change');
+  await until(() => events.length === 3, 'edit');
+  await ctx.comments.resolve(ws, id, made.id);
+  await until(() => events.length === 4, 'resolved');
+  await ctx.comments.resolve(ws, id, made.id, false);
+  await until(() => events.length === 5, 'reopened');
+  await ctx.comments.remove(ws, id, reply.id);
+  await until(() => events.length === 6, 'removed');
+  assert.deepEqual(
+    events.map(e => [e.type, e.id, e.threadId]),
+    [
+      ['created', made.id, made.id],
+      ['replied', reply.id, made.id],
+      ['edited', reply.id, made.id],
+      ['resolved', made.id, made.id],
+      ['reopened', made.id, made.id],
+      ['removed', reply.id, made.id],
+    ]
+  );
+  sub.dispose();
 });

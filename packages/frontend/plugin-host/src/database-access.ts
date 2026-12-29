@@ -5,11 +5,12 @@ import { blockAccess } from './block-access';
 import { databaseAPI } from './database';
 import { type DataContext, documentHandle } from './doc-handle';
 import { PluginError } from './errors';
+import { assertReadable } from './read-permission';
 
 type Database = ReturnType<typeof databaseAPI>;
 type Context = Pick<
   DataContext,
-  'binding' | 'check' | 'id' | 'lifetime' | 'mayWrite'
+  'binding' | 'check' | 'id' | 'lifetime' | 'mayWrite' | 'watchGrants'
 > &
   Required<Pick<DataContext, 'contributions'>>;
 
@@ -24,6 +25,21 @@ export function databaseAccess(context: Context) {
     binding,
     open(store: Store, blockId: string) {
       const blocks = store.spaceDoc.getMap<Y.Map<unknown>>('blocks');
+      const session = binding.session;
+      const editable = () => {
+        const { workspace } = binding;
+        if (
+          session.aborted ||
+          store.readonly ||
+          !workspace ||
+          workspace.openOptions?.isSharedMode
+        )
+          return false;
+        const rights = binding.access?.known(workspace, store.id);
+        return (
+          !rights || (rights.read === 'allowed' && rights.write === 'allowed')
+        );
+      };
       const access = blockAccess(
         blocks,
         write => write && refuse(),
@@ -36,17 +52,36 @@ export function databaseAccess(context: Context) {
         reading: databaseAPI(
           {
             types: contributions.database,
+            permissions: {
+              lifetime,
+              watchGrants: context.watchGrants,
+              session,
+              check(cap) {
+                context.check(cap);
+                const workspace = binding.workspace;
+                if (
+                  !workspace ||
+                  workspace.docCollection.docs.get(store.id)?.spaceDoc !==
+                    store.spaceDoc
+                )
+                  throw new PluginError(
+                    'closed',
+                    'Database preview unavailable'
+                  );
+                assertReadable(binding, workspace, store.id);
+              },
+            },
             access,
             deleteBlock: refuse,
             onDidChange: refuse,
           },
           blockId
         ),
-        canWrite: () => !store.readonly && mayWrite(),
+        canWrite: () => editable() && mayWrite(),
         /** With the checks and the Undo step of `DocHandle.transact`. */
         transact<T>(fn: (database: Database) => T): T {
           lifetime.assertActive();
-          if (store.readonly) {
+          if (!editable()) {
             throw new PluginError('read_only', 'Read-only document');
           }
           const { workspace } = binding;
@@ -62,11 +97,11 @@ export function databaseAccess(context: Context) {
               writer: true,
               authorizations: new WeakMap(),
               writers: new WeakMap(),
-              files: new Map(),
+              files: new WeakMap(),
             },
             store.id,
             bound,
-            undefined,
+            editable,
             () => {}
           );
           try {

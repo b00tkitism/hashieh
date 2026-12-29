@@ -61,6 +61,7 @@ window.addAppCommand = registry.registerAffineCommand;
 const saved = new Map();
 const host = new Host({
   version: '0.27.5',
+  confirmChange: async change => change.kind === 'canvas-export',
   platform: 'web',
   modules: {},
   storage: {
@@ -77,6 +78,11 @@ const bridge = new EditorBridge(host);
 connect(host, bridge);
 window.host = host;
 window.bridge = bridge;
+host.binding.organisation = () => ({
+  local: true,
+  people: { me: () => undefined },
+  access: { watchAccount: () => () => {} },
+});
 const views = new ActiveViews(host.binding, () => bridge.switched());
 
 effects();
@@ -276,8 +282,13 @@ window.start = async ({ lazy, activating, added = [] } = {}) => {
         main: 'dist/renderer.js',
         tier: 'stable',
         platforms: ['web'],
-        sdkVersion: '1.0.0',
-        capabilities: ['workspace.write'],
+        sdkVersion: '1.1.0',
+        capabilities: [
+          'workspace.write',
+          'notes.read',
+          'editor.observe',
+          'canvas.export',
+        ],
         activation: lazy ? [] : ['onStartup'],
         contributes: { commands: declared },
       },

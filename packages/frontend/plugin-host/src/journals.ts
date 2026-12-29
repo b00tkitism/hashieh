@@ -1,5 +1,10 @@
 import type { DataContext } from './doc-handle';
-import { assertChangeable, authorize, services, whenSaved } from './doc-writes';
+import {
+  assertChangeable,
+  beginCreation,
+  services,
+  whenSaved,
+} from './doc-writes';
 import { PluginError } from './errors';
 import {
   organisation,
@@ -80,6 +85,8 @@ export function journalsAPI(context: DataContext) {
     ): Promise<string> {
       assertChangeable(context, binding.require(ws));
       checkDate(date);
+      const creation = beginCreation(context, ws, signal);
+      signal = creation.signal;
       const { core, workspace } = await readyOrganisation(context, ws, signal);
       const existing = () => {
         const all = core.journals.all().filter(entry => entry.date === date);
@@ -106,7 +113,8 @@ export function journalsAPI(context: DataContext) {
       if (found) {
         return complete(found);
       }
-      await authorize(context, ws, 'Workspace_CreateDoc', undefined, signal);
+      await creation.authorize();
+      signal.throwIfAborted();
       // Another call may have made it meanwhile. Nothing waits from here on.
       const made = existing();
       if (made) {

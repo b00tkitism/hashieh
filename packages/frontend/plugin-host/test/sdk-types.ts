@@ -78,6 +78,10 @@ export function contract(
   context.search satisfies Strict<SDK.Search>;
   context.net satisfies Strict<SDK.Network>;
   context.permissions satisfies Strict<SDK.Permissions>;
+  context.access satisfies Strict<SDK.AccessControl>;
+  context.publicLinks satisfies Strict<SDK.PublicLinks>;
+  context.documentAccess satisfies Strict<SDK.DocumentAccess>;
+  context.invitationLinks satisfies Strict<SDK.InvitationLinks>;
   context.secrets satisfies Strict<SDK.Secrets>;
   context.auth satisfies Strict<SDK.Auth>;
   context.env satisfies Strict<SDK.PluginContext['env']>;

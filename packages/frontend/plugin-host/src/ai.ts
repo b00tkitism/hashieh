@@ -8,6 +8,18 @@ import {
   prepareChat,
 } from './ai-chat';
 import {
+  type AIControlsRecord,
+  aiPlace,
+  type AIUsageEntry,
+  checkBudget,
+  checkModel,
+  publicControls,
+  readAIControls,
+  startAIUsage,
+  watchAIAllowance,
+  watchAIControls,
+} from './ai-controls-store';
+import {
   AIError,
   type AIErrorCode,
   isAIErrorCode,
@@ -98,8 +110,13 @@ export type AIAdapter = {
   availability(
     scope: AIScope,
     signal: AbortSignal,
-    starting?: boolean
+    starting?: boolean,
+    approvedModels?: readonly string[]
   ): Promise<AIAvailability>;
+  /** Resolved managed route for this exact generation. Missing means automatic. */
+  selectedModel?(signal: AbortSignal): string | undefined;
+  /** Available managed routes, for the user's settings panel only. */
+  models?(scope: AIScope, signal: AbortSignal): Promise<string[]>;
   stream(
     input: AIInput,
     scope: AIScope,
@@ -396,7 +413,18 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       else state.owners.delete(entry);
       if (!state.total) running.delete(host);
     };
+    const place = aiPlace(host, entry.manifest);
+    type Status = Exclude<AIUsageEntry['status'], 'started'>;
+    let end: ((status: Status) => Promise<void>) | undefined;
+    const finish = (status: Status) => {
+      const save = end;
+      end = undefined;
+      // The charged attempt is durable. A later storage failure leaves
+      // "started", never a guessed outcome or a refund.
+      save?.(status).catch(() => {});
+    };
     const abort = (error: AIError) => {
+      finish(error.code === 'cancelled' ? 'cancelled' : 'failed');
       if (!signal.aborted) controller.abort(error);
       cleanup();
     };
@@ -480,6 +508,33 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
           .finally(() => signal.removeEventListener('abort', interrupted));
       });
 
+    let controls: AIControlsRecord | undefined;
+    let model: string | null = null;
+    const budget = async () => {
+      cleanups.push(
+        watchAIControls(place, notice => {
+          if (notice === 'policy') abort(new AIError('stale_context'));
+        })
+      );
+      controls = await wait(() => readAIControls(place, signal));
+      checkBudget(controls);
+      return controls;
+    };
+    const begin = async (kind: AIUsageEntry['kind']) => {
+      const row = controls ?? (await budget());
+      await wait(async () => {
+        end = await startAIUsage(
+          place,
+          row.revision,
+          kind,
+          model,
+          assert,
+          signal
+        );
+        if (signal.aborted) finish('cancelled');
+      });
+      assert();
+    };
     const ready = async (
       starting: boolean
     ): Promise<Extract<AIAvailability, { available: true }>> => {
@@ -488,8 +543,14 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       } catch (error) {
         throw sessionAIError(error);
       }
+      const row = await budget();
       const result = await wait(() =>
-        adapter.availability(scope, signal, starting)
+        adapter.availability(
+          scope,
+          signal,
+          starting,
+          row.approvedModels ?? undefined
+        )
       );
       if (!result || typeof result.available !== 'boolean') {
         throw new AIError('provider');
@@ -499,6 +560,8 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
           isAIErrorCode(result.reason) ? result.reason : 'provider'
         );
       }
+      model = adapter.selectedModel?.(signal) ?? null;
+      checkModel(row, model);
       const { maxInputChars, chat, finishReason } = result;
       return {
         available: true,
@@ -515,6 +578,8 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       signal,
       wait,
       ready,
+      begin,
+      finish,
       touch,
       cancel,
       assert,
@@ -535,6 +600,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
         task = operation(limits);
         yield* run(task);
       } catch (error) {
+        task?.finish('failed');
         throw requestError(error);
       } finally {
         task?.cancel();
@@ -592,6 +658,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       const { maxInputChars = aiLimits.inputChars } = await task.ready(true);
       assertSize(size, maxInputChars);
       let length = 0;
+      await task.begin('text');
       const source = task.adapter.stream(input, task.scope, task.signal);
       for await (const event of received(task, source, sendingMs(size))) {
         switch (event?.type) {
@@ -607,6 +674,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
           case 'complete':
             // An empty answer must not replace somebody's text.
             if (!length) throw new AIError('provider');
+            task.finish('complete');
             return;
           default:
             throw new AIError('provider');
@@ -632,6 +700,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       let answer: { value?: unknown } | undefined;
       const calls: { id: string; name: string; input?: unknown }[] = [];
       let end: Extract<AIChatEvent, { type: 'finish' }> | undefined;
+      await task.begin('chat');
       const source = adapter.chat(input, task.scope, task.signal);
       const fileChars = input.messages
         .flatMap(message => (message.role === 'user' && message.files) || [])
@@ -679,6 +748,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
         last.push({ type: 'object', value });
       }
       last.push(end);
+      task.finish('complete');
       // The request is over. The plugin may take its time with the tools, and
       // they can send requests of their own.
       task.cancel();
@@ -698,6 +768,7 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       task = operation(limits);
       return await run(task);
     } catch (error) {
+      task?.finish('failed');
       throw requestError(error);
     } finally {
       task?.cancel();
@@ -738,9 +809,11 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       } catch (error) {
         throw sessionAIError(error);
       }
+      await task.begin('search');
       const hits = await task.wait(
         () => adapter.search?.(query, count, scope, task.signal) ?? []
       );
+      task.finish('complete');
       return hits
         .filter(
           ({ docId }) =>
@@ -792,6 +865,34 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
 
   const api = {
     openChat,
+    async controls({ signal }: { signal?: AbortSignal } = {}) {
+      approved();
+      const workspace = host.binding.workspace;
+      const revision = host.binding.workspaceRevision;
+      const place = aiPlace(host, entry.manifest);
+      const account = host.aiAccount;
+      const check = () => {
+        approved();
+        if (signal?.aborted) throw new AIError('cancelled');
+        if (host.ai.isRunning() || host.isShared)
+          throw new AIError('permission_denied');
+        if (!workspace) throw new AIError('unavailable');
+        if (
+          host.aiAccount !== account ||
+          aiPlace(host, entry.manifest).db !== place.db ||
+          host.binding.workspace !== workspace ||
+          host.binding.workspaceRevision !== revision
+        )
+          throw new AIError('stale_context');
+      };
+      check();
+      const row = await readAIControls(
+        place,
+        signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal
+      );
+      check();
+      return publicControls(place, row);
+    },
     async availability({
       signal,
     }: { signal?: AbortSignal } = {}): Promise<AIAvailability> {
@@ -811,6 +912,26 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
       let isQueued = false;
       let isDisposed = false;
       let unwatch: (() => void) | undefined;
+      let controlsOwner: string | undefined;
+      let controlsStop: (() => void) | undefined;
+      let pendingChange: string | undefined;
+      const followControls = () => {
+        let place: ReturnType<typeof aiPlace> | undefined;
+        try {
+          approved();
+          if (host.binding.workspace && host.aiAccount)
+            place = aiPlace(host, entry.manifest);
+        } catch {}
+        if (place?.db === controlsOwner) return;
+        controlsStop?.();
+        controlsOwner = place?.db;
+        controlsStop =
+          place &&
+          watchAIAllowance(place, () => {
+            pendingChange = place?.db;
+            changed();
+          });
+      };
       // Signing out changes several things at once, which is one event.
       const changed = () => {
         if (isQueued || isDisposed) return;
@@ -818,8 +939,12 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
         queueMicrotask(() => {
           isQueued = false;
           if (isDisposed) return;
+          followControls();
+          const controlChange =
+            pendingChange !== undefined && pendingChange === controlsOwner;
+          pendingChange = undefined;
           const state = localState();
-          if (state === last) return;
+          if (state === last && !controlChange) return;
           last = state;
           // `timed` has reported what the plugin throws.
           try {
@@ -838,8 +963,10 @@ export function aiContext(host: Host, entry: Entry, options: Options) {
         host.binding.opened.subscribe(follow),
         host.binding.closed.subscribe(follow),
       ];
+      followControls();
       follow();
       return lifetime.add(() => {
+        controlsStop?.();
         isDisposed = true;
         unwatch?.();
         for (const unsubscribe of subscriptions) unsubscribe();

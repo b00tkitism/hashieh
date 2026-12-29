@@ -10,7 +10,8 @@ import {
 import type { Host } from './host';
 import { isApple, isComposing, shortcutLabel } from './keybindings';
 import type { Entry } from './plugin';
-import { isShortcut } from './shortcuts';
+import { isShortcut, type SystemBinding } from './shortcuts';
+import { systemShortcutKey } from './system-shortcut-keys';
 
 type Command = ReturnType<Host['commandsOf']>[number];
 
@@ -45,6 +46,108 @@ export function pressedShortcut(
       ? key
       : code;
   return name ? [...held, name].join('+') : null;
+}
+
+export function pressedSystemShortcut(event: KeyboardEvent) {
+  const keys = pressedShortcut(event);
+  return typeof keys === 'string' ? keys.replace(/\+Key([A-Z])$/, '+$1') : keys;
+}
+
+function DesktopShortcut({
+  binding,
+  title,
+}: {
+  binding: SystemBinding;
+  title: string;
+}) {
+  const t = useI18n();
+  const [recording, setRecording] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const change = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLButtonElement>(null);
+  const name = t['com.affine.plugins.shortcut.global']() + ' · ' + title;
+  useEffect(() => {
+    if (recording) field.current?.focus();
+  }, [recording]);
+  const stop = () => {
+    setRecording(false);
+    requestAnimationFrame(() => change.current?.focus());
+  };
+  const record = (event: KeyboardEvent) => {
+    if (isComposing(event.nativeEvent) || event.key === 'Tab') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') {
+      stop();
+      return;
+    }
+    const pressed = pressedSystemShortcut(event);
+    if (pressed === undefined) return;
+    if (!systemShortcutKey(pressed)) {
+      setFailed(true);
+      return;
+    }
+    setRecording(false);
+    setFailed(false);
+    binding
+      .reassign(pressed)
+      .then(result => {
+        setFailed(result === 'conflict');
+      })
+      .catch(() => setFailed(true))
+      .finally(stop)
+      .catch(console.error);
+  };
+  return (
+    <div className="ext-command">
+      <span>
+        <span dir="auto">{name}</span>
+        {recording && (
+          <small role="note">
+            {t['com.affine.plugins.shortcut.global-hint']()}
+          </small>
+        )}
+        {failed && (
+          <small role="alert">
+            {t['com.affine.plugins.shortcut.global-conflict']()}
+          </small>
+        )}
+      </span>
+      {recording ? (
+        <button
+          ref={field}
+          className="ext-recording"
+          data-shortcut-field
+          onKeyDown={record}
+          onBlur={() => setRecording(false)}
+        >
+          {t['com.affine.plugins.shortcut.press']()}
+        </button>
+      ) : (
+        <>
+          <kbd dir="ltr">{shortcutLabel(binding.keybinding)}</kbd>
+          <span className="ext-shortcut">
+            <button
+              ref={change}
+              aria-label={t['com.affine.plugins.shortcut.change-for']({ name })}
+              onClick={() => {
+                setFailed(false);
+                setRecording(true);
+              }}
+            >
+              {t['com.affine.plugins.shortcut.change']()}
+            </button>
+            <button
+              aria-label={t['com.affine.plugins.shortcut.remove-for']({ name })}
+              onClick={binding.dispose}
+            >
+              {t['com.affine.plugins.remove']()}
+            </button>
+          </span>
+        </>
+      )}
+    </div>
+  );
 }
 
 function CommandShortcut({
@@ -106,76 +209,80 @@ function CommandShortcut({
           t['com.affine.plugins.shortcut.conflict']({
             name: conflict.title ?? 'AFFiNE',
           });
+  const system = shortcuts.system.get(id);
   return (
-    <div className="ext-command">
-      <span>
-        <span dir="auto">{title}</span>
-        {problem && !recording && <small role="note">{problem}</small>}
-        {refused && (
-          <small role="alert">
-            {t['com.affine.plugins.shortcut.modifier']()}
-          </small>
-        )}
-      </span>
-      {recording ? (
-        <button
-          ref={field}
-          className="ext-recording"
-          data-shortcut-field
-          onKeyDown={record}
-          onBlur={() => {
-            setRecording(false);
-            setRefused(false);
-          }}
-        >
-          {t['com.affine.plugins.shortcut.press']()}
-        </button>
-      ) : (
-        <kbd>
-          {binding
-            ? shortcutLabel(binding)
-            : editor?.surfaces.includes('slash')
-              ? `/${editor.aliases?.[0] ?? id.split('.').at(-1)}`
-              : ''}
-        </kbd>
-      )}
-      {editable && !recording && (
-        <span className="ext-shortcut">
-          <button
-            ref={change}
-            aria-label={t['com.affine.plugins.shortcut.change-for']({
-              name: title,
-            })}
-            onClick={() => setRecording(true)}
-          >
-            {t['com.affine.plugins.shortcut.change']()}
-          </button>
-          {binding && (
-            <button
-              aria-label={t['com.affine.plugins.shortcut.remove-for']({
-                name: title,
-              })}
-              onClick={() => stop(null)}
-            >
-              {t['com.affine.plugins.remove']()}
-            </button>
-          )}
-          {shortcuts.isChosen(id) && (
-            <button
-              aria-label={t['com.affine.plugins.shortcut.reset-for']({
-                name: title,
-              })}
-              onClick={() => {
-                shortcuts.choose(id, undefined);
-                change.current?.focus();
-              }}
-            >
-              {t['com.affine.plugins.shortcut.reset']()}
-            </button>
+    <>
+      <div className="ext-command">
+        <span>
+          <span dir="auto">{title}</span>
+          {problem && !recording && <small role="note">{problem}</small>}
+          {refused && (
+            <small role="alert">
+              {t['com.affine.plugins.shortcut.modifier']()}
+            </small>
           )}
         </span>
-      )}
-    </div>
+        {recording ? (
+          <button
+            ref={field}
+            className="ext-recording"
+            data-shortcut-field
+            onKeyDown={record}
+            onBlur={() => {
+              setRecording(false);
+              setRefused(false);
+            }}
+          >
+            {t['com.affine.plugins.shortcut.press']()}
+          </button>
+        ) : (
+          <kbd>
+            {binding
+              ? shortcutLabel(binding)
+              : editor?.surfaces.includes('slash')
+                ? `/${editor.aliases?.[0] ?? id.split('.').at(-1)}`
+                : ''}
+          </kbd>
+        )}
+        {editable && !recording && (
+          <span className="ext-shortcut">
+            <button
+              ref={change}
+              aria-label={t['com.affine.plugins.shortcut.change-for']({
+                name: title,
+              })}
+              onClick={() => setRecording(true)}
+            >
+              {t['com.affine.plugins.shortcut.change']()}
+            </button>
+            {binding && (
+              <button
+                aria-label={t['com.affine.plugins.shortcut.remove-for']({
+                  name: title,
+                })}
+                onClick={() => stop(null)}
+              >
+                {t['com.affine.plugins.remove']()}
+              </button>
+            )}
+            {shortcuts.isChosen(id) && (
+              <button
+                aria-label={t['com.affine.plugins.shortcut.reset-for']({
+                  name: title,
+                })}
+                onClick={() => {
+                  shortcuts.choose(id, undefined);
+                  change.current?.focus();
+                }}
+              >
+                {t['com.affine.plugins.shortcut.reset']()}
+              </button>
+            )}
+          </span>
+        )}
+      </div>
+      {editable && system && <DesktopShortcut binding={system} title={title} />}
+    </>
   );
 }
 

@@ -1,3 +1,5 @@
+import type { AccessContext } from './access-session';
+import { combinedSearch } from './combined-search';
 import { PluginError } from './errors';
 import type { Host } from './host';
 import { abortable } from './lifetime';
@@ -60,8 +62,10 @@ export function searchAPI(
   host: Host,
   entry: Entry,
   options: Options,
-  check: () => void
+  check: () => void,
+  access: AccessContext
 ) {
+  const combined = combinedSearch(access, options.search);
   const { binding } = host;
   const { lifetime, manifest } = entry;
   const log = pluginLog(manifest.id);
@@ -125,6 +129,8 @@ export function searchAPI(
       text: string,
       queryOptions: SearchOptions = {}
     ): Promise<SearchPage> {
+      if (queryOptions.prefer === 'combined')
+        return combined(ws, text, queryOptions);
       const { search } = options;
       return query(
         ws,

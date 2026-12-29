@@ -1,6 +1,10 @@
 import { WorkspaceServerService } from '../../core/src/modules/cloud';
 import { Collection } from '../../core/src/modules/collection/entities/collection';
 import { CollectionStore } from '../../core/src/modules/collection/stores/collection';
+import {
+  CollectionRulesService,
+  type FilterParams,
+} from '../../core/src/modules/collection-rules';
 import { DocCommentStore } from '../../core/src/modules/comment/entities/doc-comment-store';
 import { SnapshotHelper } from '../../core/src/modules/comment/services/snapshot-helper';
 import type { DocCommentContent } from '../../core/src/modules/comment/types';
@@ -9,8 +13,12 @@ import { DocsService } from '../../core/src/modules/doc';
 import { JournalService } from '../../core/src/modules/journal/services/journal';
 import { FolderStore } from '../../core/src/modules/organize/stores/folder';
 import { WorkspaceMembersStore } from '../../core/src/modules/permissions/stores/members';
+import { ShareDocsStore } from '../../core/src/modules/share-doc/stores/share-docs';
 import { getAFFiNEWorkspaceSchema } from '../../core/src/modules/workspace/global-schema';
 import { affineWorkspace } from './affine-workspace';
+import type { CommentOp } from './comment-content';
+import { coreAccess } from './core-access';
+import { PluginError } from './errors';
 import type { Workspace } from './workspace';
 
 export type FolderRow = {
@@ -55,6 +63,17 @@ export function coreOrganisation(source: Workspace) {
       CollectionStore['migrateCollectionInfo']
     >[0][];
   };
+  const ruleVersions = new WeakMap<object, string>();
+  function version(
+    stored: ReturnType<typeof storedCollections>[number],
+    rules: { filters: FilterParams[] }
+  ) {
+    const source = collections().ruleSource(stored, rules);
+    if (!source) return;
+    const token = ruleVersions.get(source) ?? crypto.randomUUID();
+    ruleVersions.set(source, token);
+    return token;
+  }
   const commentStore = (docId: string) =>
     scope.createEntity(DocCommentStore, {
       docId,
@@ -119,14 +138,16 @@ export function coreOrganisation(source: Workspace) {
 
     folders: {
       rows: (): FolderRow[] => database().db.folders.find(),
+      hasFolder: (id: string) =>
+        database().db.folders.get(id)?.type === 'folder',
       createFolder: (parentId: string | null, name: string, index: string) =>
         folders().createFolder(parentId, name, index),
-      addDoc(parentId: string, docId: string, index: string) {
-        folders().createLink(parentId, 'doc', docId, index);
-        // The store does not say which entry it made.
-        const rows = database().db.folders.find({ parentId, data: docId });
-        return rows[rows.length - 1].id;
-      },
+      addLink: (
+        parentId: string,
+        kind: 'doc' | 'tag' | 'collection',
+        targetId: string,
+        index: string
+      ) => folders().createLink(parentId, kind, targetId, index),
       rename: (id: string, name: string) => folders().renameNode(id, name),
       move: (id: string, parentId: string | null, index: string) =>
         folders().moveNode(id, parentId, index),
@@ -135,7 +156,8 @@ export function coreOrganisation(source: Workspace) {
     },
 
     collections: {
-      list: (): CollectionRow[] =>
+      has: (id: string) => storedCollections().some(item => item.id === id),
+      list: (versions = false): CollectionRow[] =>
         storedCollections().map(stored => {
           const { id, name, allowList, rules } =
             collections().migrateCollectionInfo(stored);
@@ -143,9 +165,58 @@ export function coreOrganisation(source: Workspace) {
             id,
             name: name ?? '',
             docIds: [...(allowList ?? [])],
-            filtered: !!rules?.filters.length,
+            filtered: !!rules?.filters?.length,
+            ...(versions ? { ruleVersion: version(stored, rules) } : {}),
           };
         }),
+      rules(id: string) {
+        const stored = storedCollections().find(row => row.id === id);
+        if (!stored) return;
+        const { rules, allowList } =
+          collections().migrateCollectionInfo(stored);
+        const revision = version(stored, rules);
+        if (!revision)
+          throw new PluginError(
+            'unavailable',
+            'Cannot read this collection expression'
+          );
+        return {
+          id,
+          version: revision,
+          filters: rules.filters,
+          manual: [...(allowList ?? [])],
+        };
+      },
+      setRules(id: string, filters: FilterParams[]) {
+        collections().updateCollectionInfo(id, { rules: { filters } });
+      },
+      waitForTitles: (signal: AbortSignal) =>
+        engine.indexer.waitForCompleted(signal),
+      async shared(signal: AbortSignal) {
+        const pages = await scope
+          .get(ShareDocsStore)
+          .getWorkspacesShareDocs(workspace.id, signal);
+        return new Set(pages.map(page => page.id));
+      },
+      preview(
+        filters: FilterParams[],
+        manual: string[],
+        next: (ids: string[]) => void,
+        fail: () => void,
+        immediate = false
+      ) {
+        const sub = scope
+          .get(CollectionRulesService)
+          .watchCollection(filters, manual, immediate)
+          .subscribe({
+            next: ({ groups, filterErrors }) => {
+              if (filterErrors.some(Boolean)) fail();
+              else next(groups.flatMap(group => group.items));
+            },
+            error: fail,
+          });
+        return () => sub.unsubscribe();
+      },
       create: (name: string, allowList: string[]) =>
         collections().createCollection({ name, allowList }),
       update: (id: string, changes: { name?: string; allowList?: string[] }) =>
@@ -173,6 +244,7 @@ export function coreOrganisation(source: Workspace) {
       },
     },
 
+    access: coreAccess(source),
     people: {
       me(): User | undefined {
         const account =
@@ -219,7 +291,7 @@ export function coreOrganisation(source: Workspace) {
         return schema && !!schema.model.isFlatData;
       },
       list: (docId: string, after?: string) =>
-        commentStore(docId).listComments({ after }),
+        commentStore(docId).listComments({ after, first: 100 }),
       subscribe(
         docId: string,
         next: () => void,
@@ -233,8 +305,9 @@ export function coreOrganisation(source: Workspace) {
       },
       /** The format of the comment editor, one paragraph for each line. */
       async content(
-        text: string,
-        preview?: string
+        lines: CommentOp[][],
+        preview?: string,
+        mode?: 'page' | 'edgeless'
       ): Promise<DocCommentContent> {
         const helper = scope.get(SnapshotHelper);
         const store = await helper.createStore();
@@ -243,19 +316,26 @@ export function coreOrganisation(source: Workspace) {
         if (!store || !note || !first?.text) {
           throw new Error('Could not write the comment');
         }
-        text.split(/\r\n|\r|\n/).forEach((line, index) => {
-          if (index === 0) {
-            first.text?.insert(line, 0);
-          } else {
-            const id = store.addBlock('affine:paragraph', {}, note);
-            store.getModelById(id)?.text?.insert(line, 0);
-          }
+        lines.forEach((line, index) => {
+          const paragraph =
+            index === 0
+              ? first
+              : store.getModelById(
+                  store.addBlock('affine:paragraph', {}, note)
+                );
+          if (!paragraph?.text) throw new Error('Missing comment paragraph');
+          for (const { insert, attributes } of line)
+            paragraph.text.insert(
+              insert,
+              paragraph.text.length,
+              attributes ?? {}
+            );
         });
         const snapshot = helper.getSnapshot(store);
         if (!snapshot) {
           throw new Error('Could not write the comment');
         }
-        return { snapshot, ...(preview && { preview }) };
+        return { snapshot, ...(preview && { preview }), ...(mode && { mode }) };
       },
       create: (docId: string, content: DocCommentContent) =>
         commentStore(docId).createComment({ content }),

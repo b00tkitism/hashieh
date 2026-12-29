@@ -250,6 +250,7 @@ const source = fixture(
   id,
   {
     platforms: ['desktop'],
+    sdkVersion: '1.1.0',
     capabilities: ['storage'],
   },
   {

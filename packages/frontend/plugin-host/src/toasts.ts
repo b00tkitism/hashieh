@@ -163,7 +163,7 @@ const buttons =
 const fields = `${buttons},input:not([type=hidden]),select,textarea,[contenteditable=true]`;
 
 /** What the user has to answer now: a dialog, a panel or a menu of the app. */
-const topDialog = () =>
+export const topDialog = () =>
   topModal() ??
   [
     ...document.querySelectorAll(
@@ -246,6 +246,7 @@ function createStack() {
   const style = document.createElement('style');
   const regions = { status: region('status'), alert: region('alert') };
   let announcing = 0;
+  const scoped = new Map<() => void, Element | undefined>();
   let watching = false;
   root.className = 'affine-ext-toasts';
   list.className = 'ext-toast-list';
@@ -431,6 +432,13 @@ function createStack() {
   const moves = ['scroll', 'transitionend', 'animationend', 'resize'];
   list.addEventListener('mouseleave', () => avoidSoon());
   const observer = new MutationObserver(() => {
+    if (scoped.size) {
+      const current = topDialog();
+      for (const [cancel, owner] of scoped) {
+        if (owner !== current) cancel();
+      }
+    }
+    if (!watching) return;
     place();
     avoidSoon();
   });
@@ -444,7 +452,7 @@ function createStack() {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['open'],
+        attributeFilter: ['open', 'data-state', 'aria-modal'],
       });
       window.visualViewport?.addEventListener('resize', viewChanged);
       window.visualViewport?.addEventListener('scroll', viewChanged);
@@ -491,22 +499,61 @@ function createStack() {
     settle,
     // Screen readers report changes to a region they already know, so one
     // that has just been added or moved needs a moment before its text.
-    announce(role: keyof typeof regions, message: string) {
-      announcing++;
+    announce(
+      role: keyof typeof regions,
+      message: string,
+      scope?: AnnouncementScope
+    ) {
       const line = document.createElement('div');
       line.textContent = message;
       show();
-      setTimeout(() => regions[role].append(line), 100);
-      setTimeout(() => {
+      announcing++;
+      let closed = false;
+      function cancel() {
+        if (closed) return;
+        closed = true;
+        clearTimeout(publish);
+        clearTimeout(expire);
+        scoped.delete(cancel);
         line.remove();
         announcing--;
         settle();
-      }, 5000);
+        scope?.released();
+      }
+      if (scope) scoped.set(cancel, scope.dialog);
+      const publish = setTimeout(() => {
+        if (scope && (scope.dialog !== topDialog() || !scope.current())) {
+          cancel();
+          return;
+        }
+        regions[role].append(line);
+      }, 100);
+      const expire = setTimeout(cancel, 5000);
+      return cancel;
     },
   };
 }
 
 let stack: ReturnType<typeof createStack> | undefined;
+
+type AnnouncementScope = {
+  dialog: Element | undefined;
+  current(): boolean;
+  released(): void;
+};
+
+/** Use the same live regions and dialog ownership as host notifications. */
+export function announceScoped(
+  priority: 'polite' | 'assertive',
+  message: string,
+  scope: AnnouncementScope
+) {
+  return (stack ??= createStack()).announce(
+    priority === 'assertive' ? 'alert' : 'status',
+    message,
+    scope
+  );
+}
 
 function check({ kind, durationMs, action }: NotifyOptions) {
   if (kind !== undefined && !Object.hasOwn(icons, kind)) {

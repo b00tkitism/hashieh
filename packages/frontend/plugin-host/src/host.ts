@@ -1,6 +1,7 @@
 import { I18n } from '@affine/i18n';
 import { satisfies } from 'semver';
 
+import { auditActivation, auditGrants } from './access-audit';
 import { Actions } from './actions';
 import { AIProposals } from './ai-proposals';
 import { AITools } from './ai-tools';
@@ -11,6 +12,7 @@ import { createContext } from './context';
 import { Decorations } from './decorations';
 import { DocMenus } from './doc-menus';
 import { EditorInput } from './editor-input';
+import { EditorInstances } from './editor-instances';
 import {
   errorText,
   type ErrorTexts,
@@ -19,8 +21,17 @@ import {
   storageError,
 } from './errors';
 import { ExtensionRegistry } from './extension-registry';
+import {
+  compatibility,
+  type FeatureOverrides,
+  featureOverrides,
+  supportsPlatform,
+} from './feature-compatibility';
+import { GlobalSearch } from './global-search';
 import { Grants } from './grants';
 import { followLanguage, localise } from './i18n';
+import { activateIsolated } from './isolated-host';
+import { prepareIsolated } from './isolated-package';
 import { copy, type Json } from './json';
 import { bounded, Lifetime, Signal } from './lifetime';
 import { dropLocal } from './local';
@@ -50,6 +61,7 @@ import { ErrorLog, isTransient } from './plugin-errors';
 import { PluginPreferences } from './preferences';
 import { pluginData, type PurgeOptions } from './purge';
 import { rememberRevoked, rememberWithdrawn, revokedIssue } from './revisions';
+import { scopedContext } from './scoped-notes';
 import type { IndexProvider } from './search';
 import { PluginSecrets } from './secrets';
 import { PluginEvents } from './services';
@@ -64,6 +76,10 @@ import { addStyle, notify } from './ui';
 import { UnsavedWork } from './unsaved-work';
 import { ViewRegistry } from './view-registry';
 import { WorkspaceBinding } from './workspace';
+import {
+  type OpenPolicyClient,
+  WorkspacePolicyGate,
+} from './workspace-extension-policy';
 
 type Command = Manifest['contributes']['commands'][number];
 
@@ -147,6 +163,30 @@ const removedKeys = [
 const startPhases = new Set(['load', 'configure', 'setup', 'activate']);
 
 export class Host {
+  readonly featureOverrides: FeatureOverrides;
+  featureCompatibility(names: readonly string[]) {
+    return compatibility(names, this.options.platform, this.featureOverrides);
+  }
+  clientCompatibility(manifest: Manifest) {
+    const support = this.featureCompatibility(manifest.requiredFeatures ?? []);
+    const { platform, version } = this.options;
+    if (!supportsPlatform(manifest.platforms, platform))
+      return {
+        ...support,
+        supported: false,
+        recovery: 'switch-platform' as const,
+      };
+    if (
+      support.supported &&
+      hostIssue(manifest, platform, version, this.featureOverrides)
+    )
+      return {
+        ...support,
+        supported: false,
+        recovery: 'update-client' as const,
+      };
+    return support;
+  }
   readonly actions = new Actions();
   readonly decorations = new Decorations();
   readonly entries = new Map<string, Entry>();
@@ -158,16 +198,19 @@ export class Host {
   readonly withdrawn = new Map<string, Entry>();
   readonly errors: ErrorTexts = [];
   readonly binding = new WorkspaceBinding();
+  readonly instances = new EditorInstances(this.binding);
   readonly updates = new Signal<void>();
   /** How often the list of plugins is open. */
   lists = 0;
   readonly listOpened = new Signal<void>();
   readonly editorUpdates = new Signal<void>();
+  readonly commandRemoved = new Signal<string>();
   readonly replayBlocks = new Signal<void>();
   revision = 0;
   editorRevision = 0;
   mountedEditors = 0;
   needsReload = false;
+  readonly globalSearch = new GlobalSearch();
   readonly providers = new Set<IndexProvider>();
   readonly providerUpdates = new Signal<void>();
   /** Notes whose plugin text the index has to ask for again, or all. */
@@ -203,7 +246,10 @@ export class Host {
   /** Approved plugins that were kept out, and the reason they show for it. */
   private readonly keptOut = new Map<Entry, string>();
   private readonly commands = new Map<string, Entry>();
-  private readonly handlers = new Map<string, Handler>();
+  private readonly handlers = new Map<
+    string,
+    { run: Handler; token: symbol }
+  >();
   /** What a starting plugin waits for, besides the plugins it requires. */
   private readonly waits = new Set<{ from: Entry; to: Entry }>();
   /** When activate() of a starting plugin was called. */
@@ -255,6 +301,7 @@ export class Host {
   private readonly repeat = new Set<() => void>();
 
   constructor(private readonly options: Options) {
+    this.featureOverrides = featureOverrides(options);
     this.shortcuts = new Shortcuts(options.storage);
     this.input = new EditorInput(this.binding, this.actions.selectionChanged);
     this.ai = new AITools(this, options);
@@ -285,6 +332,7 @@ export class Host {
           }
         },
         mayWrite: () => this.grants.has(entry, 'workspace.write'),
+        watchGrants: changed => this.grants.watch(entry, changed),
       })
     );
     this.preferences = new PluginPreferences(
@@ -301,7 +349,8 @@ export class Host {
         this.binding.accessChanged.emit();
         this.update();
       },
-      options.askPermission
+      options.askPermission,
+      auditGrants(this)
     );
     this.preferences.mayShare = entry =>
       this.grants.has(entry, 'workspace.write');
@@ -320,6 +369,65 @@ export class Host {
     this.binding.selected.subscribe(() => {
       this.fire('onDoc').catch(console.error);
     });
+  }
+
+  private readonly suspended = new WeakSet<Entry>();
+  private startupAwaitingPolicy = false;
+
+  useWorkspacePolicy(open: OpenPolicyClient) {
+    const gate = new WorkspacePolicyGate(this.storage, open, () => {
+      if (gate.mode === 'ready') {
+        for (const entry of this.entries.values()) {
+          if (
+            (isEnabled(entry.status) ||
+              (entry.status === 'discovered' &&
+                entry.source.installed &&
+                entry.source.enabled)) &&
+            gate.decision(entry.manifest) === 'restrict'
+          ) {
+            // An import in flight still has status 'discovered'. Normal
+            // dependent teardown visits enabled renderers only.
+            for (const other of this.dependents(entry.manifest.id, true)) {
+              if (
+                other.status === 'discovered' &&
+                other.source.installed &&
+                other.source.enabled
+              )
+                this.block(other, entry);
+            }
+            this.suspended.add(entry);
+            this.stop(entry, 'pending reload');
+          }
+        }
+      }
+      if (gate.workspace && gate.allowsView && this.startupAwaitingPolicy) {
+        this.startupAwaitingPolicy = false;
+        queueMicrotask(() => {
+          this.fire('onStartup').catch(console.error);
+        });
+      }
+      this.update();
+    });
+    this.binding.policy = gate;
+    return gate;
+  }
+
+  policySuspended(entry: Entry) {
+    return entry.status === 'pending reload' && this.suspended.has(entry);
+  }
+
+  private policyIssue(manifest: Manifest) {
+    const gate = this.binding.policy;
+    if (!gate) return;
+    if (
+      gate.mode === 'checking' ||
+      gate.mode === 'offline' ||
+      gate.mode === 'unavailable'
+    )
+      return I18n[`com.affine.plugins.workspace-extensions.${gate.mode}`]();
+    if (gate.decision(manifest) === 'restrict')
+      return I18n['com.affine.plugins.workspace-extensions.blocked']();
+    return;
   }
 
   /** Reads the texts of plugins again in the current language. */
@@ -353,6 +461,10 @@ export class Host {
   }
 
   /** Local storage for what this device knows about its plugins. */
+  get aiAdapter() {
+    return this.options.ai;
+  }
+
   get storage() {
     return this.options.storage;
   }
@@ -665,7 +777,13 @@ export class Host {
     deadline: number
   ) {
     const { platform, version } = this.options;
-    const { order, failures } = resolvePlugins(candidates, platform, version);
+    const { order, failures } = resolvePlugins(
+      candidates,
+      platform,
+      version,
+      undefined,
+      this.featureOverrides
+    );
     for (const [id, reason] of failures) {
       const entry = this.requireEntry(id);
       const provider = this.failedProvider(entry);
@@ -798,6 +916,7 @@ export class Host {
     const { commands, views, slots, aiTools, blockFlavours, inlineAttributes } =
       manifest.contributes;
     return (
+      manifest.tier !== 'isolated' &&
       !blockFlavours.length &&
       !inlineAttributes.length &&
       !!(
@@ -876,12 +995,26 @@ export class Host {
       phase,
       () =>
         timings.measure('load', () =>
-          bounded(() => source.load(lifetime.signal), this.timeoutFor(entry))
+          bounded<Plugin>(
+            () =>
+              manifest.tier === 'isolated'
+                ? prepareIsolated(this, entry, lifetime.signal)
+                : source.load(lifetime.signal),
+            this.timeoutFor(entry)
+          )
         )
     );
     if (lifetime.disposed || entry.lifetime !== lifetime) {
       return;
     }
+    if (
+      manifest.capabilities.includes('notes.scoped') &&
+      (plugin.configure || plugin.migrateSettings)
+    )
+      throw new PluginError(
+        'invalid',
+        'Scoped note commands cannot configure services or migrate settings'
+      );
     entry.plugin = plugin;
     this.rememberSetup(entry, plugin);
     return plugin;
@@ -949,6 +1082,17 @@ export class Host {
   ) {
     const { manifest, lifetime, source } = entry;
     const { id } = manifest;
+    // Development reloads and re-enabling a plugin can enter here directly.
+    const unavailable = hostIssue(
+      manifest,
+      this.options.platform,
+      this.options.version,
+      this.featureOverrides
+    );
+    if (unavailable) {
+      this.keepOut(entry, unavailable);
+      return;
+    }
     let step = 'load';
     try {
       let postpone = false;
@@ -977,6 +1121,7 @@ export class Host {
         return;
       }
       await files;
+      if (lifetime.disposed || entry.lifetime !== lifetime) return;
       lifetime.assertActive();
       if (manifest.contributes.settings) {
         if (!source.schema) {
@@ -1062,7 +1207,7 @@ export class Host {
       entry.status = 'configured';
       this.observeWhileEnabled();
     } catch (error) {
-      if (entry.lifetime === lifetime) {
+      if (entry.lifetime === lifetime && !lifetime.disposed) {
         // Someone else owns the ID, which says nothing about this plugin's code.
         const conflict =
           error instanceof PluginError && error.code === 'conflict';
@@ -1147,11 +1292,12 @@ export class Host {
       );
     }
     const disconnect = this.connect(entry, command);
-    this.handlers.set(id, run as Handler);
+    this.handlers.set(id, { run: run as Handler, token: Symbol() });
     this.update();
     return entry.lifetime.add(() => {
       disconnect();
       this.handlers.delete(id);
+      this.commandRemoved.emit(id);
       this.update();
     }, 'command');
   }
@@ -1223,6 +1369,14 @@ export class Host {
       }
       return;
     }
+    if (event === 'onStartup' && this.binding.policy) {
+      const gate = this.binding.policy;
+      if (gate.mode === 'checking') await gate.settled();
+      if (!gate.allowsView) {
+        this.startupAwaitingPolicy = true;
+        return;
+      }
+    }
     const ids = [...this.entries.values()]
       .filter(
         entry =>
@@ -1290,9 +1444,18 @@ export class Host {
     if (!this.running) {
       throw new PluginError('unavailable', 'Plugin host has not started');
     }
+    const gate = this.binding.policy;
+    if (gate?.mode === 'checking') await gate.settled();
     const entry = this.entries.get(id);
     if (!entry || !isEnabled(entry.status)) {
       throw new PluginError('unavailable', `${id} unavailable`);
+    }
+    gate?.assert(entry.manifest);
+    if (!this.clientCompatibility(entry.manifest).supported) {
+      throw new PluginError(
+        'unavailable',
+        `${id} requires a compatible client`
+      );
     }
     if (entry.pending) {
       return entry.pending;
@@ -1321,6 +1484,8 @@ export class Host {
             entry.timings.measure('activate', () =>
               bounded(() => {
                 this.begun.set(entry, performance.now());
+                if (entry.manifest.tier === 'isolated')
+                  return activateIsolated(this, entry, this.options);
                 return entry.plugin?.activate?.(this.context(entry));
               }, this.timeoutFor(entry))
             )
@@ -1341,6 +1506,7 @@ export class Host {
         // convert its data hears of the update again.
         if (!this.isShared) {
           this.preferences.recordActivation(entry);
+          auditActivation(this, entry);
         }
         this.update();
         return result;
@@ -1429,6 +1595,13 @@ export class Host {
 
   context(entry: Entry) {
     entry.lifetime.assertActive();
+    if (entry.manifest.tier === 'isolated')
+      throw new PluginError(
+        'permission_denied',
+        'An isolated program has no in-page context'
+      );
+    if (entry.manifest.capabilities.includes('notes.scoped'))
+      return scopedContext(this, entry, this.options);
     return createContext(this, entry, this.options, this.preferences);
   }
 
@@ -1436,8 +1609,12 @@ export class Host {
     if (this.commands.get(id) !== entry || this.handlers.has(id)) {
       throw new PluginError('invalid', `Duplicate or undeclared command ${id}`);
     }
-    this.handlers.set(id, handler);
-    return entry.lifetime.add(() => this.handlers.delete(id), 'command');
+    this.handlers.set(id, { run: handler, token: Symbol() });
+    return entry.lifetime.add(() => {
+      this.handlers.delete(id);
+      this.commandRemoved.emit(id);
+      if (this.actions.extras.groups.size) this.actions.redraw.emit();
+    }, 'command');
   }
 
   /** Start the plugin that owns a command, which can take a while. */
@@ -1456,6 +1633,11 @@ export class Host {
     await this.startOwner(id, () => this.activate(owner.manifest.id));
     return this.runHandler(owner, id, args);
   };
+
+  /** Distinguish two registrations of the same manifest command or function. */
+  commandRegistration(id: string) {
+    return this.handlers.get(id)?.token;
+  }
 
   commandOwner(id: string) {
     return this.commands.get(id);
@@ -1563,7 +1745,7 @@ export class Host {
   }
 
   async runHandler(owner: Entry, id: string, args: unknown[]) {
-    const handler = this.handlers.get(id);
+    const handler = this.handlers.get(id)?.run;
     if (!handler) {
       throw new PluginError('unavailable', `No handler for ${id}`);
     }
@@ -1584,6 +1766,7 @@ export class Host {
     return this.enqueue(async () => {
       const entry = this.requireEntry(id);
       const saved = this.options.storage.getItem(`enabled:${id}`);
+      this.binding.policy?.assert(entry.manifest, true);
       if (this.options.managementOnly && !entry.source.installed) {
         throw new PluginError('unavailable', 'Plugins are off');
       }
@@ -1984,7 +2167,13 @@ export class Host {
     // One that failed or waits for a reload still gets its IDs at the next
     // start, so it counts until the user disables it. If a running plugin has
     // them now, only that one counts.
-    const claimed = [...candidates.values()].filter(({ id }) => {
+    const claimed = [...candidates.values()].filter(candidate => {
+      const { id } = candidate;
+      if (
+        candidate.requiredFeatures &&
+        !this.featureCompatibility(candidate.requiredFeatures).supported
+      )
+        return false;
       const entry = this.requireEntry(id);
       const { manifest, source, status } = entry;
       return (
@@ -1999,7 +2188,8 @@ export class Host {
       candidates,
       platform,
       version,
-      claimed
+      claimed,
+      this.featureOverrides
     );
     for (const id of order) {
       const { dependencies } = candidates.get(id) ?? { dependencies: {} };
@@ -2026,6 +2216,12 @@ export class Host {
           id,
           I18n[`com.affine.plugins.publisher.${source.publisherIssue}`]()
         );
+      }
+    }
+    if (this.binding.policy) {
+      for (const [id, manifest] of candidates) {
+        const issue = this.policyIssue(manifest);
+        if (issue) failures.set(id, issue);
       }
     }
     return failures;
@@ -2055,6 +2251,7 @@ export class Host {
       ) {
         throw new Error('Plugin changed. Reload to retry.');
       }
+      this.binding.policy?.assert(next.manifest, true);
       this.checkRelated(next.manifest);
       const issue = next.issue ?? this.revisionIssues(id, next.manifest)[0];
       if (issue) {
@@ -2221,10 +2418,11 @@ export class Host {
     const issues = targets.flatMap(({ id, enable, manifest, alternate }) => {
       const { source } = this.requireEntry(id);
       const issue =
+        this.policyIssue(manifest) ??
         alternate?.issue ??
         (enable || (!alternate && source.revoked)
           ? failures.get(id)
-          : hostIssue(manifest, platform, version));
+          : hostIssue(manifest, platform, version, this.featureOverrides));
       return issue ? [`${manifest.name}: ${issue}`] : [];
     });
     const broken: BrokenDependent[] = [];
@@ -2399,12 +2597,21 @@ export class Host {
     );
     try {
       for (const { id, enable, entry, alternate } of items) {
+        this.binding.policy?.assert(
+          alternate?.manifest ?? entry.manifest,
+          true
+        );
         if (alternate) {
           alternate.save?.(enable);
         } else {
           await this.options.setEnabled?.(id, enable, entry.source);
         }
       }
+      for (const { entry, alternate } of items)
+        this.binding.policy?.assert(
+          alternate?.manifest ?? entry.manifest,
+          true
+        );
     } catch (error) {
       // Remove everything first, so that the rest fits again.
       for (const [key] of before) {
@@ -2508,7 +2715,9 @@ export class Host {
     return (
       this.changedRevisions.size > 0 ||
       [...this.entries.values()].some(
-        ({ status }) => status === 'pending reload'
+        entry =>
+          entry.status === 'pending reload' &&
+          !(this.policySuspended(entry) && this.policyIssue(entry.manifest))
       )
     );
   }
@@ -2592,7 +2801,15 @@ export class Host {
       }
       this.options.storage.removeItem(`pin:${id}`);
     }
+    this.binding.policy?.assert(entry.manifest, true);
     await this.options.setEnabled?.(id, true, entry.source);
+    try {
+      this.binding.policy?.assert(entry.manifest, true);
+    } catch (error) {
+      if (saved === null || saved === undefined) this.storage.removeItem(key);
+      else this.storage.setItem(key, saved);
+      throw error;
+    }
     this.approve(entry);
     await this.launch([entry]);
   }
@@ -2635,6 +2852,8 @@ export class Host {
       ) {
         return;
       }
+      if (source.installed && source.enabled)
+        this.binding.policy?.assert(manifest, true);
       active = entry.status === 'active';
       this.dispose(entry);
       replaced = this.createEntry(source, manifest);
@@ -2709,6 +2928,8 @@ export class Host {
 
   private async restart(entry: Entry) {
     const { timings, problems, manifest } = entry;
+    this.binding.policy?.assert(manifest, true);
+    this.suspended.delete(entry);
     entry.reason = undefined;
     entry.lifetime = new Lifetime(timings, manifest.id, problems);
     entry.status = 'discovered';
@@ -2803,6 +3024,8 @@ export class Host {
 
   clearDeviceData(id: string) {
     this.checkDecision(this.requireKnown(id), true);
+    this.grants.forgetFolders(id);
+    this.grants.forgetDrafts(id);
     this.preferences.clearDeviceData(id);
     this.guard.forget(id).catch(console.warn);
   }

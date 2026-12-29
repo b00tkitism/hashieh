@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 const coordinate = z.number().finite();
 const size = coordinate.positive();
-const bounds = z.tuple([coordinate, coordinate, size, size]);
+export const bounds = z.tuple([coordinate, coordinate, size, size]);
 const point = z.tuple([coordinate, coordinate]);
 const label = z.string().max(16384);
 const id = z.string().min(1);
@@ -140,6 +140,80 @@ const brush = z
     ...place,
   })
   .strict();
+const highlighter = brush.extend({ kind: z.literal('highlighter') });
+const clean = (value: string) => !/[\0\ud800-\udfff]/u.test(value);
+const edgelessText = z
+  .object({
+    kind: z.literal('edgeless-text'),
+    bounds,
+    text: label
+      .refine(value => clean(value) && value.split('\n').length <= 256)
+      .optional(),
+    latex: z
+      .string()
+      .min(1)
+      .max(10000)
+      .refine(value => !!value.trim() && clean(value))
+      .optional(),
+    children: ids.optional(),
+    wrap: z.boolean().optional(),
+    style: z
+      .object({ color: writing.color, textAlign: writing.textAlign })
+      .strict()
+      .optional(),
+    ...turned,
+    ...place,
+  })
+  .strict();
+export const embedFlavour = z.enum([
+  'affine:bookmark',
+  'affine:embed-linked-doc',
+  'affine:embed-synced-doc',
+  'affine:embed-github',
+  'affine:embed-youtube',
+  'affine:embed-figma',
+  'affine:embed-loom',
+  'affine:embed-iframe',
+  'affine:embed-html',
+]);
+// Only placement is synchronous. Reading or changing a source goes through
+// the same fresh access checks and host review as a native page embed.
+const embed = z
+  .object({
+    kind: z.literal('embed'),
+    flavour: embedFlavour,
+    bounds,
+    ...turned,
+    ...place,
+  })
+  .strict();
+const attachment = z
+  .object({
+    kind: z.literal('attachment'),
+    bounds,
+    sourceId: id.max(512).refine(clean),
+    name: id
+      .max(1000)
+      .refine(
+        value =>
+          !!value.trim() &&
+          clean(value) &&
+          !/[\\/\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(value)
+      ),
+    caption: z.string().max(10000).refine(clean).optional(),
+    size: z.number().int().nonnegative().safe().optional(),
+    mime: id.max(256).refine(clean).optional(),
+    ...turned,
+    ...place,
+  })
+  .strict();
+export const attachmentInfo = attachment.pick({
+  sourceId: true,
+  name: true,
+  caption: true,
+  size: true,
+  mime: true,
+});
 export type MapNode = { id?: string; text: string; children?: MapNode[] };
 const mapNode: z.ZodType<MapNode> = z.lazy(() =>
   z
@@ -201,6 +275,10 @@ export const schema = z.discriminatedUnion('kind', [
   connector,
   group,
   brush,
+  highlighter,
+  edgelessText,
+  embed,
+  attachment,
   mindmap,
   note,
   custom,
@@ -223,6 +301,10 @@ export const patchSchema = z.discriminatedUnion('kind', [
   connector.partial().required(keep),
   group.partial().required(keep),
   brush.partial().required(keep),
+  highlighter.partial().required(keep),
+  edgelessText.partial().required(keep),
+  embed.partial().required(keep),
+  attachment.partial().required(keep),
   mindmap.partial().required(keep),
   note.partial().required(keep),
   custom
@@ -242,13 +324,17 @@ export const removal = z
   .strict();
 export type Removal = z.infer<typeof removal>;
 
-const kinds = [
+export const kinds = [
   'shape',
   'text',
   'frame',
   'connector',
   'group',
   'brush',
+  'highlighter',
+  'edgeless-text',
+  'embed',
+  'attachment',
   'mindmap',
   'note',
   'custom',
@@ -277,7 +363,7 @@ export type Arrangement = z.infer<typeof arrangement>;
 
 export const renderSchema = z
   .object({
-    ids: z.array(z.string()).optional(),
+    ids: z.array(z.string()).min(1).max(128).optional(),
     bounds: bounds.optional(),
     format: z.enum(['png', 'svg', 'pdf']).optional(),
     scale: z.number().positive().max(16).optional(),

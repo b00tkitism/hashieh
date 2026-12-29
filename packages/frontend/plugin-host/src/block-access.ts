@@ -81,7 +81,11 @@ export function blockAccess(
     return block;
   };
   const text = (id: string) => {
-    const content = get(id).get('prop:text');
+    const block = get(id);
+    if (block.get('sys:flavour') === 'affine:callout') {
+      throw new PluginError('invalid', 'Edit the paragraph inside the callout');
+    }
+    const content = block.get('prop:text');
     if (!(content instanceof Y.Text)) {
       throw new PluginError('invalid', 'Block has no text');
     }
@@ -95,6 +99,12 @@ export function blockAccess(
     return list.toArray() as string[];
   };
   const tree = () => BlockTree.of(blocks);
+  // Concurrent moves can leave more than one parent. A page parent must
+  // not grant direct source edits to a card still on the whiteboard.
+  const onSurface = (id: string) =>
+    tree()
+      .parentsOf(id)
+      .some(key => blocks.get(key)?.get('sys:flavour') === 'affine:surface');
   const isBelowPage = (id: string, accept?: (id: string) => boolean) => {
     const page = tree().page ?? active()?.store.root?.id;
     return page !== undefined && tree().isIn(id, page, accept);
@@ -195,6 +205,11 @@ export function blockAccess(
     if (holder === undefined) {
       throw new PluginError('not_found', 'Source block removed');
     }
+    if (get(holder).get('sys:flavour') === 'affine:surface')
+      throw new PluginError(
+        'invalid',
+        'Use canvas operations for whiteboard elements'
+      );
     const index = children(holder).indexOf(anchor);
     const isBlank =
       get(anchor).get('sys:flavour') === 'affine:paragraph' &&
@@ -215,6 +230,11 @@ export function blockAccess(
     const { store } = writable();
     // A custom block moves together with the hidden paragraph around it.
     const moved = store.getMirrorId(id) ?? id;
+    if (onSurface(moved) || get(to).get('sys:flavour') === 'affine:surface')
+      throw new PluginError(
+        'invalid',
+        'Use canvas operations for whiteboard elements'
+      );
     assertEditable(id);
     if (!isReachable(moved)) {
       throw new PluginError('unavailable', 'The block has no place');
@@ -248,6 +268,7 @@ export function blockAccess(
     text,
     children,
     parent,
+    onSurface,
     writable,
     container,
     position,

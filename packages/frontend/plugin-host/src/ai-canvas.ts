@@ -350,7 +350,9 @@ function prepareElements(
         element
           ? {
               ...element,
-              ...(element.kind === 'unsupported' ? block : {}),
+              ...(['unsupported', 'attachment', 'embed'].includes(element.kind)
+                ? block
+                : {}),
               ...(children ? { children } : {}),
             }
           : (block ?? null),

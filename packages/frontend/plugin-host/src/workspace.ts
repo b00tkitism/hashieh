@@ -4,13 +4,18 @@ import type * as Y from 'yjs';
 
 import type { ActiveEditor, BlockEditor } from './block-access';
 import { ToolRegistry } from './canvas-tool';
+import type { backlinkViewer } from './core-backlinks';
 import type { CoreDocuments } from './core-documents';
 import type { CoreOrganisation } from './core-organisation';
 import type { UserData } from './core-user-data';
 import { rememberWrites } from './delivery';
+import type { DesktopBackupAdapter } from './desktop-backup-adapter';
 import { ClosedNotes } from './doc-store';
 import { PluginError } from './errors';
+import type { ReadwiseAdapter } from './integrations-native';
 import { Lifetime, Signal } from './lifetime';
+import type { NativeCommandAdapter } from './native-command-adapter';
+import type { PreviewAdapter } from './native-preview-adapter';
 import {
   type Cause,
   causeOf,
@@ -20,6 +25,7 @@ import {
 } from './observe';
 import { OrphanCleanup, removeOrphans } from './orphans';
 import { followHistory } from './records';
+import type { SettingsPage } from './settings-navigation';
 import { isTextRoot } from './shared-text';
 import {
   attachHistory,
@@ -27,6 +33,13 @@ import {
   transact,
   type TransactOptions,
 } from './transactions';
+import type { LayoutAdapter } from './workbench-layout-types';
+import type { WorkbenchAdapter } from './workbench-navigation';
+import type { WorkspacePolicyGate } from './workspace-extension-policy';
+import type {
+  WorkspaceJump,
+  WorkspaceLifecycleAdapter,
+} from './workspace-lifecycle-adapter';
 
 export type { Change } from './observe';
 
@@ -37,6 +50,7 @@ export type KnownWorkspace = WorkspaceInfo & {
 };
 /** Where a note opens. A block or a mode only applies to that note. */
 export type OpenTarget = {
+  commentId?: string;
   blockId?: string;
   at?: 'active' | 'beside' | 'new-tab';
   mode?: 'page' | 'edgeless';
@@ -131,6 +145,7 @@ export type Workspace = {
       isCreatingDoc?(id: string): boolean;
       /** What this page has done with a loaded note, known at once. */
       localState?(id: string): {
+        localError?: DocState['localError'];
         ready: boolean;
         loaded?: boolean;
         updating: boolean;
@@ -228,7 +243,30 @@ export class WorkspaceBinding {
   readonly tools = new ToolRegistry();
   /** Every editor on screen that shows this note, the one in use first. */
   editors?: (doc: Y.Doc) => Store[];
+  desktopBackups?: () => DesktopBackupAdapter;
+  jumpWorkspace?: WorkspaceJump;
+  workspaceLifecycle?: () => WorkspaceLifecycleAdapter;
+  /** Install a separate native guard cache for a retained source workspace. */
+  bindSourcePermissions?: (source: WorkspaceBinding) => void;
+  workbench?: () => WorkbenchAdapter;
+  nativeCommand?: () => NativeCommandAdapter;
+  preview?: () => PreviewAdapter;
+  paneLayout?: () => LayoutAdapter;
+  readwise?: () => ReadwiseAdapter;
+  openSettingsPage?: (page: SettingsPage, guard: () => void) => void;
+  waitForNavigation?: (signal: AbortSignal) => Promise<void>;
   openDoc?: (docId: string, target?: OpenTarget) => void;
+  openAttachment?: (
+    docId: string,
+    blockId: string,
+    viewer: 'image' | 'pdf',
+    check: () => void,
+    signal: AbortSignal,
+    authorize: () => Promise<void>
+  ) => Promise<void>;
+  uncoverAttachmentSource?: () => void;
+  nativeFind?: () => Promise<(query: string) => void>;
+  backlinkViewer?: () => Promise<typeof backlinkViewer>;
   /** The app's services for notes, tags and properties. */
   documents?: (workspace: Workspace) => CoreDocuments;
   /** The app's services for journals, folders, people and comments. */
@@ -245,6 +283,8 @@ export class WorkspaceBinding {
   access?: {
     /** The last answer. An old refusal is checked again in the background. */
     known(workspace: Workspace, id: string): { read: Access; write: Access };
+    /** Current cached copy right, for detecting changes during a fresh check. */
+    copy?(workspace: Workspace, id: string): Access;
     /**
      * Check a note, or the workspace itself, in the background, unless that was
      * done recently.
@@ -278,7 +318,8 @@ export class WorkspaceBinding {
   permission?: (
     workspace: Workspace,
     action: string,
-    id?: string
+    id?: string,
+    mode?: 'fresh'
   ) => Promise<boolean | undefined>;
   /**
    * Whether the account is an owner or admin right now. Undefined without an
@@ -371,7 +412,45 @@ export class WorkspaceBinding {
     };
   }
 
+  private readonly removals = new Map<
+    string,
+    { session: AbortSignal; pending?: Change }
+  >();
+
+  // A list update from storage or sync can arrive before the operation's
+  // acknowledgement. Attribute only a confirmed deletion to the requester.
+  trackRemoval(docId: string, plugin: string) {
+    const current = this.removals.get(docId);
+    if (current && !current.session.aborted) {
+      throw new PluginError('busy', 'Deletion is still in progress');
+    }
+    const attempt: { session: AbortSignal; pending?: Change } = {
+      session: this.session,
+    };
+    this.removals.set(docId, attempt);
+    return (confirmed: boolean) => {
+      if (this.removals.get(docId) !== attempt) return;
+      this.removals.delete(docId);
+      const event = attempt.pending;
+      if (event && !attempt.session.aborted) {
+        this.changes.emit(
+          confirmed ? { ...event, source: 'plugin', origin: plugin } : event
+        );
+      }
+    };
+  }
+
   private readonly report = (change: Change) => {
+    const attempt = this.removals.get(change.docId);
+    if (
+      change.kind === 'deleted' &&
+      attempt &&
+      !attempt.session.aborted &&
+      !attempt.pending
+    ) {
+      attempt.pending = change;
+      return;
+    }
     // The last one, because a short call can run while a longer one waits.
     const origin = [...this.authors].findLast(
       ({ ids, kind }) =>
@@ -544,7 +623,48 @@ export class WorkspaceBinding {
       : undefined;
   }
 
+  /** The shell can switch tabs while a cloud policy lookup is in flight.
+   * Keep the latest requested view independent of what a plugin can see. */
+  policy?: WorkspacePolicyGate;
+  readonly displayedChanged = new Signal<void>();
+  private desired?: {
+    workspace: Workspace;
+    activeDocId?: string;
+    readOnly: boolean;
+    reason?: ReadonlyReason;
+  };
+  get displayedWorkspace() {
+    return this.policy ? this.desired?.workspace : this.workspace;
+  }
+  get displayedDocId() {
+    return this.policy ? this.desired?.activeDocId : this.activeDocId;
+  }
   set(
+    workspace?: Workspace,
+    activeDocId?: string,
+    readOnly = false,
+    reason?: ReadonlyReason
+  ) {
+    if (!this.policy) {
+      this.bind(workspace, activeDocId, readOnly, reason);
+      return;
+    }
+    const view = workspace
+      ? { workspace, activeDocId, readOnly, reason }
+      : undefined;
+    const previous = this.desired?.workspace;
+    this.desired = view;
+    this.policy.show(workspace, allowed => {
+      if (view !== this.desired) return;
+      if (allowed && view)
+        this.bind(view.workspace, view.activeDocId, view.readOnly, view.reason);
+      else this.bind();
+    });
+    if (previous !== workspace && view === this.desired)
+      this.displayedChanged.emit();
+  }
+
+  private bind(
     workspace?: Workspace,
     activeDocId?: string,
     readOnly = false,

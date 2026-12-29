@@ -4,8 +4,9 @@ import { useEffect, useId, useRef, useState } from 'react';
 
 import { errorText } from './errors';
 import type { Host } from './host';
-import type { Json } from './json';
+import { type Json, stableText } from './json';
 import { Lifetime } from './lifetime';
+import type { RegisteredSection } from './settings-navigation';
 import { settingOf } from './settings-schema';
 import { notify } from './ui';
 
@@ -24,6 +25,7 @@ type Field = {
 };
 
 type Edit = {
+  original?: string;
   value: Json | undefined;
   /** What the user typed, if it is not a value yet. */
   text?: string;
@@ -276,7 +278,9 @@ export function SettingsForm({
   runtime,
   id,
   schema,
+  section,
 }: {
+  section?: RegisteredSection;
   runtime: Host;
   id: string;
   schema: Record<string, unknown>;
@@ -344,8 +348,11 @@ export function SettingsForm({
 
   function findProblems() {
     const found: Record<string, string> = {};
-    for (const [key, { problem }] of Object.entries(edits)) {
-      if (problem) {
+    const latest = section ? runtime.settings(id, false) : undefined;
+    for (const [key, { problem, original }] of Object.entries(edits)) {
+      if (latest && stableText(latest[key]) !== original) {
+        found[key] = t['com.affine.plugins.setting.changed-elsewhere']();
+      } else if (problem) {
         found[key] = problem;
       }
     }
@@ -369,6 +376,10 @@ export function SettingsForm({
   }
 
   async function save() {
+    if (section && !section.valid()) {
+      notify(t['com.affine.plugins.unavailable']());
+      return;
+    }
     const found = findProblems();
     setProblems(found);
     const first = shown.find(([key]) => found[key]);
@@ -408,7 +419,8 @@ export function SettingsForm({
         }
       }}
     >
-      {runtime.binding.current &&
+      {!section &&
+        runtime.binding.current &&
         entry &&
         runtime.grants.has(entry, 'workspace.write') && (
           <label>
@@ -476,7 +488,16 @@ export function SettingsForm({
                   solved(key);
                   setEdits(previous => ({
                     ...previous,
-                    [key]: { value, text, problem },
+                    [key]: {
+                      value,
+                      text,
+                      problem,
+                      ...(section && {
+                        original: previous[key]
+                          ? previous[key].original
+                          : stableText(saved[key]),
+                      }),
+                    },
                   }));
                 }}
               />
@@ -485,6 +506,18 @@ export function SettingsForm({
               <p id={at + ':problem'} role="alert">
                 {problem}
               </p>
+            )}
+            {section && problem && edits[key] && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEdits(({ [key]: _old, ...rest }) => rest);
+                  solved(key);
+                  document.getElementById(at)?.focus();
+                }}
+              >
+                {t['com.affine.plugins.setting.use-current']()}
+              </button>
             )}
             {field.description && (
               <small id={at + ':help'}>{field.description}</small>

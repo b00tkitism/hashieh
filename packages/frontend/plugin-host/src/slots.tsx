@@ -4,6 +4,8 @@ import { errorText } from './errors';
 import { MountPoint } from './mount';
 import { isEnabled, type SlotRegistration } from './plugin';
 import { host, usePluginRevision } from './runtime';
+import { sidebarRegistry } from './sidebar-tree';
+import { SidebarTrees } from './sidebar-tree-view';
 
 function SlotMount({
   entry,
@@ -81,6 +83,7 @@ export function PluginSlot({
   }
   return (
     <>
+      {id === 'app.sidebar' && !owner && !only && <SidebarTrees host={host} />}
       {[...host.slots].map(([key, entry]) =>
         entry.slot === id &&
         (!owner || entry.owner.manifest.id === owner) &&
@@ -94,6 +97,13 @@ export function PluginSlot({
 
 export function usePluginSlot(id: string) {
   usePluginRevision();
+  if (
+    id === 'app.sidebar' &&
+    host &&
+    !host.isShared &&
+    sidebarRegistry(host).trees.size
+  )
+    return true;
   return (
     !!host &&
     [...host.entries.values()].some(

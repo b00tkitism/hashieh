@@ -168,6 +168,7 @@ async function settings(t, commands, platform = 'Linux x86_64') {
   return {
     el,
     keys,
+    refresh: () => user(() => keys.changed.emit()),
     button,
     click: name => user(() => button(name).click()),
     press: init =>
@@ -257,4 +258,39 @@ test('an update with other default keys leaves the choice of the user alone', as
     const after = await shortcuts(storage);
     assert.equal(after.of(review('Alt+Shift+R')), chosen ?? undefined);
   }
+});
+
+test('system shortcuts can be reassigned from a non-Latin layout and removed without changing local keys', async t => {
+  for (const [platform, event, expected] of [
+    ['Linux', { ctrlKey: true, key: 'ز', code: 'KeyC' }, '$mod+Alt+Shift+C'],
+    ['MacIntel', { metaKey: true, key: 'Å', code: 'KeyA' }, '$mod+Alt+Shift+A'],
+  ])
+    await t.test(platform, async t => {
+      const row = command('a', 'F2');
+      const { keys, refresh, click, press, button } = await settings(
+        t,
+        [row],
+        platform
+      );
+      const reassigned = [];
+      keys.system.set(row.id, {
+        keybinding: '$mod+Shift+F8',
+        reassign: async value => {
+          reassigned.push(value);
+          return 'cancelled';
+        },
+        dispose() {
+          keys.system.delete(row.id);
+          keys.changed.emit();
+        },
+      });
+      await refresh();
+      await click('change-for global · Do a');
+      await press({ ...event, shiftKey: true, altKey: true });
+      assert.deepEqual(reassigned, [expected]);
+      assert.equal(keys.system.get(row.id).keybinding, '$mod+Shift+F8');
+      await click('remove-for global · Do a');
+      assert(!button('remove-for global · Do a'));
+      assert.equal(keys.of(row), 'F2');
+    });
 });

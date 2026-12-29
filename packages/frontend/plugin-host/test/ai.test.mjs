@@ -142,9 +142,23 @@ test('AI install/update permission descriptions expose data transfer, quota and 
   );
   const { capability } = await loadModule('../src/manifest.ts');
   for (const key of capability.options) {
-    const [read, item] = permissionTexts({ ...after, capabilities: [key] });
-    assert.equal(read.permission, 'read');
-    assert.match(read.text, /sees all notes on this device/);
+    const [read, item] = permissionTexts({
+      ...after,
+      capabilities: key === 'notes.scoped' ? ['notes.read', key] : [key],
+    });
+    if (key === 'notes.scoped') {
+      assert.equal(read.permission, 'notes.read');
+      assert.equal(read.name, 'Read approved notes');
+      assert.match(
+        read.text,
+        /plain text.*approved scope.*extensions you trust/i
+      );
+      assert.equal(item.name, 'Approve access to notes');
+      assert.match(item.text, /approved notes.*actions.*15 minutes.*switch/);
+    } else {
+      assert.equal(read.permission, 'read');
+      assert.match(read.text, /sees all notes on this device/);
+    }
     // A short name for people, and one sentence that says what it allows.
     assert.match(item.name, /^[A-Z][A-Za-z ]{4,30}$/);
     assert.match(item.text, /^[A-Z][^.]{20,}\.$/);

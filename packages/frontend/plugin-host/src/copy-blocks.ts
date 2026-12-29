@@ -1,5 +1,10 @@
 import * as Y from 'yjs';
 
+import {
+  anchorNamespace,
+  restoreAnchors,
+  saveAnchors,
+} from './anchors-transfer';
 import { blockRefs } from './blob-refs';
 import { recordBlock } from './records';
 import { isTextRoot, parseTextRoot } from './shared-text';
@@ -32,11 +37,23 @@ const clone = (value: unknown) =>
   value instanceof Y.AbstractType ? value.clone() : value;
 
 /** The data that plugins keep for blocks lies in other roots of the note. */
-function copyData(from: Y.Doc, to: Y.Doc, ids: ReadonlySet<string>) {
+function prepareData(from: Y.Doc, ids: ReadonlySet<string>) {
+  const write: ((to: Y.Doc) => void)[] = [];
   for (const [name, root] of from.share) {
     if (isTextRoot(name)) {
       if (ids.has(parseTextRoot(name)?.block ?? '')) {
-        to.getText(name).applyDelta(from.getText(name).toDelta());
+        const delta = from.getText(name).toDelta();
+        write.push(to => to.getText(name).applyDelta(delta));
+      }
+      continue;
+    }
+    const owner = anchorNamespace(name);
+    if (owner) {
+      const block = recordBlock(name);
+      if (block && ids.has(block)) {
+        const anchors = saveAnchors(from, owner, block);
+        if (anchors)
+          write.push(to => restoreAnchors(to, owner, block, anchors));
       }
       continue;
     }
@@ -49,34 +66,44 @@ function copyData(from: Y.Doc, to: Y.Doc, ids: ReadonlySet<string>) {
     // Without a block in its name, a root has one entry for each block.
     for (const [key, value] of root as Y.Map<unknown>) {
       if (ids.has(block ?? key)) {
-        to.getMap(name).set(key, clone(value));
+        const data = clone(value);
+        write.push(to => to.getMap(name).set(key, data));
       }
     }
   }
-  scopeData(to);
+  return (to: Y.Doc) => {
+    for (const apply of write) apply(to);
+    scopeData(to);
+  };
 }
 
-function copyTrees(
+// Clone once before publishing a new note. A conversion or plugin data
+// failure here must not leave the workspace with an empty copy.
+function prepareTrees(
   from: Y.Doc,
-  to: Y.Doc,
   roots: string[],
   origins: ReadonlyMap<string, string>
 ) {
   const source = blocksOf(from);
-  const target = blocksOf(to);
+  const copies = new Map<string, Block>();
   const seen = new Set<string>();
   for (const root of roots) {
     for (const id of below(source, root, seen)) {
-      target.set(id, (source.get(id) as Block).clone());
+      copies.set(id, (source.get(id) as Block).clone());
     }
   }
-  copyData(from, to, seen);
-  for (const id of seen) {
-    const origin = origins.get(id);
-    if (origin !== undefined) {
-      noteTransfer(to, { from: origin, to: id, reason: 'import' });
+  const data = prepareData(from, seen);
+  return (to: Y.Doc) => {
+    const target = blocksOf(to);
+    for (const [id, block] of copies) target.set(id, block);
+    data(to);
+    for (const id of seen) {
+      const origin = origins.get(id);
+      if (origin !== undefined) {
+        noteTransfer(to, { from: origin, to: id, reason: 'import' });
+      }
     }
-  }
+  };
 }
 
 /**
@@ -144,7 +171,7 @@ export function insertContent(
   parent: string,
   index: number
 ) {
-  copyTrees(doc, to, blocks, origins);
+  prepareTrees(doc, blocks, origins)(to);
   childrenOf(blocksOf(to).get(parent))?.insert(index, blocks);
 }
 
@@ -154,16 +181,19 @@ const rootOf = (doc: Y.Doc) =>
   );
 
 /** Replace all there is in a new note, except for its title. */
-export function replaceContent({ doc, origins }: Content, to: Y.Doc) {
-  const blocks = blocksOf(to);
-  const list = childrenOf(rootOf(to));
-  const next = childrenOf(rootOf(doc))?.toArray() ?? [];
-  if (list) {
+export function prepareReplacement({ doc, origins }: Content) {
+  const next = childrenOf(rootOf(doc))?.toArray();
+  if (!next) throw new Error('Missing source page');
+  const apply = prepareTrees(doc, next, origins);
+  return (to: Y.Doc) => {
+    const blocks = blocksOf(to);
+    const list = childrenOf(rootOf(to));
+    if (!list) throw new Error('Missing target page');
     for (const id of list.toArray()) {
       [...below(blocks, id)].forEach(key => blocks.delete(key));
     }
-    copyTrees(doc, to, next, origins);
+    apply(to);
     list.delete(0, list.length);
     list.push(next);
-  }
+  };
 }

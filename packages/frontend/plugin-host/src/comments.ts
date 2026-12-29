@@ -4,19 +4,33 @@ import type {
   DocComment,
   DocCommentReply,
 } from '../../core/src/modules/comment/types';
+import {
+  type AccessContext,
+  type AccessSession,
+  openAccess,
+  readAccess,
+} from './access-session';
+import { range as checkRange } from './block-access';
+import {
+  checkCommentSize,
+  type CommentBody,
+  commentContent,
+  commentLines,
+  type CommentText,
+} from './comment-content';
+import { commentDetails } from './comment-details';
 import type { DataContext } from './doc-handle';
 import { whenSaved } from './doc-writes';
 import { PluginError } from './errors';
-import { abortable, Signal } from './lifetime';
+import { Signal } from './lifetime';
 import {
   type CoreOrganisation,
-  organisation,
   remoteError,
   waitFor,
 } from './organisation-shared';
 import { person, type User } from './people';
 import { waitForContent } from './read-blocks';
-import { assertReadable, callSignal } from './read-permission';
+import { validId } from './reviewed-note';
 import type { WorkspaceInfo } from './workspace';
 
 /** Where a comment is marked in the note. */
@@ -30,6 +44,9 @@ export type CommentAnchor = {
 };
 export type CommentReply = {
   id: string;
+  kind: 'comment' | 'reply';
+  threadId: string;
+  body: CommentBody;
   author: User;
   createdAt: number;
   updatedAt: number;
@@ -46,14 +63,15 @@ export type Comment = CommentReply & {
   replies: CommentReply[];
 };
 export type NewComment = {
-  text: string;
+  text: CommentText;
+  anchors?: CommentAnchor[];
+  elementId?: string;
   blockId?: string;
   start?: number;
   length?: number;
 };
 
 const prefix = 'comment-';
-const mostText = 10_000;
 // One page has 100. More would keep a plugin waiting for a very long time.
 const mostPages = 100;
 // The waits before an ended subscription is made again. Each is twice the last.
@@ -210,31 +228,59 @@ function mark(doc: Y.Doc, id: string, value: boolean | null) {
   }
 }
 
-const snapshotText = (value: unknown): Op[] => {
-  const text = value as { delta?: Op[] } | undefined;
-  return Array.isArray(text?.delta) ? text.delta : [];
+export type CommentChange = {
+  type: 'created' | 'replied' | 'edited' | 'removed' | 'resolved' | 'reopened';
+  id: string;
+  threadId: string;
 };
-
-type Snapshot = {
-  flavour?: string;
-  props?: { text?: unknown };
-  children?: Snapshot[];
-};
-
-/** The words of a comment, one line for each block. */
-function textOf(block: Snapshot | undefined): string {
-  const lines: string[] = [];
-  const visit = (block: Snapshot) => {
-    const ops = snapshotText(block.props?.text);
-    if (block.flavour === 'affine:paragraph' || ops.length) {
-      lines.push(ops.map(({ insert }) => insert).join(''));
+function inventory(comments: DocComment[]) {
+  const values = new Map<
+    string,
+    { key: string; threadId: string; resolved?: boolean }
+  >();
+  for (const thread of comments)
+    for (const item of [thread, ...(thread.replies ?? [])]) {
+      values.set(item.id, {
+        // Compare private content, even when two edits project to the same
+        // text. This includes attachments but excludes user profile changes.
+        key: JSON.stringify(item.content ?? null),
+        threadId: thread.id,
+        ...('resolved' in item && { resolved: thread.resolved }),
+      });
     }
-    block.children?.forEach(visit);
-  };
-  if (block) {
-    visit(block);
+  return values;
+}
+
+/** One diff per delivered snapshot. Coalesced changes see the latest state.
+ * Reconnecting, moving marks or updating a profile creates no false replies. */
+function changes(
+  previous: ReturnType<typeof inventory> | undefined,
+  next: ReturnType<typeof inventory>
+) {
+  const events: CommentChange[] = [];
+  if (previous) {
+    for (const [id, { key, threadId, resolved }] of next) {
+      const prior = previous.get(id);
+      if (!prior)
+        events.push({
+          type: id === threadId ? 'created' : 'replied',
+          id,
+          threadId,
+        });
+      else {
+        if (prior.key !== key) events.push({ type: 'edited', id, threadId });
+        if (prior.resolved !== resolved)
+          events.push({
+            type: resolved ? 'resolved' : 'reopened',
+            id,
+            threadId,
+          });
+      }
+    }
+    for (const [id, { threadId }] of previous)
+      if (!next.has(id)) events.push({ type: 'removed', id, threadId });
   }
-  return lines.join('\n').trimEnd();
+  return events;
 }
 
 function replyValue(reply: DocCommentReply | DocComment): CommentReply {
@@ -247,7 +293,9 @@ function replyValue(reply: DocCommentReply | DocComment): CommentReply {
     }),
     createdAt: reply.createdAt,
     updatedAt: reply.updatedAt,
-    text: textOf(reply.content?.snapshot.blocks as Snapshot | undefined),
+    kind: 'commentId' in reply ? 'reply' : 'comment',
+    threadId: 'commentId' in reply ? reply.commentId : reply.id,
+    ...commentContent(reply.content?.snapshot?.blocks),
     mentions: [...reply.mentions],
   };
 }
@@ -266,50 +314,67 @@ function commentValue(
   };
 }
 
-function checkText(text: unknown): asserts text is string {
-  if (typeof text !== 'string' || !text.trim() || text.length > mostText) {
-    throw new PluginError(
+function requestedAnchors({
+  blockId,
+  elementId,
+  start,
+  length,
+  anchors,
+}: NewComment) {
+  const single =
+    blockId !== undefined ||
+    elementId !== undefined ||
+    start !== undefined ||
+    length !== undefined;
+  const fail = () =>
+    new PluginError(
       'invalid',
-      `A comment needs a text of 1 to ${mostText} signs`
+      'Expected 1 to 32 non-overlapping comment anchors'
     );
-  }
+  if (
+    anchors !== undefined &&
+    (single ||
+      !Array.isArray(anchors) ||
+      anchors.length < 1 ||
+      anchors.length > 32)
+  )
+    throw fail();
+  const items: Partial<CommentAnchor>[] =
+    anchors ?? (single ? [{ blockId, elementId, start, length }] : []);
+  const ranges = new Map<string, { start: number; end: number }[]>();
+  return Array.from(items, input => {
+    if (!input || !validId(input.blockId)) throw fail();
+    const { blockId, elementId, start, length } = input;
+    if (
+      elementId !== undefined &&
+      (!validId(elementId) || start !== undefined || length !== undefined)
+    )
+      throw fail();
+    const key = blockId + '/' + (elementId ?? '');
+    const before = ranges.get(key) ?? [];
+    const from = start ?? 0;
+    const end = length === undefined ? Infinity : from + length;
+    if (
+      (start !== undefined && !Number.isSafeInteger(start)) ||
+      (length !== undefined && !Number.isSafeInteger(length)) ||
+      from < 0 ||
+      end <= from ||
+      before.some(range => range.start < end && range.end > from)
+    )
+      throw fail();
+    before.push({ start: from, end });
+    ranges.set(key, before);
+    return { blockId, elementId, start, length };
+  });
 }
 
 type CallOptions = { signal?: AbortSignal };
 
-export function commentsAPI(context: DataContext) {
+export function commentsAPI(
+  context: DataContext,
+  collaboration: AccessContext
+) {
   const { binding, lifetime, check, id: plugin } = context;
-
-  function open(ws: WorkspaceInfo, docId: string, capability: string) {
-    check(capability);
-    const workspace = binding.require(ws);
-    const core = organisation(context, workspace);
-    if (core.local || workspace.openOptions?.isSharedMode) {
-      throw new PluginError(
-        'unavailable',
-        'Comments need a workspace on a server'
-      );
-    }
-    if (!binding.hasDocument(docId)) {
-      throw new PluginError('not_found', `Unknown document ${docId}`);
-    }
-    assertReadable(binding, workspace, docId);
-    return { core, workspace };
-  }
-
-  /** A request to the server, with its errors as plugin errors. */
-  const ask = <T>(work: () => Promise<T>, signal?: AbortSignal) =>
-    waitFor(
-      context,
-      async () => {
-        try {
-          return await work();
-        } catch (error) {
-          throw remoteError(error);
-        }
-      },
-      signal
-    );
 
   /**
    * The note's own content, which holds the marks. A note that only the list
@@ -344,31 +409,27 @@ export function commentsAPI(context: DataContext) {
     return spaceDoc;
   }
 
-  async function fetch(
-    { core }: ReturnType<typeof open>,
-    docId: string,
-    signal?: AbortSignal
-  ) {
+  async function fetch(session: AccessSession, docId: string) {
     const all: DocComment[] = [];
+    const cursors = new Set<string>();
     let after: string | undefined;
-    for (let page = 0; page < mostPages; page++) {
-      const result = await ask(() => core.comments.list(docId, after), signal);
+    for (let page = 0; page <= mostPages; page++) {
+      assertNote(session, docId);
+      const result = await session.request(() =>
+        session.core.comments.list(docId, after)
+      );
+      assertNote(session, docId);
+      // The server can return one final empty page. Never treat a partial
+      // list as a full snapshot or report old threads as removed.
+      if (page === mostPages && result.comments.length) break;
       all.push(...result.comments);
-      if (!result.hasNextPage) {
-        break;
-      }
+      if (!result.hasNextPage) return all;
+      if (!result.endCursor || cursors.has(result.endCursor))
+        throw new PluginError('unavailable', 'Comment cursor did not advance');
       after = result.endCursor;
+      cursors.add(after);
     }
-    return all;
-  }
-
-  async function read(ws: WorkspaceInfo, docId: string, signal?: AbortSignal) {
-    const opened = open(ws, docId, 'comments.read');
-    const comments = await fetch(opened, docId, signal);
-    const anchors = await anchorsFor(ws, docId, comments, signal);
-    // The right to read can end while the server answers.
-    open(ws, docId, 'comments.read');
-    return comments.map(comment => commentValue(comment, anchors));
+    throw new PluginError('limit', 'Use comments.page for larger discussions');
   }
 
   /** A note without comments has no marks to look for. */
@@ -381,25 +442,6 @@ export function commentsAPI(context: DataContext) {
     return comments.length
       ? anchorsOf(await content(ws, docId, signal))
       : new Map<string, CommentAnchor[]>();
-  }
-
-  /** The comment or reply of this note, so that no other can be changed. */
-  async function find(
-    opened: ReturnType<typeof open>,
-    docId: string,
-    id: string,
-    signal?: AbortSignal
-  ) {
-    for (const comment of await fetch(opened, docId, signal)) {
-      if (comment.id === id) {
-        return { comment, reply: undefined };
-      }
-      const reply = comment.replies?.find(reply => reply.id === id);
-      if (reply) {
-        return { comment, reply };
-      }
-    }
-    throw new PluginError('not_found', `Unknown comment ${id}`);
   }
 
   /** Undefined while the server has not said. */
@@ -427,14 +469,19 @@ export function commentsAPI(context: DataContext) {
 
   /** Marks follow the server if this account may edit the note. */
   async function follow(
+    session: AccessSession,
     ws: WorkspaceInfo,
     docId: string,
     id: string,
     value: boolean | null
   ) {
     try {
-      const doc = await content(ws, docId);
-      if (anchorsOf(doc).has(id) && (await mayEdit(ws, docId))) {
+      const doc = await content(ws, docId, session.signal);
+      if (
+        anchorsOf(doc).has(id) &&
+        (await session.request(() => mayEdit(ws, docId)))
+      ) {
+        assertNote(session, docId);
         edit(docId, doc, () => mark(doc, id, value));
       }
     } catch (error) {
@@ -450,11 +497,19 @@ export function commentsAPI(context: DataContext) {
   function selection(
     core: CoreOrganisation,
     doc: Y.Doc,
-    { blockId, start, length }: NewComment
+    { blockId, start, length, elementId }: CommentAnchor
   ) {
     const block = blockId ? blocksOf(doc).get(blockId) : undefined;
     if (!blockId || !block) {
       throw new PluginError('not_found', `Unknown block ${blockId}`);
+    }
+    if (elementId) {
+      if (block.get('sys:flavour') !== 'affine:surface')
+        throw new PluginError('invalid', 'Expected a canvas');
+      const element = elementsOf(block).find(([key]) => key === elementId)?.[1];
+      if (!(element instanceof Y.Map) || element.get('id') !== elementId)
+        throw new PluginError('not_found', 'Unknown canvas element');
+      return { block, blockId, elementId, element };
     }
     const text = block.get('prop:text');
     if (!(text instanceof Y.Text) || text.length === 0) {
@@ -466,20 +521,16 @@ export function commentsAPI(context: DataContext) {
       if (flat === undefined) {
         throw new PluginError('invalid', 'This block cannot be marked');
       }
-      return { blockId, flat };
+      return { block, blockId, flat };
     }
     const from = start ?? 0;
     const size = length ?? text.length - from;
-    if (
-      !Number.isInteger(from) ||
-      !Number.isInteger(size) ||
-      from < 0 ||
-      size < 1 ||
-      from + size > text.length
-    ) {
+    checkRange(text, from, size);
+    if (size === 0) {
       throw new PluginError('invalid', 'The range is not in the text');
     }
     return {
+      block,
       blockId,
       range: {
         text,
@@ -493,11 +544,27 @@ export function commentsAPI(context: DataContext) {
   /** Nothing is marked if the block or the words are gone by now. */
   function markNew(
     doc: Y.Doc,
-    { blockId, flat, range }: ReturnType<typeof selection>,
+    {
+      block: original,
+      blockId,
+      flat,
+      range,
+      elementId,
+      element,
+    }: ReturnType<typeof selection>,
     id: string
   ) {
     const block = blocksOf(doc).get(blockId);
-    if (!block) {
+    if (!block || original !== block) {
+      return;
+    }
+    if (elementId && element) {
+      if (
+        elementsOf(block).some(
+          ([key, current]) => key === elementId && current === element
+        )
+      )
+        markElement(element, id, true);
       return;
     }
     if (range) {
@@ -528,25 +595,60 @@ export function commentsAPI(context: DataContext) {
     }
   }
 
+  const {
+    find,
+    check: assertNote,
+    ...details
+  } = commentDetails(
+    collaboration,
+    async (ws, docId, signal) => anchorsOf(await content(ws, docId, signal)),
+    (session, docId) => writtenBy(session.core).emit(docId)
+  );
   return {
+    ...details,
     async list(ws: WorkspaceInfo, docId: string, { signal }: CallOptions = {}) {
-      return read(ws, docId, signal);
+      return readAccess(
+        collaboration,
+        ws,
+        ['comments.read'],
+        signal,
+        async session => {
+          const comments = await fetch(session, docId);
+          const anchors = await anchorsFor(ws, docId, comments, session.signal);
+          assertNote(session, docId);
+          return comments.map(comment => commentValue(comment, anchors));
+        }
+      );
     },
     watch(
       ws: WorkspaceInfo,
       docId: string,
-      callback: (comments: Comment[]) => void,
+      callback: (comments: Comment[], changes: CommentChange[]) => void,
       onError?: (error: PluginError) => void
     ) {
-      const opened = open(ws, docId, 'comments.read');
+      const stop = new AbortController();
+      const opened = openAccess(
+        collaboration,
+        ws,
+        ['comments.read'],
+        stop.signal
+      );
+      try {
+        assertNote(opened, docId);
+      } catch (error) {
+        opened.dispose();
+        throw error;
+      }
       const notify = lifetime.timed('event:comments', callback);
       let active = true;
       let running = false;
       // What to do next: ask the server, or only look for the marks again.
       let stale = false;
+      let permissionVersion = 0;
       let moved = false;
       let comments: DocComment[] | undefined;
       let last: string | undefined;
+      let previous: ReturnType<typeof inventory> | undefined;
       const failed = (error: unknown) => {
         if (!active || lifetime.disposed) {
           return;
@@ -558,15 +660,19 @@ export function commentsAPI(context: DataContext) {
           lifetime.report('event:comments', known);
         }
       };
-      const emit = async (list: DocComment[]) => {
-        const anchors = await anchorsFor(ws, docId, list);
+      const emit = async (list: DocComment[], version: number) => {
+        const anchors = await anchorsFor(ws, docId, list, opened.signal);
         // The right to read can end while the server answers.
-        open(ws, docId, 'comments.read');
+        assertNote(opened, docId);
+        if (!active || version !== permissionVersion) return;
         const values = list.map(comment => commentValue(comment, anchors));
         const key = JSON.stringify(values);
-        if (active && key !== last) {
+        const current = inventory(list);
+        const events = changes(previous, current);
+        previous = current;
+        if (key !== last || events.length) {
           last = key;
-          notify(values);
+          notify(values, events);
         }
       };
       // One at a time, and one more for what changed meanwhile.
@@ -578,14 +684,15 @@ export function commentsAPI(context: DataContext) {
         (async () => {
           while (active && (stale || (moved && comments))) {
             const asking = stale;
+            const version = permissionVersion;
             stale = moved = false;
             try {
               if (asking) {
-                open(ws, docId, 'comments.read');
+                comments = undefined;
                 comments = await fetch(opened, docId);
               }
               if (comments) {
-                await emit(comments);
+                await emit(comments, version);
               }
             } catch (error) {
               failed(error);
@@ -595,6 +702,7 @@ export function commentsAPI(context: DataContext) {
           .catch(failed)
           .finally(() => {
             running = false;
+            if (stale || (moved && comments)) run();
           });
       };
       const pull = () => {
@@ -661,17 +769,28 @@ export function commentsAPI(context: DataContext) {
             run();
           }
         }),
-        binding.accessChanged.subscribe(refresh),
-        binding.closed.subscribe(() => subscription.dispose()),
+        binding.accessChanged.subscribe(() => {
+          permissionVersion++;
+          comments = undefined;
+          refresh();
+        }),
       ];
       binding.watchStorage(opened.workspace);
       const subscription = lifetime.add(() => {
         active = false;
+        opened.signal.removeEventListener('abort', subscription.dispose);
+        stop.abort();
+        opened.dispose();
+        comments = previous = last = undefined;
         clearTimeout(retry);
         unsubscribe?.();
         stops.forEach(stop => stop());
       }, 'event:comments');
-      refresh();
+      opened.signal.addEventListener('abort', subscription.dispose, {
+        once: true,
+      });
+      if (opened.signal.aborted) subscription.dispose();
+      else refresh();
       return subscription;
     },
     async create(
@@ -680,93 +799,124 @@ export function commentsAPI(context: DataContext) {
       input: NewComment,
       { signal }: CallOptions = {}
     ): Promise<Comment> {
-      const { core } = open(ws, docId, 'comments.write');
-      const request = { ...input };
-      checkText(request.text);
-      const anchored = request.blockId !== undefined;
-      if (
-        !anchored &&
-        (request.start !== undefined || request.length !== undefined)
-      ) {
-        throw new PluginError('invalid', 'A range needs a blockId');
-      }
-      let target:
-        | { doc: Y.Doc; marked: ReturnType<typeof selection> }
-        | undefined;
-      if (anchored) {
-        const doc = await content(ws, docId, signal);
-        target = { doc, marked: selection(core, doc, request) };
-        const allowed = await abortable(
-          callSignal(binding, lifetime, signal),
-          mayEdit(ws, docId)
-        );
-        if (allowed === undefined) {
-          throw new PluginError(
-            'offline',
-            'The server has not said yet whether this note may be changed'
-          );
-        }
-        if (!allowed) {
-          throw new PluginError(
-            'permission_denied',
-            'Marking text changes the note, which this account may not do'
-          );
-        }
-      }
-      // Once sent, the mark follows even if the caller stops waiting.
-      const { workspace } = open(ws, docId, 'comments.write');
-      const made = await ask(async () => {
-        const body = await core.comments.content(
-          request.text,
-          target?.marked.quote
-        );
-        lifetime.assertActive();
-        signal?.throwIfAborted();
-        const created = await core.comments.create(docId, body);
-        if (target && binding.hasDocument(docId)) {
-          const { doc, marked } = target;
-          try {
-            edit(docId, doc, () => markNew(doc, marked, created.id));
-          } catch (error) {
-            // The comment exists. It just marks nothing.
-            lifetime.report('comments.marks', error);
+      check('comments.write');
+      const lines = commentLines(input?.text);
+      const anchors = requestedAnchors(input);
+      return readAccess(
+        collaboration,
+        ws,
+        anchors.length
+          ? ['comments.write', 'workspace.write']
+          : ['comments.write'],
+        signal,
+        async session => {
+          assertNote(session, docId);
+          const { core, workspace } = session;
+          let target:
+            | { doc: Y.Doc; marked: ReturnType<typeof selection>[] }
+            | undefined;
+          if (anchors.length) {
+            const doc = await content(ws, docId, session.signal);
+            const marked = anchors.map(anchor => selection(core, doc, anchor));
+            if (
+              marked.reduce((sum, part) => sum + (part.quote?.length ?? 0), 0) >
+              10000
+            )
+              throw new PluginError(
+                'limit',
+                'A comment cannot quote more than 10,000 characters'
+              );
+            target = { doc, marked };
+            const allowed = await session.request(() => mayEdit(ws, docId));
+            if (allowed === undefined) {
+              throw new PluginError(
+                'offline',
+                'The server has not said yet whether this note may be changed'
+              );
+            }
+            if (!allowed) {
+              throw new PluginError(
+                'permission_denied',
+                'Marking text changes the note, which this account may not do'
+              );
+            }
           }
+          const body = await session.request(() =>
+            core.comments.content(
+              lines,
+              target?.marked
+                .flatMap(part => (part.quote ? [part.quote] : []))
+                .join('\n'),
+              target?.marked.some(part => part.elementId)
+                ? 'edgeless'
+                : undefined
+            )
+          );
+          checkCommentSize(body.snapshot);
+          assertNote(session, docId);
+          const created = await session.request(() =>
+            core.comments.create(docId, body)
+          );
+          assertNote(session, docId);
+          if (target && binding.hasDocument(docId)) {
+            const { doc, marked } = target;
+            try {
+              if (await session.request(() => mayEdit(ws, docId))) {
+                assertNote(session, docId);
+                edit(docId, doc, () =>
+                  marked.forEach(part => markNew(doc, part, created.id))
+                );
+              }
+            } catch (error) {
+              // The comment exists. It just marks nothing.
+              lifetime.report('comments.marks', error);
+            }
+          }
+          const made = commentValue(
+            created,
+            target ? anchorsOf(target.doc) : new Map()
+          );
+          writtenBy(core).emit(docId);
+          if (made.anchors.length) {
+            await whenSaved(context, workspace, [docId]);
+          }
+          return made;
         }
-        return commentValue(
-          created,
-          target ? anchorsOf(target.doc) : new Map()
-        );
-      }, signal);
-      writtenBy(core).emit(docId);
-      if (made.anchors.length) {
-        await whenSaved(context, workspace, [docId]);
-      }
-      return made;
+      );
     },
     async reply(
       ws: WorkspaceInfo,
       docId: string,
       commentId: string,
-      text: string,
+      text: CommentText,
       { signal }: CallOptions = {}
     ): Promise<CommentReply> {
-      const opened = open(ws, docId, 'comments.write');
-      checkText(text);
-      const { reply } = await find(opened, docId, commentId, signal);
-      if (reply) {
-        throw new PluginError(
-          'invalid',
-          'Reply to the comment, not to a reply'
-        );
-      }
-      const made = await ask(async () => {
-        const body = await opened.core.comments.content(text);
-        lifetime.assertActive();
-        signal?.throwIfAborted();
-        return opened.core.comments.reply(docId, commentId, body);
-      }, signal);
-      writtenBy(opened.core).emit(docId);
-      return replyValue(made);
+      return readAccess(
+        collaboration,
+        ws,
+        ['comments.write'],
+        signal,
+        async session => {
+          const lines = commentLines(text);
+          const { kind } = await find(session, docId, commentId);
+          if (kind === 'reply')
+            throw new PluginError(
+              'invalid',
+              'Reply to the comment, not to a reply'
+            );
+          const body = await session.request(() =>
+            session.core.comments.content(lines)
+          );
+          checkCommentSize(body.snapshot);
+          assertNote(session, docId);
+          const made = await session.request(() =>
+            session.core.comments.reply(docId, commentId, body)
+          );
+          assertNote(session, docId);
+          writtenBy(session.core).emit(docId);
+          return replyValue(made);
+        }
+      );
     },
     async resolve(
       ws: WorkspaceInfo,
@@ -775,43 +925,24 @@ export function commentsAPI(context: DataContext) {
       resolved = true,
       { signal }: CallOptions = {}
     ) {
-      const opened = open(ws, docId, 'comments.write');
-      const { reply } = await find(opened, docId, commentId, signal);
-      if (reply) {
-        throw new PluginError('invalid', 'Only a comment can be resolved');
-      }
-      // Without the note, its marks would stay as they are.
-      await content(ws, docId, signal);
-      await ask(
-        () => opened.core.comments.resolve(docId, commentId, resolved),
-        signal
+      return readAccess(
+        collaboration,
+        ws,
+        ['comments.write'],
+        signal,
+        async session => {
+          const { kind } = await find(session, docId, commentId);
+          if (kind === 'reply')
+            throw new PluginError('invalid', 'Only a comment can be resolved');
+          await content(ws, docId, session.signal);
+          assertNote(session, docId);
+          await session.request(() =>
+            session.core.comments.resolve(docId, commentId, resolved)
+          );
+          writtenBy(session.core).emit(docId);
+          await follow(session, ws, docId, commentId, !resolved);
+        }
       );
-      writtenBy(opened.core).emit(docId);
-      await follow(ws, docId, commentId, !resolved);
-    },
-    /** Change the words of a comment or a reply. Its attachments stay. */
-    async update(
-      ws: WorkspaceInfo,
-      docId: string,
-      id: string,
-      text: string,
-      { signal }: CallOptions = {}
-    ) {
-      const opened = open(ws, docId, 'comments.write');
-      checkText(text);
-      const { comment, reply } = await find(opened, docId, id, signal);
-      const old = (reply ?? comment).content;
-      await ask(async () => {
-        const { snapshot } = await opened.core.comments.content(text);
-        // Attachments, the quote and the rest are not the plugin's to drop.
-        const body = { ...old, snapshot };
-        lifetime.assertActive();
-        signal?.throwIfAborted();
-        await (reply
-          ? opened.core.comments.updateReply(docId, id, body)
-          : opened.core.comments.update(docId, id, body));
-      }, signal);
-      writtenBy(opened.core).emit(docId);
     },
     /** Remove a reply, or a comment with its replies. */
     async remove(
@@ -820,22 +951,25 @@ export function commentsAPI(context: DataContext) {
       id: string,
       { signal }: CallOptions = {}
     ) {
-      const opened = open(ws, docId, 'comments.write');
-      const { reply } = await find(opened, docId, id, signal);
-      if (!reply) {
-        await content(ws, docId, signal);
-      }
-      await ask(
-        async () =>
-          reply
-            ? opened.core.comments.removeReply(docId, id)
-            : opened.core.comments.remove(docId, id),
-        signal
+      return readAccess(
+        collaboration,
+        ws,
+        ['comments.write'],
+        signal,
+        async session => {
+          const { kind } = await find(session, docId, id);
+          if (kind === 'comment') await content(ws, docId, session.signal);
+          assertNote(session, docId);
+          const { comments } = session.core;
+          await session.request<void | boolean>(() =>
+            kind === 'reply'
+              ? comments.removeReply(docId, id)
+              : comments.remove(docId, id)
+          );
+          writtenBy(session.core).emit(docId);
+          if (kind === 'comment') await follow(session, ws, docId, id, null);
+        }
       );
-      writtenBy(opened.core).emit(docId);
-      if (!reply) {
-        await follow(ws, docId, id, null);
-      }
     },
   };
 }

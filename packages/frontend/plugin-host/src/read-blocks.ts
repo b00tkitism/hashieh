@@ -22,7 +22,7 @@ import { readTable, tableFlavour } from './tables';
 import type { Workspace, WorkspaceInfo } from './workspace';
 
 export type TextRun = { insert: Json; attributes?: Record<string, Json> };
-type Block = {
+export type Block = {
   id: string;
   flavour: string;
   children: string[];

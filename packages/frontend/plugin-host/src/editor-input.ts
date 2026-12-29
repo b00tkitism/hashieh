@@ -2,6 +2,8 @@ import type { EditorHost } from '@blocksuite/affine/std';
 
 import { drawTextAgain, isComposingIn, onceTyped } from './caret';
 import { type CompletionOptions, Completions, type Item } from './completion';
+import { EditingContexts } from './editing-contexts';
+import { EditorSuggestions } from './editor-suggestions';
 import { PluginError } from './errors';
 import { type InputMode, ModeView } from './input-mode';
 import { type InputRule, InputRules } from './input-rules';
@@ -60,6 +62,12 @@ const isEnter = (event: Event) =>
 /** Keys, typed text, completions, pastes and drops in notes, for plugins. */
 export class EditorInput {
   private page?: Page;
+  readonly suggestions = new EditorSuggestions();
+  readonly fields = new EditingContexts(() => this.current());
+
+  current() {
+    return this.page?.current();
+  }
   private readonly keys = new Ordered<Registered<{ run: KeyHandler }>>();
   private modes: InputMode[] = [];
   private readonly view = new ModeView();

@@ -38,6 +38,7 @@ import {
   type UnsavedChanges,
   type Write,
 } from './local-writer';
+import { requireWorkspaceData } from './read-permission';
 import type { WorkspaceBinding } from './workspace';
 
 export {
@@ -178,7 +179,7 @@ export function localStorageAPI(
   /** The current workspace's data, for as long as its session is open. */
   function openScope() {
     check('storage');
-    const workspace = binding.require().id;
+    const workspace = requireWorkspaceData(binding).id;
     // A handle stays with the account that opened it.
     const scopeAccount = account();
     const session = binding.session;

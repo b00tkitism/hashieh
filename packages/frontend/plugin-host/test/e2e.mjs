@@ -405,11 +405,17 @@ async function reloadWithSessionChange(page, nextAccount) {
   account = 'other-account';
   // Session checks also run before each renderer import. Change accounts
   // at the actual configure/activate boundary, independent of plugin count.
+  // A session request can still leave the configured page during reload.
+  // Only the next document should trigger the simulated account change.
+  await page.evaluate(() => {
+    window.leavingTestPage = true;
+  });
   const session = '**/api/auth/session';
   const afterConfigure = async route => {
-    // The page before the reload can still ask, and is gone before it answers.
     const configured = await page
-      .evaluate(() => window.probeHooks?.has('configure'))
+      .evaluate(
+        () => !window.leavingTestPage && window.probeHooks?.has('configure')
+      )
       .catch(() => false);
     if (configured) {
       account = nextAccount;
@@ -418,6 +424,12 @@ async function reloadWithSessionChange(page, nextAccount) {
     await route.fallback();
   };
   await page.route(session, afterConfigure);
+  assert.equal(
+    await page.evaluate(async () => (await fetch('/api/auth/session')).status),
+    200,
+    'The previous document must still see the original session'
+  );
+  assert.equal(account, 'other-account');
   await page.reload({ waitUntil: 'domcontentloaded' });
 }
 

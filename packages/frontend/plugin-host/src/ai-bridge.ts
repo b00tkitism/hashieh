@@ -1,5 +1,6 @@
 import type { PluginAIBridge } from '../types/ai';
 import { AIError } from './ai-error';
+import { aiInterfaceItems, aiInterfaceRegistry } from './ai-interface';
 import { describePlugins, pluginsTool, pluginsToolId } from './ai-plugins';
 import type { Host } from './host';
 
@@ -30,6 +31,16 @@ const accountId = () => {
 
 const bridge: PluginAIBridge = {
   accountId,
+  hasInterface(workspaceId) {
+    const runtime = running();
+    return !!runtime && aiInterfaceItems(runtime, workspaceId).length > 0;
+  },
+  async openInterface(target) {
+    const runtime = running();
+    if (!runtime || target.signal.aborted) return;
+    const { showAIInterface } = await import('./ai-interface-view');
+    if (running() === runtime) await showAIInterface(runtime, target);
+  },
   list(identity) {
     if (identity.account !== accountId()) {
       return [];
@@ -78,6 +89,7 @@ const bridge: PluginAIBridge = {
     const runtime = host;
     const off = [
       runtime?.ai.changes.subscribe(listener),
+      runtime && aiInterfaceRegistry(runtime).changed.subscribe(listener),
       runtime?.updates.subscribe(listener),
       runtime?.proposals?.changes.subscribe(listener),
     ];

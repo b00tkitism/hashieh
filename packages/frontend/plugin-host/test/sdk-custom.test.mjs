@@ -355,6 +355,7 @@ test('custom blocks mirror plain text, preserve independent edits and share nati
           'registerEmbed',
           'registerFileViewer',
           'registerInline',
+          'registerRecordType',
         ]);
         api.registerBlock(block);
         api.registerInline(inline);

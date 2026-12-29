@@ -25,6 +25,52 @@ export async function listDatabases() {
   });
 }
 
+/** Private, non-collection keys for remembered read-only directories. */
+export const folderKeys = (generation: string) =>
+  'host:directory:' + generation + ':';
+
+/** Once a grant is withdrawn it cannot be used even if storage is offline.
+ * Also release the obsolete handles where database enumeration is supported.
+ * Never erase anything selected again under a fresh grant. */
+export async function eraseFolders(plugin: string, generation: string) {
+  await eraseNamespace(plugin, folderKeys(generation));
+}
+
+export const recordDraftKeys = (generation: string) =>
+  'host:record-drafts:' + generation + ':';
+
+export async function eraseRecordDrafts(plugin: string, generation: string) {
+  await eraseNamespace(plugin, recordDraftKeys(generation));
+}
+
+async function eraseNamespace(plugin: string, prefix: string) {
+  if (typeof indexedDB === 'undefined') return;
+  const keys = IDBKeyRange.bound(
+    prefix,
+    prefix.slice(0, -1) + ';',
+    false,
+    true
+  );
+  const targets = (await listDatabases()).filter(({ id }) => id === plugin);
+  await Promise.all(
+    targets.map(({ account }) => {
+      const name = database(account, plugin);
+      return enqueue(name, async () => {
+        // An uninstall ahead of this cleanup may have dropped the entire DB.
+        if (
+          !(await listDatabases()).some(
+            item => item.id === plugin && item.account === account
+          )
+        )
+          return;
+        await transact(name, 'readwrite', store => read(store.delete(keys)), {
+          strict: true,
+        });
+      });
+    })
+  );
+}
+
 // A database's first open can still be upgrading when another open succeeds.
 // Serialize accepted writes across handles. A reopen or uninstall waits for
 // the last accepted snapshot; failures do not poison later attempts.

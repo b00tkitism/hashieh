@@ -84,7 +84,32 @@ export function scopeOf({ keybindingScope, editor }: Command) {
  * unless the user chose others. One press runs one command. AFFiNE's own come
  * first, then what the user chose, then the plugin that was there first.
  */
+export type SystemBinding = {
+  keybinding: string;
+  dispose: () => void;
+  reassign: (
+    keybinding: string
+  ) => Promise<'registered' | 'conflict' | 'cancelled'>;
+};
+
 export class Shortcuts {
+  readonly system = new Map<string, SystemBinding>();
+
+  /** A system-wide shortcut intercepts even keys reserved for a note. */
+  reserved(keybinding: string) {
+    const own = presses(keybinding);
+    if (!own) return true;
+    const matches = (other?: string) => {
+      const their = other && presses(other);
+      return !!their && overlap(own, their);
+    };
+    return (
+      this.app().some(({ binding }) => matches(binding)) ||
+      noteShortcuts.some(matches) ||
+      [...this.commands.values()].some(command => matches(this.of(command)))
+    );
+  }
+
   readonly changed = new Signal<void>();
   /** AFFiNE's commands, which come and go with its views. */
   app = (): { title: string; binding: string }[] => [];
@@ -113,6 +138,7 @@ export class Shortcuts {
 
   register(command: Command) {
     this.commands.set(command.id, command);
+    if (this.system.size) this.changed.emit();
     return () => {
       this.commands.delete(command.id);
     };

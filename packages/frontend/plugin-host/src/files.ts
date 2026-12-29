@@ -1,4 +1,5 @@
 import { clipboardAPI } from './clipboard';
+import type { clipboardTransferAPI } from './clipboard-transfer';
 import { PluginError } from './errors';
 import { abortable, invoke, type Lifetime } from './lifetime';
 import {
@@ -123,14 +124,22 @@ function fileWriter(lifetime: Lifetime, handle: FileSystemFileHandle) {
   };
 }
 
+async function noSelection(): Promise<never> {
+  throw new PluginError('unavailable', 'No active workspace');
+}
+
 export function platformFiles(
   lifetime: Lifetime,
   // Only the Android and iOS apps pass this. Their web views ignore download
   // links and have no working dialogs for folders or for saving.
-  nativeSave?: Options['nativeSave']
+  nativeSave?: Options['nativeSave'],
+  transfer: ReturnType<typeof clipboardTransferAPI> = {
+    requestCopySelection: noSelection,
+    requestCopyBlocks: noSelection,
+  }
 ) {
   return {
-    clipboard: clipboardAPI(lifetime),
+    clipboard: { ...clipboardAPI(lifetime), ...transfer },
     files: {
       async pick(
         options: {

@@ -3,7 +3,17 @@ import { compare, valid } from 'semver';
 
 import { unlessCleaningFiles, whileUsingFiles } from './catalog-lock';
 import { errorText, type ErrorTexts, LateText, PluginError } from './errors';
+import {
+  type FeatureOverrides,
+  maxFeatureNames,
+  requiredFeatures,
+} from './feature-compatibility';
 import { currentLanguage, Translations } from './i18n';
+import {
+  maxProgramBytes,
+  programFile,
+  readIsolatedProgram,
+} from './isolated-contract';
 import { fileLimit, limits } from './limits';
 import {
   beforeSdk,
@@ -53,6 +63,7 @@ type CatalogEntry = {
    */
   releases?: unknown;
   sdkVersion?: string;
+  requiredFeatures?: string[];
   engines?: { affine: string };
   platforms?: Platform[];
   /**
@@ -65,7 +76,11 @@ type CatalogEntry = {
 };
 
 /** What the host needs to choose a release. */
-export type Client = { platform: Platform; version?: string };
+export type Client = {
+  platform: Platform;
+  version?: string;
+  featureOverrides?: FeatureOverrides;
+};
 
 export const maxReleases = 5;
 
@@ -132,17 +147,34 @@ function parseSaved(index: SavedIndex['value']) {
 }
 
 function releaseIssue(
-  { sdkVersion: sdk, engines, platforms }: CatalogEntry,
-  { platform, version }: Client
+  {
+    sdkVersion: sdk,
+    engines,
+    platforms,
+    requiredFeatures: names,
+  }: CatalogEntry,
+  { platform, version, featureOverrides }: Client
 ) {
+  // The head of the catalog has not passed readEntry yet. Never walk or
+  // format an unbounded or malformed list while ranking releases.
+  if (
+    names !== undefined &&
+    (!Array.isArray(names) ||
+      names.length > maxFeatureNames ||
+      !requiredFeatures.safeParse(names).success)
+  ) {
+    return 'Invalid required features';
+  }
   return hostIssue(
     {
       sdkVersion: sdk ?? sdkVersion,
+      requiredFeatures: names,
       engines,
       platforms: Array.isArray(platforms) ? platforms : [platform],
     },
     platform,
-    version
+    version,
+    featureOverrides
   );
 }
 
@@ -154,6 +186,7 @@ function releaseEntry(
   const {
     version,
     sdkVersion,
+    requiredFeatures: names,
     engines,
     platforms,
     files,
@@ -175,6 +208,7 @@ function releaseEntry(
     revoked,
     version,
     sdkVersion,
+    requiredFeatures: names,
     engines,
     platforms,
     files: files as CatalogEntry['files'],
@@ -524,8 +558,10 @@ function validateIntegrity({
   files,
   sha256: digest,
   releases,
+  requiredFeatures: names,
   path: folder,
 }: CatalogEntry) {
+  if (names !== undefined) requiredFeatures.parse(names);
   if (
     releases !== undefined &&
     (!Array.isArray(releases) || releases.length > maxReleases)
@@ -547,11 +583,13 @@ function validateIntegrity({
   if (!files || !Object.keys(files).length) {
     throw new Error(`Missing file digests for ${id}`);
   }
+  const main = Object.hasOwn(files, programFile) ? programFile : renderer;
   if (
     !files?.[metadata] ||
-    !files[renderer] ||
+    !files[main] ||
+    (main === programFile && Object.keys(files).length !== 2) ||
     Object.keys(files).length > limits.files ||
-    (digest && digest !== files[renderer])
+    (digest && digest !== files[main])
   ) {
     throw new Error(`Incomplete or conflicting integrity metadata for ${id}`);
   }
@@ -623,7 +661,10 @@ function assetReader(
     }
     const url = new URL(file, base).href;
     const hash = entry.files[file];
-    const limit = Math.min(fileLimit(file), remaining);
+    const limit = Math.min(
+      file === programFile ? maxProgramBytes : fileLimit(file),
+      remaining
+    );
     const { value: blob, saved } = cached
       ? {
           value: await readRollback(file, fileKey(url, hash), limit, hash),
@@ -749,10 +790,14 @@ async function readSource(
     throw new EarlierPlugin(id);
   }
   const definition = manifest.parse(written);
+  const main = definition.main;
   if (
     definition.id !== id ||
+    !Object.hasOwn(entry.files, main) ||
     (entry.version !== undefined && entry.version !== definition.version) ||
-    ((entry.released || entry.releases !== undefined) &&
+    ((entry.released ||
+      entry.releases !== undefined ||
+      entry.requiredFeatures !== undefined) &&
       !describes(entry, definition))
   ) {
     throw new Error(`Catalog and manifest disagree for ${id}`);
@@ -776,7 +821,7 @@ async function readSource(
   ]);
   // Packages also list files that the app never reads, such as licences.
   const names = Object.keys(entry.files).filter(
-    file => checkedFirst.has(file) || isAsset(file) || file === renderer
+    file => checkedFirst.has(file) || isAsset(file) || file === main
   );
   const assets = new Map<string, Blob>();
   // Verified files that storage refused. Startup would download them again
@@ -858,7 +903,8 @@ async function readSource(
         controller.signal,
         total
       );
-      await verify(renderer, { remaining: limits.package - total });
+      const code = await verify(main, { remaining: limits.package - total });
+      if (main === programFile) await readIsolatedProgram(definition, code);
       if (!cached) {
         const described = await rememberDescriptor(entry, base, approval);
         offlineReady = (await saveIndex()) && described && offlineReady;
@@ -887,7 +933,7 @@ async function readSource(
       preparedSize
     );
     signal.throwIfAborted();
-    return read(renderer, { signal, remaining: limits.package - size });
+    return read(main, { signal, remaining: limits.package - size });
   }
   /** Read once. A failure is forgotten, so that the next call tries again. */
   function fetchCode(signal: AbortSignal) {
@@ -1000,6 +1046,11 @@ async function readSource(
       await fetchCode(signal);
     },
     async load(signal) {
+      if (main !== renderer)
+        throw new PluginError(
+          'unavailable',
+          'An isolated package has no renderer'
+        );
       const script = await fetchCode(signal);
       signal.throwIfAborted();
       unsaved.clear();
@@ -1010,6 +1061,18 @@ async function readSource(
       return importRenderer(script, signal);
     },
   };
+  if (main === programFile && !ephemeral) {
+    source.isolatedBytes = async signal => {
+      const program = await fetchCode(signal);
+      signal.throwIfAborted();
+      unsaved.clear();
+      confirming = true;
+      await (source.checkImport ?? source.checkSession)?.();
+      source.checkApproval?.();
+      confirming = false;
+      return { manifest: metadataBlob, program };
+    };
+  }
   if (ephemeral) {
     delete source.verifyFiles;
     delete source.checkOffline;
@@ -1021,11 +1084,13 @@ async function readSource(
 
 /** What a release says about itself must be true, as hosts choose by it. */
 function describes(
-  { sdkVersion, engines, platforms }: CatalogEntry,
+  { sdkVersion, engines, platforms, requiredFeatures }: CatalogEntry,
   manifest: Manifest
 ) {
   return (
     (sdkVersion === undefined || sdkVersion === manifest.sdkVersion) &&
+    [...(requiredFeatures ?? [])].sort().join() ===
+      [...(manifest.requiredFeatures ?? [])].sort().join() &&
     (engines === undefined || engines.affine === manifest.engines?.affine) &&
     (platforms === undefined ||
       [...platforms].sort().join() === [...manifest.platforms].sort().join())

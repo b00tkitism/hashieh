@@ -1,31 +1,70 @@
+import { auditExternal, auditNetwork, auditSignIn } from './access-audit';
+import { accessAPI } from './access-control';
+import { accessibilityUI } from './accessibility';
 import { aiContext } from './ai';
+import { aiConversationsAPI } from './ai-conversations';
 import { AIError } from './ai-error';
+import { aiInterfaceAPI } from './ai-interface';
 import type { AIReviewRequest } from './ai-proposals';
 import { toolContext } from './ai-tool-context';
+import { allDocsAPI } from './all-docs';
 import { pluginAssets } from './assets';
+import { calendarAPI } from './calendar';
 import { dataAPI } from './data';
+import {
+  type DatabaseAction,
+  registerDatabaseAction,
+} from './database-actions';
+import { databaseDiscoveryAPI } from './database-discovery';
+import { databaseInteractionAPI } from './database-interaction';
+import { desktopBackupsAPI } from './desktop-backups';
+import { directoriesAPI } from './directories';
 import { markdownViews } from './doc-convert';
+import { documentAccessAPI } from './document-access';
+import { documentHeaderAPI } from './document-header';
 import { PluginError } from './errors';
+import { maxFeatureNames, queriedFeatures } from './feature-compatibility';
 import { platformFiles } from './files';
 import type { Host } from './host';
 import { i18nAPI, Translations } from './i18n';
+import { inboxAPI } from './inbox';
 import { noteOpener } from './input-shared';
+import { integrationsAPI } from './integrations';
+import { invitationLinksAPI } from './invitation-links';
 import { abortable } from './lifetime';
 import { localStorageAPI } from './local';
 import { pluginLog } from './log';
+import { membershipAPI } from './membership';
+import { mentionsAPI } from './mentions';
+import { mobileActionsAPI } from './mobile-actions';
 import { moduleVersions } from './module-versions';
+import { nativeActionsAPI } from './native-actions';
+import { nativeCommandsAPI } from './native-commands';
+import { nativePreviewsAPI } from './native-previews';
 import { networkAPI, type NetworkOptions } from './net';
 import { openExternal } from './oauth';
+import { pageHistoryAPI } from './page-history';
+import { peopleAPI } from './people-picker';
+import { permanentDeletion } from './permanent-deletion';
 import { platformUI } from './platform-ui';
 import type { AddedCommand, Entry, Handler, Mount, Options } from './plugin';
 import type { PluginPreferences } from './preferences';
+import { publicLinksAPI } from './public-links';
+import { runtimeDiagnosticsAPI } from './runtime-diagnostics';
 import { schedules } from './schedule';
 import { features, type SdkVersion } from './sdk-version';
 import { searchAPI } from './search-api';
 import { executeFor, services } from './services';
+import { settingsNavigation } from './settings-navigation';
+import { sharedTargets } from './shared-controls-targets';
+import { registerSidebarTree } from './sidebar-tree';
+import { syncDiagnosticsAPI } from './sync-diagnostics';
+import { systemShortcutsAPI } from './system-shortcuts';
 import { checkName } from './timings';
 import { ui } from './ui';
 import { offerUnsavedChanges } from './unsaved-work';
+import { instancesAPI } from './watch-editors';
+import type { WorkspaceInfo } from './workspace';
 
 export function createContext(
   host: Host,
@@ -68,7 +107,23 @@ export function createContext(
     check();
     checkCaller();
   };
-  const { reads, reviewed, ...data } = dataAPI(
+  const collaboration = {
+    host,
+    entry,
+    check: (capability: string) => {
+      check(capability);
+      checkInstallation();
+    },
+  };
+  const {
+    reads,
+    reviewed,
+    clipboardTransfer,
+    archiveAPI,
+    workbenchRequests,
+    menuRegistration,
+    ...data
+  } = dataAPI(
     host.binding,
     id,
     lifetime,
@@ -79,7 +134,10 @@ export function createContext(
     ].includes('workspace.write'),
     () => host.grants.has(entry, 'workspace.write'),
     changed => host.grants.watch(entry, changed),
-    host.extensions.contributions.get(entry)
+    collaboration,
+    host.extensions.contributions.get(entry),
+    options.confirmChange,
+    options.nativeSave
   );
   const actions = host.actions.context(
     key => host.ownsCommand(entry, key),
@@ -89,7 +147,7 @@ export function createContext(
     () => host.nativeCommands()
   );
   const { run, runScheduled } = entry.tasks.context(lifetime);
-  const search = searchAPI(host, entry, options, check);
+  const search = searchAPI(host, entry, options, check, collaboration);
   const ai = aiContext(host, entry, options);
   const secrets = host.secrets.context(
     id,
@@ -101,8 +159,13 @@ export function createContext(
     checkInteractive();
     checkInstallation();
   });
+  const deviceStorage = () =>
+    preferences.deviceStorage(id, lifetime, check, changed =>
+      host.grants.watch(entry, changed)
+    );
   const storage = {
     ...data.storage,
+    ...archiveAPI(deviceStorage()),
     local: localStorageAPI(
       () => host.dataAccount,
       id,
@@ -125,11 +188,11 @@ export function createContext(
           ),
       }
     ),
-    device: preferences.deviceStorage(id, lifetime, check, changed =>
-      host.grants.watch(entry, changed)
-    ),
+    device: deviceStorage(),
   };
+  const sync = syncDiagnosticsAPI(collaboration, options.confirmChange);
   const network: NetworkOptions = {
+    audit: auditNetwork(host, entry),
     lifetime,
     platform: options.platform,
     send: options.net,
@@ -162,7 +225,9 @@ export function createContext(
   };
 
   const openURL = (url: string) =>
-    openExternal(url, options.platform, options.openExternal);
+    auditExternal(host, entry, url, () =>
+      openExternal(url, options.platform, options.openExternal)
+    );
   const internals =
     manifest.tier === 'internals'
       ? host.extensions.internals(entry)
@@ -179,7 +244,22 @@ export function createContext(
       affineVersion: options.version,
       // The contract the plugin was built for, not the host's newest.
       sdkVersion: manifest.sdkVersion as SdkVersion,
-      supports: (feature: string) => features.has(feature),
+      supports: (feature: string) =>
+        features.has(feature) &&
+        !host.featureOverrides.unsupported?.has(feature),
+      compatibility(input: readonly string[]) {
+        check();
+        const parsed =
+          Array.isArray(input) && input.length <= maxFeatureNames
+            ? queriedFeatures.safeParse(input)
+            : undefined;
+        if (!parsed?.success)
+          throw new PluginError(
+            'invalid',
+            'Expected a bounded list of distinct feature names.'
+          );
+        return host.featureCompatibility(parsed.data);
+      },
       get shared() {
         return host.isShared;
       },
@@ -188,8 +268,10 @@ export function createContext(
       >,
     }),
     signal: lifetime.signal,
+    conversations: aiConversationsAPI(collaboration, options),
     ai: {
       ...ai.api,
+      ...aiInterfaceAPI(collaboration, reviewed),
       ...host.ai.context(
         entry,
         call => toolContext(toolSources, call),
@@ -205,7 +287,7 @@ export function createContext(
     },
     selection: actions.selection,
     ...pluginAssets(entry, check),
-    ...platformFiles(lifetime, options.nativeSave),
+    ...platformFiles(lifetime, options.nativeSave, clipboardTransfer),
     subscriptions: lifetime.subscriptions,
     onDispose: (fn: () => void, label?: string) =>
       lifetime.add(
@@ -226,6 +308,16 @@ export function createContext(
       }),
     },
     diagnostics: {
+      ...runtimeDiagnosticsAPI(
+        collaboration,
+        options,
+        () => {
+          checkInteractive();
+          checkInstallation();
+        },
+        storage.device.entries,
+        sync.status
+      ),
       measure: <T>(name: string, fn: () => T | Promise<T>) => {
         check();
         return (async () =>
@@ -253,10 +345,51 @@ export function createContext(
       },
     },
     ...data,
-    docs: { ...data.docs, references: search.references },
+    access: accessAPI(collaboration),
+    publicLinks: publicLinksAPI(collaboration, options.confirmChange),
+    documentAccess: documentAccessAPI(collaboration, options.confirmChange),
+    invitationLinks: invitationLinksAPI(collaboration, options.confirmChange),
+    membership: membershipAPI(collaboration, options.confirmChange),
+    history: pageHistoryAPI(collaboration, options.confirmChange),
+    backups: desktopBackupsAPI(collaboration),
+    calendar: calendarAPI(collaboration),
+    systemShortcuts: systemShortcutsAPI(
+      collaboration,
+      options.systemShortcut,
+      options.confirmChange
+    ),
+    integrations: integrationsAPI(collaboration, options.confirmChange),
+    nativeActions: nativeActionsAPI(
+      collaboration,
+      options.nativeActions,
+      options.confirmChange
+    ),
+    directories: directoriesAPI(collaboration, options.confirmChange),
+    sync,
+    mobile: mobileActionsAPI(collaboration, options.platform),
+    previews: nativePreviewsAPI(collaboration),
+    allDocs: allDocsAPI(collaboration),
+    documentHeader: documentHeaderAPI(collaboration),
+    databaseDiscovery: databaseDiscoveryAPI(collaboration),
+    databaseInteraction: databaseInteractionAPI(collaboration),
+    inbox: inboxAPI(collaboration),
+    mentions: mentionsAPI(collaboration, options.confirmChange),
+    people: peopleAPI(collaboration),
+    docs: {
+      ...data.docs,
+      references: search.references,
+      requestPermanentDeletion: permanentDeletion(
+        collaboration,
+        options.confirmChange
+      ),
+    },
     storage,
     commands: {
       ...actions.commands,
+      native: nativeCommandsAPI(host.binding, workbenchRequests, () => {
+        checkInteractive();
+        checkInstallation();
+      }),
       ...host.docMenus.context(manifest.contributes, lifetime),
       register: <Args extends unknown[]>(
         key: string,
@@ -284,18 +417,34 @@ export function createContext(
         checkInteractive();
         check('net');
       },
-      secrets.pin
+      secrets.pin,
+      auditSignIn(host, entry)
     ),
-    settings,
+    settings: { ...settings, ...settingsNavigation(collaboration) },
     permissions: host.grants.context(entry, checkInteractive),
     net: networkAPI(network),
     search: {
       query: search.query,
       onDidChangeIndex: search.onDidChangeIndex,
       registerContentProvider: search.registerContentProvider,
+      registerResultProvider: (provider: unknown) =>
+        host.globalSearch.register(collaboration, provider),
       semantic: ai.semantic,
     },
     ui: {
+      registerMenuAction: menuRegistration(options.platform),
+      registerSidebarTree: (ws: WorkspaceInfo, spec: unknown) =>
+        registerSidebarTree(collaboration, preferences, ws, spec, () => {
+          checkInteractive();
+          checkInstallation();
+        }),
+      registerDatabaseAction: (action: DatabaseAction) =>
+        registerDatabaseAction(collaboration, action),
+      registerBlockExtras: (
+        ws: WorkspaceInfo,
+        docId: string,
+        extras: unknown
+      ) => host.actions.extras.register(collaboration, ws, docId, extras),
       ...ui(
         lifetime,
         host.actions.anchor,
@@ -305,7 +454,11 @@ export function createContext(
           hold: label => host.unsavedWork.hold(manifest, label),
         }
       ),
-      ...platformUI(lifetime),
+      ...platformUI(lifetime, sharedTargets(collaboration)),
+      ...accessibilityUI(collaboration, () => {
+        checkInteractive();
+        checkInstallation();
+      }),
       openExternal: (url: string) => {
         checkInteractive();
         openURL(url);
@@ -367,6 +520,11 @@ export function createContext(
     },
     ...internals,
     editor: {
+      ...instancesAPI(collaboration),
+      registerEditingContext: (input: unknown) =>
+        host.input.fields.register(collaboration, input, data.docs.get),
+      registerSuggestionGroup: (input: unknown) =>
+        host.input.suggestions.register(collaboration, input),
       ...host.input.context(
         {
           lifetime,

@@ -161,6 +161,32 @@ function clock(t, now = 1e12) {
   };
 }
 
+test('a published page cannot take a workspace lock or run its schedule', async t => {
+  const pass = clock(t);
+  const { runtime, ctx } = await open(browser()(), memory());
+  runtime.binding.set(
+    {
+      ...workspace('notes'),
+      openOptions: { isSharedMode: true },
+    },
+    'shared',
+    true
+  );
+  const runs = [];
+  ctx.tasks.every('collect', { minutes: 1, runOnStart: true }, () =>
+    runs.push('run')
+  );
+  await pass(minute * 2);
+  assert.deepEqual(runs, []);
+  await assert.rejects(
+    ctx.tasks.exclusive('collect', () => runs.push('lock')),
+    code('permission_denied')
+  );
+  runtime.binding.set(workspace('notes'));
+  await pass(0);
+  assert.deepEqual(runs, ['run']);
+});
+
 test('one window runs a schedule, and the next takes over when it closes', async t => {
   const pass = clock(t);
   const window = browser();

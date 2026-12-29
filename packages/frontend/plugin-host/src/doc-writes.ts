@@ -1,8 +1,25 @@
+import * as Y from 'yjs';
+
 import type { DataContext } from './doc-handle';
 import { PluginError } from './errors';
-import { abortable } from './lifetime';
+import { abortable, awaitTables } from './lifetime';
 import { callSignal, isDenied } from './read-permission';
 import type { Workspace, WorkspaceInfo } from './workspace';
+
+// Battery saving may defer the indexing of closed notes indefinitely.
+// Remember only the most recent local saves by this extension so a query
+// can ask the worker to prioritize these notes, never the entire workspace.
+const savedIds = new WeakMap<
+  AbortSignal,
+  { session: AbortSignal; ids: string[] }
+>();
+export function recentSaves(
+  lifetime: DataContext['lifetime'],
+  session: AbortSignal
+) {
+  const saved = savedIds.get(lifetime.signal);
+  return saved?.session === session ? saved.ids : [];
+}
 
 /** How long a change may take to reach the storage of this device. */
 const savingLimit = 30_000;
@@ -17,6 +34,64 @@ export function services(
     throw new PluginError('unavailable', 'Notes are not ready');
   }
   return binding.documents(workspace);
+}
+
+// On first sign-in the worker can finish reading its empty local store
+// before the remote root arrives. Creating a replacement array here would
+// compete with the server's note list. Inventory workspaces use another path.
+export function hasDocumentList(workspace: Workspace) {
+  return (
+    workspace.docCollection.usesWorkspaceState ||
+    workspace.rootYDoc.getMap('meta').get('pages') instanceof Y.Array
+  );
+}
+
+/** Bind a create to its original grant and workspace before any async work.
+ * A first sync may fill the list even while other local tables are loading. */
+export function beginCreation(
+  context: DataContext,
+  ws: WorkspaceInfo,
+  external?: AbortSignal
+) {
+  const workspace = context.binding.require(ws);
+  assertChangeable(context, workspace);
+  const grant = context.writeGrant?.();
+  const scope = callSignal(context.binding, context.lifetime, external);
+  const signal = grant ? AbortSignal.any([scope, grant]) : scope;
+  let cold = !hasDocumentList(workspace);
+  return {
+    signal,
+    async authorize() {
+      signal.throwIfAborted();
+      if (!hasDocumentList(workspace)) {
+        cold = true;
+        await waitForDocumentList(context, workspace, signal);
+        signal.throwIfAborted();
+      }
+      const mode = cold && workspace.flavour !== 'local' ? 'fresh' : undefined;
+      await authorize(
+        context,
+        ws,
+        'Workspace_CreateDoc',
+        undefined,
+        signal,
+        mode
+      );
+    },
+  };
+}
+
+export function waitForDocumentList(
+  context: Pick<DataContext, 'binding'>,
+  workspace: Workspace,
+  signal: AbortSignal
+) {
+  if (globalThis.navigator?.onLine === false && workspace.flavour !== 'local')
+    throw new PluginError('offline', 'Reconnect to load the list of notes');
+  const core = services(context, workspace);
+  return awaitTables(signal, pending =>
+    core.listed(() => hasDocumentList(workspace), pending)
+  );
 }
 
 /** The app's services, once it has read what this device knows of the notes. */
@@ -51,7 +126,8 @@ export async function authorize(
   ws: WorkspaceInfo,
   action: string,
   id?: string,
-  external?: AbortSignal
+  external?: AbortSignal,
+  mode?: 'fresh'
 ) {
   const { binding, lifetime } = context;
   const workspace = binding.require(ws);
@@ -62,10 +138,13 @@ export async function authorize(
     signal,
     Promise.resolve(
       binding.permission
-        ? binding.permission(workspace, action, id)
-        : binding.canWriteWorkspace
+        ? binding.permission(workspace, action, id, mode)
+        : mode === 'fresh'
+          ? undefined
+          : binding.canWriteWorkspace
     )
   );
+  signal.throwIfAborted();
   // The user can have taken the permission back meanwhile.
   assertChangeable(context, workspace);
   if (allowed === undefined) {
@@ -141,4 +220,11 @@ export async function whenSaved(
   // The work goes on without the plugin.
   done.catch(() => {});
   await abortable(lifetime.signal, done);
+  if (ids.length && !session.aborted && !lifetime.disposed) {
+    const unique = new Set([
+      ...ids.slice(-8).reverse(),
+      ...recentSaves(lifetime, session),
+    ]);
+    savedIds.set(lifetime.signal, { session, ids: [...unique].slice(0, 8) });
+  }
 }

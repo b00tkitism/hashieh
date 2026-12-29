@@ -168,6 +168,12 @@ class AccessTracker {
     };
   }
 
+  knownCopy(id: string): Access {
+    return this.outdated.has(id)
+      ? 'unknown'
+      : level(this.guard.known('Doc_Copy', id));
+  }
+
   /** What is known, for a caller who relies on it. */
   use(id: string) {
     this.used.add(id);
@@ -185,13 +191,15 @@ class AccessTracker {
     return onceArrived(() => this.guard.confirm('Doc_Read', id));
   }
 
-  /** Without an answer, the last one stands. */
-  async may(action: string, id?: string) {
+  /** Only operations that accept cached decisions may use the last answer. */
+  async may(action: string, id?: string, mode?: 'fresh') {
     // The guard types the ID by the action, which is only known by the caller.
     const guard = this.guard as unknown as {
       can(action: string, id?: string): Promise<boolean>;
+      confirm(action: string, id?: string): Promise<boolean>;
       known(action: string, id?: string): boolean | undefined;
     };
+    if (mode === 'fresh') return onceArrived(() => guard.confirm(action, id));
     const { signal } = new AbortController();
     const allowed =
       action === manage
@@ -682,6 +690,8 @@ class AccessTracker {
 }
 
 export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
+  binding.bindSourcePermissions = source =>
+    bindPermissions({ binding: source });
   let session:
     | {
         workspace: Workspace;
@@ -750,6 +760,15 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
         tracker?.use(id) ?? { read: 'unknown', write: 'unknown' }
       );
     },
+    copy(workspace, id) {
+      return (
+        fixed(workspace)?.write ??
+        (session?.workspace === workspace
+          ? session.tracker?.knownCopy(id)
+          : undefined) ??
+        'unknown'
+      );
+    },
     refresh: id => whenTracked(tracker => tracker.refresh(id)),
     watch(id) {
       let stopped = false;
@@ -773,13 +792,13 @@ export function bindPermissions({ binding }: Pick<Host, 'binding'>) {
     const tracker = await track(workspace);
     return tracker.canRead(id);
   };
-  binding.permission = async (workspace, action, id) => {
+  binding.permission = async (workspace, action, id, mode) => {
     const access = fixed(workspace);
     if (access) {
       return access.write === 'allowed';
     }
     const tracker = await track(workspace);
-    return tracker.may(action, id);
+    return tracker.may(action, id, mode);
   };
   binding.managePermission = async workspace => {
     const access = fixed(workspace);

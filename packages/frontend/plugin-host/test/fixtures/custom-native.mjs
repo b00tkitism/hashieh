@@ -120,6 +120,7 @@ const saved = new Map();
 const newHost = () =>
   new Host({
     version: '0.27.5',
+    confirmChange: async change => change.kind === 'canvas-export',
     platform: 'web',
     modules,
     databases: async () => databaseExtensions,
@@ -205,6 +206,11 @@ window.start = async (withPlugin = true, inlineAttributes = []) => {
   const host = newHost();
   const bridge = new EditorBridge(host);
   connect(host, bridge);
+  host.binding.organisation = () => ({
+    local: true,
+    people: { me: () => undefined },
+    access: { watchAccount: () => () => {} },
+  });
   window.host = host;
   window.ctx = undefined;
   if (withPlugin) {
@@ -222,8 +228,13 @@ window.start = async (withPlugin = true, inlineAttributes = []) => {
           main: 'dist/renderer.js',
           tier: 'stable',
           platforms: ['web'],
-          sdkVersion: '1.0.0',
-          capabilities: ['workspace.write'],
+          sdkVersion: '1.1.0',
+          capabilities: [
+            'workspace.write',
+            'notes.read',
+            'editor.observe',
+            'canvas.export',
+          ],
           activation: ['onStartup'],
           contributes: {
             commands,

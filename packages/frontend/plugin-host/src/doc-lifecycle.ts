@@ -9,6 +9,7 @@ import { newMeta, titleOf, writeMeta } from './doc-metadata';
 import {
   assertChangeable,
   authorize,
+  beginCreation,
   readyServices,
   whenSaved,
 } from './doc-writes';
@@ -96,9 +97,10 @@ export function lifecycleAPI(context: DataContext) {
   /** Like `create`, for checked input. `content` replaces the blocks. */
   async function make(
     ws: WorkspaceInfo,
-    { signal, blocks, title = '', mode, content, ...meta }: NewNote
+    { signal: external, blocks, title = '', mode, content, ...meta }: NewNote,
+    creation = beginCreation(context, ws, external)
   ) {
-    assertChangeable(context, binding.require(ws));
+    const { signal } = creation;
     const core = await readyServices(context, ws, signal);
     const trees = newBlocks(
       (blocks ?? []) as NewBlock[],
@@ -108,8 +110,8 @@ export function lifecycleAPI(context: DataContext) {
       },
       core.newId
     );
-    await authorize(context, ws, 'Workspace_CreateDoc', undefined, signal);
-    signal?.throwIfAborted();
+    await creation.authorize();
+    signal.throwIfAborted();
     const workspace = binding.require(ws);
     const id = core.newId();
     // Checks the tags and properties before there is a note.
@@ -141,8 +143,9 @@ export function lifecycleAPI(context: DataContext) {
       make(ws, parse<NewNote>(newMeta, input)),
 
     async duplicate(ws: WorkspaceInfo, id: string): Promise<string> {
-      assertChangeable(context, binding.require(ws));
-      const core = await readyServices(context, ws);
+      const creation = beginCreation(context, ws);
+      const { signal } = creation;
+      const core = await readyServices(context, ws, signal);
       const source = binding.bindDocument(ws, id, lifetime);
       if (!source) {
         throw new PluginError('not_found', `Unknown document ${id}`);
@@ -150,15 +153,16 @@ export function lifecycleAPI(context: DataContext) {
       const { workspace, document } = source;
       const close = core.open(id);
       try {
-        await abortable(callSignal(binding, lifetime), source.waitForLoad());
+        await abortable(signal, source.waitForLoad(signal));
         if (!titleOf(document.spaceDoc)) {
           throw new PluginError(
             'not_downloaded',
             'This note is not on this device yet'
           );
         }
-        await authorize(context, ws, 'Doc_Read', id);
-        await authorize(context, ws, 'Workspace_CreateDoc');
+        await authorize(context, ws, 'Doc_Read', id, signal);
+        await creation.authorize();
+        signal.throwIfAborted();
         source.validate();
       } catch (error) {
         close();

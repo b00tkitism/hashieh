@@ -72,7 +72,7 @@ const patience = 200;
 /** How long a key waits for the item that the one before it has taken. */
 const writingTime = 500;
 // AFFiNE opens its own menus for these.
-const taken = ['/', '@', '[['];
+const taken = ['/', '@', '[[', '【【'];
 
 const style = `
 .affine-ext-completions {
@@ -114,6 +114,7 @@ const style = `
 .affine-ext-completions svg { flex: none }
 .affine-ext-completions [role='status'] {
   padding: 4px 8px;
+  overflow-wrap: anywhere;
   color: var(--affine-v2-text-secondary, #777);
 }
 @media (pointer: coarse) {
@@ -124,12 +125,40 @@ const style = `
 }
 `;
 
-function finder(trigger: string | RegExp): Provider['find'] {
+// A match cannot swallow a native trigger, including the second bracket
+// of one that began a character before the match.
+const overlapsMenu = (line: string, start: number) =>
+  taken.some(own => {
+    const at = line.lastIndexOf(own);
+    // A word-only regular expression may start after the trigger. Cover
+    // the whole current token while the native menu is still opening.
+    return (
+      at >= 0 &&
+      (at + own.length >= start ||
+        !/\s/u.test(line.slice(at + own.length, start)))
+    );
+  });
+
+// Native queries can include several words. While a picker owns the active
+// editor, no ordinary completion receives even a suffix of its query.
+export const hasPicker = (note: EditorHost) =>
+  Array.from(
+    note.ownerDocument.querySelectorAll<
+      HTMLElement & {
+        context?: { std?: { host?: EditorHost } };
+      }
+    >(
+      'affine-linked-doc-popover,affine-mobile-linked-doc-menu,affine-slash-menu'
+    )
+  ).some(menu => menu.context?.std?.host === note);
+
+export function completionMatcher(trigger: string | RegExp): Provider['find'] {
   if (trigger instanceof RegExp) {
     const expression = endingHere(trigger);
     return line => {
       const match = expression.exec(line);
-      return match?.[0]
+      // A regular expression does not grant ownership of a built-in trigger.
+      return match?.[0] && !overlapsMenu(line, match.index)
         ? { start: match.index, query: match[1] ?? match[0] }
         : undefined;
     };
@@ -140,13 +169,14 @@ function finder(trigger: string | RegExp): Provider['find'] {
       'Expected a trigger of 1 to 20 characters'
     );
   }
-  if (taken.some(own => trigger.startsWith(own))) {
+  if (overlapsMenu(trigger, 0)) {
     throw new PluginError('conflict', `AFFiNE uses ${trigger} itself`);
   }
   return line => {
     const start = line.lastIndexOf(trigger);
     const query = line.slice(start + trigger.length);
     return start < 0 ||
+      overlapsMenu(line, start) ||
       // 10:30 is no search for 30.
       /[\p{L}\p{N}]$/u.test(line.slice(0, start)) ||
       /^\s/.test(query) ||
@@ -254,7 +284,7 @@ export class Completions {
     const provider: Provider = {
       ...checked,
       owner,
-      find: finder(trigger),
+      find: completionMatcher(trigger),
       spaces: typeof trigger === 'string',
       provide: lifetime.timed('editor:completion', (query, context) =>
         provide(query, context)
@@ -304,7 +334,12 @@ export class Completions {
   private update(note: EditorHost, typed: boolean) {
     const page = this.page();
     const caret = page?.caret(note, true);
-    if (!page || !caret?.at.writable || !page.hasFocus(note)) {
+    if (
+      !page ||
+      !caret?.at.writable ||
+      !page.hasFocus(note) ||
+      hasPicker(note)
+    ) {
       this.close();
       return;
     }
@@ -653,22 +688,22 @@ function giveBack(event: Held['event'], target: EventTarget) {
 let lists = 0;
 
 /** A listbox that leaves the focus in the text. */
-class List {
+export class List<R extends { item: Item; search: unknown } = Row> {
   private readonly dialog = document.createElement('div');
   private readonly body = document.createElement('div');
   private readonly id = `affine-ext-completions-${++lists}`;
   private readonly focused = document.activeElement;
   private readonly attributes: [string, string | null][];
   private readonly stop: () => void;
-  private rows: Row[] = [];
+  private rows: R[] = [];
   private index = 0;
   /** Whether its items are those for the text. */
   ready = false;
 
   constructor(
-    note: EditorHost,
+    note: Element,
     position: () => DOMRect | undefined,
-    private readonly choose: (row: Row) => void,
+    private readonly choose: (row: R) => void,
     dismiss: () => void,
     onKeyDown: (event: KeyboardEvent) => void
   ) {
@@ -716,7 +751,7 @@ class List {
   }
 
   /** The item that Enter takes. */
-  get active(): Row | undefined {
+  get active(): R | undefined {
     return this.ready ? this.rows[this.index] : undefined;
   }
 
@@ -727,9 +762,9 @@ class List {
     this.dialog.setAttribute('aria-busy', 'true');
   }
 
-  show(rows: Row[], isWaiting: boolean) {
+  show(rows: R[], isWaiting: boolean, advisory?: string) {
     // More answers keep what the user has moved to.
-    const last: Row | undefined = this.rows[this.index];
+    const last: R | undefined = this.rows[this.index];
     this.rows = rows;
     this.index = Math.max(
       rows.findIndex(
@@ -767,13 +802,24 @@ class List {
     });
     this.body.replaceChildren(...options);
     this.dialog.querySelector('[role=status]')?.remove();
-    if (isWaiting) {
+    if (advisory || isWaiting) {
       const status = document.createElement('div');
       status.setAttribute('role', 'status');
-      status.textContent = I18n['com.affine.loading']();
+      status.dir = 'auto';
       this.dialog.append(status);
+      status.textContent = advisory ?? I18n['com.affine.loading']();
     }
     this.move(this.index);
+    // Validation by itself has no suggestions and should never announce
+    // or take keys as an empty listbox.
+    if (advisory && !rows.length) {
+      this.body.hidden = true;
+      this.restoreAttributes();
+    } else if (this.body.hidden) {
+      this.body.hidden = false;
+      this.focused?.setAttribute('aria-controls', this.id);
+      this.focused?.setAttribute('aria-autocomplete', 'list');
+    }
   }
 
   private move(index: number, scroll = true) {
@@ -802,6 +848,10 @@ class List {
   close() {
     this.stop();
     this.dialog.remove();
+    this.restoreAttributes();
+  }
+
+  private restoreAttributes() {
     for (const [name, value] of this.attributes) {
       if (value === null) {
         this.focused?.removeAttribute(name);

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { errorText } from './errors';
 import { giveFocusBack } from './give-focus';
 import { Glyph } from './glyph';
+import type { Host } from './host';
 import { localiseSchema } from './i18n';
 import { type Entry, hasUpdate, isEnabled } from './plugin';
 import { UnlistedPluginData } from './plugin-data';
@@ -14,10 +15,15 @@ import { host, safeModeHost, usePluginRevision } from './runtime';
 import { SafeModeSettings } from './safe-mode';
 import { ServerStore } from './server-store';
 import { SettingsForm } from './settings-form';
+import {
+  type RegisteredSection,
+  settingsSections,
+} from './settings-navigation';
 import { lastSettingsView, reloadSettings } from './settings-return';
 import { settingsStyle } from './settings-style';
 import { PluginSlot } from './slots';
 import { countUpdates } from './update-notices';
+import { WorkspaceExtensionSettings } from './workspace-extension-settings';
 
 function matchesStatus(entry: Entry, filter: string, blocked: boolean) {
   switch (filter) {
@@ -80,7 +86,8 @@ export function usePluginSettingsTabs() {
     if (!host || version === 0) {
       return [];
     }
-    return [...host.entries.values()]
+    const runtime = host;
+    const standard = [...runtime.entries.values()]
       .filter(
         entry =>
           isEnabled(entry.status) &&
@@ -92,7 +99,76 @@ export function usePluginSettingsTabs() {
         title: manifest.name,
         testId: `plugin-settings-${manifest.id}`,
       }));
+    const sections = settingsSections(runtime).map(item => ({
+      key: item.key,
+      title: sectionLabel(runtime, item),
+      testId: `plugin-section-${item.owner}-${item.id}`,
+    }));
+    return [...standard, ...sections];
   }, [version]);
+}
+
+function sectionLabel(runtime: Host, item: RegisteredSection) {
+  return runtime.entries.get(item.owner)?.manifest.name + ' · ' + item.title;
+}
+
+/** The host keeps control of the fields, their validation and the save.
+ * No extension render function executes within the app's settings. */
+function Section({
+  runtime,
+  item,
+}: {
+  runtime: Host;
+  item: RegisteredSection;
+}) {
+  const entry = runtime.entries.get(item.owner);
+  if (!entry?.source.schema || !item.valid()) return null;
+  const schema = localiseSchema(entry.source.schema, entry.source.translations);
+  const fields = schema.properties as Record<string, unknown>;
+  const subset = {
+    ...schema,
+    properties: Object.fromEntries(item.keys.map(key => [key, fields[key]])),
+  };
+  return (
+    <section className="ext-settings" data-settings-section={item.key}>
+      <style>{settingsStyle}</style>
+      <h3>
+        <bdi>{sectionLabel(runtime, item)}</bdi>
+      </h3>
+      {item.description && (
+        <p>
+          <bdi>{item.description}</bdi>
+        </p>
+      )}
+      <SettingsForm
+        runtime={runtime}
+        schema={subset}
+        id={item.owner}
+        section={item}
+      />
+    </section>
+  );
+}
+
+/** Additional sections remain discoverable from the mobile settings list. */
+export function MobilePluginSections() {
+  usePluginRevision();
+  const runtime = host;
+  if (!runtime) return null;
+  return (
+    <>
+      {settingsSections(runtime).map(item => (
+        <details key={item.instance} className="ext-settings">
+          <summary
+            style={{ cursor: 'pointer', paddingBlock: 12, minBlockSize: 44 }}
+          >
+            <bdi>{sectionLabel(runtime, item)}</bdi>
+          </summary>
+          <Section runtime={runtime} item={item} />
+        </details>
+      ))}
+    </>
+  );
 }
 
 export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
@@ -151,6 +227,16 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
       <SafeModeSettings runtime={safeModeHost} />
     ) : (
       <p>{t['com.affine.plugins.off']()}</p>
+    );
+  }
+  if (pluginId?.startsWith('section:')) {
+    const item = settingsSections(runtime).find(
+      item => item.key === 'plugin:' + pluginId
+    );
+    return item ? (
+      <Section key={item.instance} runtime={runtime} item={item} />
+    ) : (
+      <p>{t['com.affine.plugins.unavailable']()}</p>
     );
   }
   if (pluginId) {
@@ -290,6 +376,7 @@ export function PluginSettings({ pluginId }: { pluginId?: string } = {}) {
           </button>
         )}
       </div>
+      <WorkspaceExtensionSettings runtime={runtime} busy={busy} />
       <p>
         {t['com.affine.plugins.enabled-count']({
           enabled: String(
