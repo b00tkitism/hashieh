@@ -14,9 +14,13 @@ internal class AffineInputConnection(
     private var consumedDeleteKey = KeyEvent.KEYCODE_UNKNOWN
 
     // WebView owns the text and the composing span. A delayed restart must leave a new span intact.
+    // A connection can be reused between an editor and a plain WebView field.
+    // Only the editor sends DOM composition callbacks. Null means no active span.
     @Volatile
-    var composing = false
-        private set
+    private var composingForEditor: Boolean? = null
+
+    val composing: Boolean
+        get() = composingForEditor == editorFocused()
 
     // Blink can report the previous end after the keyboard has started the next span.
     private var generation = 0L
@@ -25,8 +29,9 @@ internal class AffineInputConnection(
     @Synchronized
     private fun track(success: Boolean, active: Boolean): Boolean {
         if (!success) return false
-        if (active && !composing) generation++
-        composing = active
+        val inEditor = editorFocused()
+        if (active && inEditor && composingForEditor != true) generation++
+        composingForEditor = if (active) inEditor else null
         return true
     }
 
@@ -57,12 +62,14 @@ internal class AffineInputConnection(
 
     @Synchronized
     fun onCompositionEnd() {
-        if (composing && webViewGeneration == generation) composing = false
+        if (composingForEditor == true && webViewGeneration == generation) {
+            composingForEditor = null
+        }
     }
 
     @Synchronized
     fun onEditorBlurred() {
-        composing = false
+        composingForEditor = null
         webViewGeneration = generation
     }
 

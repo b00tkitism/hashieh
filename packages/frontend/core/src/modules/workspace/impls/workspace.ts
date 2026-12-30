@@ -7,6 +7,7 @@ import { NoopLogger } from '@blocksuite/affine/global/utils';
 import {
   type Doc,
   type IdGenerator,
+  keepPositionsRight,
   nanoid,
   type Workspace,
 } from '@blocksuite/affine/store';
@@ -82,6 +83,7 @@ export class WorkspaceImpl implements Workspace {
     this.id = id || '';
     this.featureFlagService = featureFlagService;
     this.doc = rootDoc;
+    keepPositionsRight(rootDoc);
     this.onLoadDoc = onLoadDoc;
     this.onUnloadDoc = onUnloadDoc;
     this.onLoadDoc?.(this.doc);

@@ -35,11 +35,32 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
 
   private _inlineRangeProvider: InlineRangeProvider | null = null;
 
+  @state()
+  private accessor _expandedByNavigation = false;
+
+  get sectionCollapsed() {
+    return (
+      !this._expandedByNavigation &&
+      (this.store.readonly
+        ? this._readonlyCollapsed
+        : this.model.props.collapsed)
+    );
+  }
+
+  /** A local expansion lasts until the next toggle or shared change. */
+  expandForNavigation() {
+    if (this.sectionCollapsed) this._expandedByNavigation = true;
+  }
+
   private readonly _onClickIcon = (e: MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
 
     if (this.model.props.type === 'toggle') {
+      if (this._expandedByNavigation) {
+        this._expandedByNavigation = false;
+        return;
+      }
       if (this.store.readonly) {
         this._readonlyCollapsed = !this._readonlyCollapsed;
       } else {
@@ -112,6 +133,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
       effect(() => {
         const collapsed = this.model.props.collapsed$.value;
         this._readonlyCollapsed = collapsed;
+        this._expandedByNavigation = false;
       })
     );
 
@@ -121,11 +143,15 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
         const order = this.model.props.order$.value;
         // old numbered list has no order
         if (type === 'numbered' && !Number.isInteger(order)) {
-          correctNumberedListsOrderToPrev(this.store, this.model, false);
+          this.store.transactDerived(() =>
+            correctNumberedListsOrderToPrev(this.store, this.model, false)
+          );
         }
         // if list is not numbered, order should be null
         if (type !== 'numbered' && order !== null) {
-          this.model.props.order = null;
+          this.store.transactDerived(() => {
+            this.model.props.order = null;
+          });
         }
       })
     );
@@ -144,9 +170,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
       ([id]) => id,
       ([_, widget]) => widget
     )}`;
-    const collapsed = this.store.readonly
-      ? this._readonlyCollapsed
-      : model.props.collapsed;
+    const collapsed = this.sectionCollapsed;
 
     const listIcon = getListIcon(model, !collapsed, _onClickIcon);
 
@@ -159,7 +183,7 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
       id=${childrenId}
       class="affine-block-children-container"
       style=${styleMap({
-        paddingLeft: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
+        paddingInlineStart: `${BLOCK_CHILDREN_CONTAINER_PADDING_LEFT}px`,
         display: collapsed ? 'none' : undefined,
       })}
     >
@@ -167,7 +191,11 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
     </div>`;
 
     return html`
-      <div class=${'affine-list-block-container'} style="${textAlignStyle}">
+      <div
+        dir="auto"
+        class="affine-list-block-container"
+        style="${textAlignStyle}"
+      >
         <div
           class=${classMap({
             'affine-list-rich-text-wrapper': true,
@@ -177,12 +205,16 @@ export class ListBlockComponent extends CaptionedBlockComponent<ListBlockModel> 
           })}
         >
           ${
-            this.model.children.length > 0
+            this.model.firstChild()
               ? html`
                   <blocksuite-toggle-button
                     .collapsed=${collapsed}
                     .controls=${childrenId}
                     .updateCollapsed=${(value: boolean) => {
+                      if (this._expandedByNavigation) {
+                        this._expandedByNavigation = false;
+                        return;
+                      }
                       if (this.store.readonly) {
                         this._readonlyCollapsed = value;
                       } else {

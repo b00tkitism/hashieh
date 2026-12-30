@@ -1,14 +1,16 @@
 /* oxlint-disable import/no-cycle -- Tools can invoke nested prompts and semantic search. */
 import { forwardRef, Inject, Injectable } from '@nestjs/common';
 
-import { Config } from '../../../base';
+import { ActionForbidden, Config } from '../../../base';
 import { DocReader, DocWriter } from '../../../core/doc';
 import { PermissionAccess } from '../../../core/permission';
 import { Models } from '../../../models';
+import { CopilotAccessService } from '../access';
 import { DelegatedEditorService } from '../delegated/service';
 import {
   type CopilotChatOptions,
   type CopilotChatTools,
+  type PromptMessage,
 } from '../providers/types';
 import { ArtifactRetrievalService } from '../retrieval/artifact';
 import { DocumentRetrievalService } from '../retrieval/document';
@@ -36,6 +38,8 @@ import {
   createExaSearchTool,
   createFrontendEditorStateTool,
   createFrontendNodesTool,
+  createFrontendPluginInvocation,
+  createFrontendPluginTools,
   createFrontendSelectionTool,
   createFrontendSnapshotTool,
   createSectionEditTool,
@@ -59,8 +63,31 @@ export class ToolRuntime {
     private readonly promptRuntime: Pick<PromptRuntime, 'runText'>,
     private readonly retrieval: DocumentRetrievalService,
     private readonly artifactRetrieval: ArtifactRetrievalService,
-    private readonly delegated: DelegatedEditorService
+    private readonly delegated: DelegatedEditorService,
+    private readonly access: CopilotAccessService
   ) {}
+
+  /**
+   * Rejects if the user may not use AI in the workspace. The result checks it
+   * again later: a workspace that is deleted meanwhile must not pass as a local
+   * one, which has no record on the server either.
+   */
+  async assertAccess({
+    user,
+    workspace,
+    session,
+  }: NonNullable<CopilotChatOptions>): Promise<() => Promise<void>> {
+    if (!user || !workspace) return async () => {};
+    const scope = { userId: user, workspaceId: workspace };
+    const resolve = async () =>
+      session
+        ? await this.access.sessionResource(scope, [session])
+        : await this.access.sessionCollection(scope);
+    const mode = await resolve();
+    return async () => {
+      if ((await resolve()) !== mode) throw new ActionForbidden();
+    };
+  }
 
   async getTools(
     options: CopilotChatOptions,
@@ -73,9 +100,11 @@ export class ToolRuntime {
     }
     const runPromptText = (
       promptName: string,
-      params: Record<string, unknown>
+      params: Record<string, unknown>,
+      { appendMessages }: { appendMessages?: PromptMessage[] } = {}
     ) =>
       this.promptRuntime.runText(promptName, params, {
+        appendMessages,
         providerOptions: {
           user: options.user,
           session: options.session,
@@ -84,6 +113,7 @@ export class ToolRuntime {
           billingUnitId: options.billingUnitId,
           quotaBackedRoutesAllowed: options.quotaBackedRoutesAllowed,
           featureKind: options.featureKind,
+          signal: options.signal,
         },
       });
 
@@ -168,6 +198,24 @@ export class ToolRuntime {
         case 'frontendGetEditorState': {
           if (this.delegated.getLease(options, 'frontend_get_editor_state')) {
             tools.frontend_get_editor_state = createFrontendEditorStateTool(
+              this.delegated,
+              options
+            );
+          }
+          break;
+        }
+        case 'frontendListPluginTools': {
+          if (this.delegated.getLease(options, 'frontend_list_plugin_tools')) {
+            tools.frontend_list_plugin_tools = createFrontendPluginTools(
+              this.delegated,
+              options
+            );
+          }
+          break;
+        }
+        case 'frontendInvokePluginTool': {
+          if (this.delegated.getLease(options, 'frontend_invoke_plugin_tool')) {
+            tools.frontend_invoke_plugin_tool = createFrontendPluginInvocation(
               this.delegated,
               options
             );

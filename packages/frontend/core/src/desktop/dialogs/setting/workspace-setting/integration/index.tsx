@@ -12,7 +12,10 @@ import {
   useState,
 } from 'react';
 
-import { CALENDAR_INTEGRATION_SCROLL_ANCHOR } from '../../navigation-constants';
+import {
+  CALENDAR_INTEGRATION_SCROLL_ANCHOR,
+  READWISE_INTEGRATION_SCROLL_ANCHOR,
+} from '../../navigation-constants';
 import { SubPageProvider, useSubPageIsland } from '../../sub-page';
 import {
   IntegrationCard,
@@ -48,16 +51,14 @@ export const IntegrationSetting = ({
   );
 
   useEffect(() => {
-    if (scrollAnchor !== CALENDAR_INTEGRATION_SCROLL_ANCHOR) {
-      return;
-    }
-
-    const hasCalendarSetting = integrationList.some(
-      item => item.id === 'calendar' && 'setting' in item
-    );
-    if (hasCalendarSetting) {
-      setOpened('calendar');
-    }
+    const id =
+      scrollAnchor === CALENDAR_INTEGRATION_SCROLL_ANCHOR
+        ? 'calendar'
+        : scrollAnchor === READWISE_INTEGRATION_SCROLL_ANCHOR
+          ? 'readwise'
+          : null;
+    if (id && integrationList.some(item => item.id === id && 'setting' in item))
+      setOpened(id);
   }, [integrationList, scrollAnchor]);
 
   const handleCardClick = useCallback((card: IntegrationItem) => {

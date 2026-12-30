@@ -45,8 +45,17 @@ import { safeGetIframeSrc } from './utils.js';
 
 export type EmbedIframeStatus = 'idle' | 'loading' | 'success' | 'error';
 
-const TRUSTED_SANDBOX =
-  'allow-same-origin allow-scripts allow-forms allow-presentation';
+const TRUSTED_SANDBOX = 'allow-same-origin allow-scripts allow-forms';
+let presentationSupported: boolean | undefined;
+function trustedSandbox() {
+  // WebKit does not accept the optional presentation token.
+  presentationSupported ??= document
+    .createElement('iframe')
+    .sandbox.supports('allow-presentation');
+  return presentationSupported
+    ? TRUSTED_SANDBOX + ' allow-presentation'
+    : TRUSTED_SANDBOX;
+}
 const UNTRUSTED_SANDBOX = 'allow-scripts';
 
 export class EmbedIframeBlockComponent extends CaptionedBlockComponent<EmbedIframeBlockModel> {
@@ -144,9 +153,14 @@ export class EmbedIframeBlockComponent extends CaptionedBlockComponent<EmbedIfra
     window.open(link, '_blank', 'noopener,noreferrer');
   };
 
+  private _preview?: AbortController;
+
   refreshData = async () => {
+    this._preview?.abort();
+    const request = (this._preview = new AbortController());
+    const { url } = this.model.props;
+    const stale = () => request.signal.aborted || this.model.props.url !== url;
     try {
-      const { url } = this.model.props;
       if (!url) {
         this.status$.value = 'idle';
         return false;
@@ -169,8 +183,9 @@ export class EmbedIframeBlockComponent extends CaptionedBlockComponent<EmbedIfra
       // get embed data and preview data in a promise
       const [embedData, previewData] = await Promise.all([
         embedIframeService.getEmbedIframeData(url),
-        linkPreviewService.query(url),
+        linkPreviewService.query(url, request.signal),
       ]);
+      if (stale()) return false;
 
       // if the embed data is not found, and the iframeUrl is not set, throw an error
       const currentIframeUrl = this.model.props.iframeUrl;
@@ -202,6 +217,7 @@ export class EmbedIframeBlockComponent extends CaptionedBlockComponent<EmbedIfra
       this.status$.value = 'success';
       return true;
     } catch (err) {
+      if (stale()) return false;
       // set error status
       this.status$.value = 'error';
       this.error$.value = err instanceof Error ? err : new Error(String(err));
@@ -376,7 +392,7 @@ export class EmbedIframeBlockComponent extends CaptionedBlockComponent<EmbedIfra
       sandbox ??
       (this.currentConfigName === 'generic'
         ? UNTRUSTED_SANDBOX
-        : TRUSTED_SANDBOX);
+        : trustedSandbox());
     const sourceHost = this._getSourceHost();
     return html`<iframe
         width=${width ?? DEFAULT_IFRAME_WIDTH}
@@ -508,6 +524,7 @@ export class EmbedIframeBlockComponent extends CaptionedBlockComponent<EmbedIfra
   }
 
   override disconnectedCallback() {
+    this._preview?.abort();
     super.disconnectedCallback();
     this._linkInputAbortController?.abort();
     this._linkInputAbortController = null;

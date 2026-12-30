@@ -155,8 +155,9 @@ export class PageKeyboardManager {
           doc,
           draftedModels,
           title
-        ).catch(console.error);
-        notifyDocCreated(rootComponent.std);
+        )
+          .then(linkedDoc => linkedDoc && notifyDocCreated(rootComponent.std))
+          .catch(console.error);
       })
       .catch(console.error);
   }

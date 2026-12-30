@@ -1,12 +1,16 @@
 import { MenuItem, SafeArea, usePromptModal } from '@affine/component';
 import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/utils';
+import { SidebarSectionMenu } from '@affine/core/components/plugin-menu/navigation';
 import { NavigationPanelTreeRoot } from '@affine/core/desktop/components/navigation-panel';
 import { CollectionService } from '@affine/core/modules/collection';
 import { FavoriteService } from '@affine/core/modules/favorite';
 import { NavigationPanelService } from '@affine/core/modules/navigation-panel';
 import { OrganizeService } from '@affine/core/modules/organize';
 import { TagService } from '@affine/core/modules/tag';
-import { WorkbenchService } from '@affine/core/modules/workbench';
+import {
+  WorkbenchLink,
+  WorkbenchService,
+} from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
@@ -14,6 +18,7 @@ import {
   AddCollectionIcon,
   AddOrganizeIcon,
   AddTagIcon,
+  DeleteIcon,
   FolderIcon,
   PageIcon,
   RemoveFolderIcon,
@@ -47,6 +52,7 @@ import {
 } from '../../../modules/navigation-projection';
 import { HomeHeader } from '../../../views/home-header';
 import { RecentDocs } from '../../../views/recent-docs';
+import { MobileNavigationActions } from '../../plugin-actions';
 import { AddItemPlaceholder } from '../layouts/add-item-placeholder';
 import {
   NavigationPanelCollectionNodeMenu,
@@ -76,11 +82,28 @@ const sectionTitles = {
 const Header = () => (
   <>
     <HomeHeader />
+    <MobileNavigationActions />
     <RecentDocs />
   </>
 );
 
-const Footer = () => <SafeArea bottom />;
+const Footer = () => {
+  const t = useI18n();
+  return (
+    <SafeArea bottom>
+      <WorkbenchLink
+        to="/trash"
+        className={styles.trash}
+        data-testid="navigation-panel-trash"
+      >
+        <AddItemPlaceholder
+          icon={<DeleteIcon />}
+          label={t['com.affine.workspaceSubPath.trash']()}
+        />
+      </WorkbenchLink>
+    </SafeArea>
+  );
+};
 
 const List = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
   function NavigationList(props, ref) {
@@ -881,6 +904,10 @@ export const MobileNavigationVirtualScroller = () => {
                   {t[sectionTitles[section]]()}
                   <ToggleRightIcon className={styles.sectionCollapseIcon} />
                 </button>
+                <SidebarSectionMenu
+                  section={section}
+                  title={t[sectionTitles[section]]()}
+                />
               </div>
             );
           }

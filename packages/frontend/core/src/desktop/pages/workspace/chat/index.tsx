@@ -2,6 +2,7 @@ import { observeResize, useConfirmModal } from '@affine/component';
 import {
   AIChatRuntime,
   createAIRequestService,
+  DelegatedEditorHost,
   useAIChatElement,
   useAIChatRuntime,
   WorkspaceAIChatSessionStrategy,
@@ -12,18 +13,20 @@ import {
   AIChatToolbar,
   configureAIChatToolbar,
 } from '@affine/core/blocksuite/ai/components/ai-chat-toolbar';
+import { registerChatPage } from '@affine/core/blocksuite/ai/provider/open-chat';
 import { getViewManager } from '@affine/core/blocksuite/manager/view';
 import { NotificationServiceImpl } from '@affine/core/blocksuite/view-extensions/editor-view/notification-service';
 import { useAIChatConfig } from '@affine/core/components/hooks/affine/use-ai-chat-config';
 import { useAISpecs } from '@affine/core/components/hooks/affine/use-ai-specs';
 import { useAISubscribe } from '@affine/core/components/hooks/affine/use-ai-subscribe';
 import {
-  AIDraftService,
   AIModelService,
   AIToolsConfigService,
+  useAIDraft,
 } from '@affine/core/modules/ai-button';
 import {
   EventSourceService,
+  FetchService,
   GraphQLService,
   ServerRealtimeService,
   ServerService,
@@ -43,6 +46,7 @@ import {
 } from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
+import { getPluginAI } from '@affine-ext/host/ai';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { BlockStdScope } from '@blocksuite/affine/std';
 import type { Workspace } from '@blocksuite/affine/store';
@@ -60,6 +64,7 @@ import * as styles from './index.css';
 function useAIRequestService() {
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
+  const fetchService = useService(FetchService);
   const serverRealtimeService = useService(ServerRealtimeService);
   const workspace = useService(WorkspaceService).workspace;
 
@@ -69,15 +74,22 @@ function useAIRequestService() {
         graphqlService.gql,
         eventSourceService.eventSource,
         serverRealtimeService,
-        async docIds => {
+        async (docIds, signal) => {
           await Promise.all(
             [workspace.id, 'db$docProperties', ...docIds].map(docId =>
-              workspace.engine.doc.waitForSynced(docId)
+              workspace.engine.doc.waitForSynced(docId, signal)
             )
           );
-        }
+        },
+        fetchService.fetch
       ),
-    [graphqlService, eventSourceService, serverRealtimeService, workspace]
+    [
+      graphqlService,
+      eventSourceService,
+      serverRealtimeService,
+      fetchService,
+      workspace,
+    ]
   );
 }
 
@@ -122,6 +134,7 @@ export const Component = () => {
   const workbench = useService(WorkbenchService).workbench;
 
   const workspaceId = useService(WorkspaceService).workspace.id;
+  const aiDraft = useAIDraft(workspaceId);
 
   const runtime = useMemo(
     () =>
@@ -133,6 +146,20 @@ export const Component = () => {
     [requestService, workspaceId]
   );
   const snapshot = useAIChatRuntime(runtime);
+  const realtime = useService(ServerRealtimeService);
+  useEffect(() => {
+    // Without a note, the chat can use what plugins offer for the workspace.
+    requestService.setActiveEditorFactory(
+      sessionId =>
+        new DelegatedEditorHost({
+          realtime,
+          sessionId,
+          workspaceId,
+          plugins: getPluginAI(),
+        })
+    );
+    return () => requestService.setActiveEditorFactory(undefined);
+  }, [realtime, requestService, workspaceId]);
   const session =
     snapshot?.sessions.find(
       session => session.sessionId === snapshot.activeSessionId
@@ -172,17 +199,19 @@ export const Component = () => {
 
   const deleteSession = useCallback(
     async (sessionToDelete: BlockSuitePresets.AIRecentSession) => {
+      const isScopeCurrent = runtime.captureScope();
       const confirm = await notificationService.confirm({
         title: t['com.affine.ai.chat-panel.session.delete.confirm.title'](),
         message: t['com.affine.ai.chat-panel.session.delete.confirm.message'](),
         confirmText: t['Delete'](),
         cancelText: t['Cancel'](),
       });
-      if (!confirm) return;
+      if (!confirm || !isScopeCurrent()) return;
       await runtime.dispatch({
         type: 'deleteSession',
         sessionId: sessionToDelete.sessionId,
       });
+      if (!isScopeCurrent()) return;
       notificationService.toast(
         t['com.affine.ai.chat-panel.session.delete.toast.success'](),
         {}
@@ -213,7 +242,7 @@ export const Component = () => {
       content.peekViewService = framework.get(PeekViewService);
       content.affineThemeService = framework.get(AppThemeService);
       content.notificationService = notificationService;
-      content.aiDraftService = framework.get(AIDraftService);
+      content.aiDraftService = aiDraft;
       content.aiToolsConfigService = framework.get(AIToolsConfigService);
       content.aiModelService = framework.get(AIModelService);
       content.serverService = framework.get(ServerService);
@@ -226,6 +255,9 @@ export const Component = () => {
       content.onboardingOffsetY = -100;
     },
   });
+
+  const pageHost = isBodyProvided ? mockStd?.host : undefined;
+  useEffect(() => pageHost && registerChatPage(pageHost), [pageHost]);
 
   useAIChatElement({
     containerRef: chatToolContainerRef,
@@ -245,7 +277,9 @@ export const Component = () => {
         onSessionDelete: (
           sessionToDelete: BlockSuitePresets.AIRecentSession
         ) => {
-          deleteSession(sessionToDelete).catch(console.error);
+          deleteSession(sessionToDelete).catch(() => {
+            console.warn('AI chat session could not be deleted.');
+          });
         },
       });
     },

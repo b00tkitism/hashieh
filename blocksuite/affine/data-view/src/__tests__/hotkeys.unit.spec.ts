@@ -1,5 +1,10 @@
+import * as contextMenu from '@blocksuite/affine-components/context-menu';
 import { describe, expect, it, vi } from 'vitest';
 
+import {
+  type DataViewMenuTarget,
+  registerDataViewMenu,
+} from '../core/action-menu.js';
 import { multiSelectPropertyType } from '../property-presets/multi-select/define.js';
 import { selectPropertyType } from '../property-presets/select/define.js';
 import { TableHotkeysController } from '../view-presets/table/pc/controller/hotkeys.js';
@@ -16,6 +21,7 @@ const TAG_COLUMN_TYPES = [
 
 function createLogic() {
   const view = {
+    readonly$: { peek: () => false },
     rowsDelete: vi.fn(),
     lockRows: vi.fn(),
     rows$: { value: [] },
@@ -207,4 +213,78 @@ describe('Virtual TableHotkeysController', () => {
       expect(selectionController.selection.isEditing).toBe(true);
     }
   );
+});
+describe.each([
+  { mode: 'table', Controller: TableHotkeysController },
+  { mode: 'virtual table', Controller: VirtualHotkeysController },
+])('$mode cell menu', ({ Controller }) => {
+  it.each(['/', 'F10', 'ContextMenu'])(
+    'opens %s on the focused cell without editing',
+    key => {
+      const { logic, selectionController } = createLogic();
+      const ctrl = new Controller(logic);
+      ctrl.hostConnected();
+      const cell = Object.assign(document.createElement('div'), {
+        rowId: 'r2',
+        columnId: 'amount',
+      });
+      selectionController.getCellContainer.mockReturnValue(cell);
+      selectionController.selection = TableViewAreaSelection.create({
+        focus: { rowIndex: 1, columnIndex: 2 },
+        isEditing: false,
+      });
+      const calls: DataViewMenuTarget[] = [];
+      const provider = registerDataViewMenu({
+        label: () => undefined,
+        actions(at) {
+          calls.push(at);
+          return [];
+        },
+      });
+      const menu = vi
+        .spyOn(contextMenu, 'popFilterableSimpleMenu')
+        .mockImplementation(() => {});
+      try {
+        const raw = new KeyboardEvent('keydown', {
+          key,
+          shiftKey: key === 'F10',
+          cancelable: true,
+        });
+        expect(logic.keyDown({ get: () => ({ raw }) })).toBe(true);
+        expect(raw.defaultPrevented).toBe(true);
+        expect(menu).toHaveBeenCalledTimes(1);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]).toMatchObject({
+          rowId: 'r2',
+          columnId: 'amount',
+          selectedRowIds: ['r2'],
+        });
+        expect(calls[0]?.current()).toBe(true);
+        selectionController.selection = undefined;
+        expect(calls[0]?.current()).toBe(false);
+      } finally {
+        menu.mockRestore();
+        provider.dispose();
+      }
+    }
+  );
+
+  it('keeps composition, readonly fields and active cell editing outside the menu', () => {
+    const { logic, view, selectionController } = createLogic();
+    new Controller(logic).hostConnected();
+    const active = (isEditing: boolean) =>
+      TableViewAreaSelection.create({
+        focus: { rowIndex: 0, columnIndex: 0 },
+        isEditing,
+      });
+    const raw = new KeyboardEvent('keydown', { key: '/', cancelable: true });
+    selectionController.selection = active(true);
+    logic.keyDown({ get: () => ({ raw }) });
+    selectionController.selection = active(false);
+    logic.keyDown({ get: () => ({ raw, composing: true }) });
+    view.readonly$.peek = () => true;
+    logic.keyDown({ get: () => ({ raw }) });
+    expect(raw.defaultPrevented).toBe(false);
+    expect(selectionController.getCellContainer).not.toHaveBeenCalled();
+  });
 });

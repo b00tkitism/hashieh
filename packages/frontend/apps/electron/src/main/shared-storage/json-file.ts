@@ -111,19 +111,33 @@ export class PersistentJSONFileStorage implements Memento {
     return Object.keys(this.data);
   }
 
+  // Serialize explicit saves with debounced ones. A pending write must never
+  // finish after a newer snapshot and replace it. Keep the last complete file
+  // intact until the new contents have been written.
+  private writing = Promise.resolve();
+
+  flush() {
+    const snapshot = JSON.stringify(this.data, null, 2);
+    const persist = this.writing.then(async () => {
+      await fs.promises.mkdir(path.dirname(this.filepath), { recursive: true });
+      const next = this.filepath + '.pending';
+      await fs.promises.writeFile(next, snapshot, {
+        encoding: 'utf-8',
+        mode: 0o600,
+        flush: true,
+      });
+      await fs.promises.rename(next, this.filepath);
+    });
+    this.writing = persist.catch(() => {});
+    return persist;
+  }
+
   save = effect(
     debounceTime(1000),
     exhaustMapWithTrailing(() => {
       return fromPromise(async () => {
         try {
-          await fs.promises.mkdir(path.dirname(this.filepath), {
-            recursive: true,
-          });
-          await fs.promises.writeFile(
-            this.filepath,
-            JSON.stringify(this.data, null, 2),
-            'utf-8'
-          );
+          await this.flush();
         } catch (err) {
           logger.error(`failed to save file, ${this.filepath}`, err);
         }

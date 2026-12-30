@@ -5,7 +5,7 @@ import { ShadowlessElement } from '@blocksuite/affine/std';
 import { PlusIcon } from '@blocksuite/icons/lit';
 import { type Signal, signal } from '@preact/signals-core';
 import { css, html } from 'lit';
-import { property, state } from 'lit/decorators.js';
+import { property } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import type { DocChip, DocDisplayConfig } from './type';
@@ -55,23 +55,52 @@ export class ChatPanelCandidatesPopover extends SignalWatcher(
   @property({ attribute: false })
   accessor docDisplayConfig!: DocDisplayConfig;
 
-  @state()
-  private accessor _activatedIndex = 0;
+  private activatedDocId?: string;
+  private scrollFrame?: number;
+  private connectionRevision = 0;
+  private menuIsCurrent = () => false;
 
   override connectedCallback() {
     super.connectedCallback();
-    document.addEventListener('keydown', this._handleKeyDown);
+    this.connectionRevision += 1;
+    this.activatedDocId = undefined;
+    this.addEventListener('keydown', this._handleKeyDown);
+  }
+
+  override firstUpdated() {
+    this.querySelector<HTMLElement>('.ai-candidates-popover')?.focus();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    document.removeEventListener('keydown', this._handleKeyDown);
+    this.removeEventListener('keydown', this._handleKeyDown);
+    if (this.scrollFrame !== undefined) cancelAnimationFrame(this.scrollFrame);
+    this.scrollFrame = undefined;
   }
 
   override render() {
+    const {
+      abortController,
+      addChip,
+      referenceDocs,
+      docDisplayConfig,
+      connectionRevision,
+    } = this;
+    const isCurrent = () =>
+      this.isConnected &&
+      this.connectionRevision === connectionRevision &&
+      this.abortController === abortController &&
+      !abortController.signal.aborted &&
+      this.addChip === addChip &&
+      this.referenceDocs === referenceDocs &&
+      this.docDisplayConfig === docDisplayConfig;
+    this.menuIsCurrent = isCurrent;
+    this.activatedDocId ??= referenceDocs.value[0]?.docId;
     return html`<div
       class="ai-candidates-popover"
       data-testid="ai-candidates-popover"
+      tabindex="0"
+      aria-label="Suggested documents"
     >
       ${repeat(
         this.referenceDocs.value,
@@ -89,9 +118,9 @@ export class ChatPanelCandidatesPopover extends SignalWatcher(
               data-id=${docId}
               data-index=${curIdx}
               .text=${title}
-              hover=${this._activatedIndex === curIdx}
-              @click=${() => this._addDocChip(docId)}
-              @mousemove=${() => (this._activatedIndex = curIdx)}
+              hover=${this.activatedDocId === docId}
+              @click=${() => this._addDocChip(docId, isCurrent)}
+              @mousemove=${() => this._selectDoc(docId, isCurrent)}
             >
               ${docIcon}
               <span slot="suffix">${PlusIcon()}</span>
@@ -102,46 +131,71 @@ export class ChatPanelCandidatesPopover extends SignalWatcher(
     </div>`;
   }
 
-  private readonly _addDocChip = (docId: string) => {
-    this.addChip({
-      docId,
-      state: 'finished',
-    });
+  private _selectDoc(docId: string, isCurrent: () => boolean) {
+    if (
+      !isCurrent() ||
+      !this.referenceDocs.value.some(doc => doc.docId === docId)
+    )
+      return;
+    this.activatedDocId = docId;
+    this.requestUpdate();
+  }
+
+  private readonly _addDocChip = (docId: string, isCurrent: () => boolean) => {
+    if (
+      !isCurrent() ||
+      !this.referenceDocs.value.some(doc => doc.docId === docId)
+    )
+      return;
+    try {
+      Promise.resolve(this.addChip({ docId, state: 'finished' })).catch(() => {
+        console.warn('AI chat source could not be selected.');
+      });
+    } catch {
+      console.warn('AI chat source could not be selected.');
+    }
   };
 
   private readonly _handleKeyDown = (event: KeyboardEvent) => {
-    if (event.isComposing) return;
+    const isCurrent = this.menuIsCurrent;
+    if (event.isComposing || !isCurrent()) return;
 
     const { key } = event;
     if (key === 'ArrowDown' || key === 'ArrowUp') {
       event.preventDefault();
-      const totalItems = this.referenceDocs.value.length;
+      const docs = this.referenceDocs.value;
+      const totalItems = docs.length;
       if (totalItems === 0) return;
-
-      if (key === 'ArrowDown') {
-        this._activatedIndex = (this._activatedIndex + 1) % totalItems;
-      } else if (key === 'ArrowUp') {
-        this._activatedIndex =
-          (this._activatedIndex - 1 + totalItems) % totalItems;
-      }
-      this._scrollItemIntoView();
+      const currentIndex = docs.findIndex(
+        doc => doc.docId === this.activatedDocId
+      );
+      const nextIndex =
+        key === 'ArrowDown'
+          ? (currentIndex + 1) % totalItems
+          : (currentIndex < 0
+              ? totalItems - 1
+              : currentIndex - 1 + totalItems) % totalItems;
+      this._selectDoc(docs[nextIndex].docId, isCurrent);
+      this._scrollItemIntoView(isCurrent);
     } else if (key === 'Enter') {
       event.preventDefault();
-      if (this.referenceDocs.value.length > 0) {
-        const docId = this.referenceDocs.value[this._activatedIndex].docId;
-        this._addDocChip(docId);
-      }
+      if (this.activatedDocId !== undefined)
+        this._addDocChip(this.activatedDocId, isCurrent);
     } else if (key === 'Escape') {
       event.preventDefault();
       this.abortController.abort();
     }
   };
 
-  private _scrollItemIntoView() {
-    requestAnimationFrame(() => {
-      const element = this.renderRoot.querySelector(
-        `[data-index="${this._activatedIndex}"]`
-      );
+  private _scrollItemIntoView(isCurrent: () => boolean) {
+    if (this.scrollFrame !== undefined) cancelAnimationFrame(this.scrollFrame);
+    const docId = this.activatedDocId;
+    this.scrollFrame = requestAnimationFrame(() => {
+      this.scrollFrame = undefined;
+      if (!isCurrent() || this.activatedDocId !== docId) return;
+      const element = Array.from(
+        this.renderRoot.querySelectorAll<HTMLElement>('[data-id]')
+      ).find(item => item.dataset.id === docId);
       if (element) {
         element.scrollIntoView({
           behavior: 'smooth',

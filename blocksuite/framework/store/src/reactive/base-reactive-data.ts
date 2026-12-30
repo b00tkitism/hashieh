@@ -21,14 +21,23 @@ export abstract class BaseReactiveYData<
     };
   };
 
-  protected _onObserve = (event: Y.YEvent<any>, handler: () => void) => {
+  // The handler tells whether there was anything to take over. With `force` the
+  // model may have it all already, and then nobody needs to hear of it.
+  protected _onObserve = (
+    event: Y.YEvent<any>,
+    handler: (force: boolean) => boolean
+  ) => {
+    const force = event.transaction.origin?.force === true;
     if (
-      event.transaction.origin?.force === true ||
+      force ||
       (event.transaction.origin?.proxy !== true &&
         (!event.transaction.local ||
           event.transaction.origin instanceof Y.UndoManager))
     ) {
-      handler();
+      const changed = handler(force);
+      if (force && !changed) {
+        return;
+      }
     }
 
     const isLocal =
@@ -39,7 +48,7 @@ export abstract class BaseReactiveYData<
         ? true
         : event.transaction.origin === this._ySource.doc.clientID;
 
-    this._options?.onChange?.(this._proxy, isLocal);
+    this._options?.onChange?.(this._proxy, isLocal, event.transaction);
   };
 
   protected abstract readonly _options?: ProxyOptions<T>;

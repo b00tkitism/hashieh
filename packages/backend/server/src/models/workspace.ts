@@ -196,6 +196,15 @@ export class WorkspaceModel extends BaseModel {
 
   @Transactional()
   async delete(workspaceId: string) {
+    // AI reads a workspace that does not exist as a local one, whose chats belong
+    // to their author. The chats of this one must not become that.
+    await this.db.aiSession.updateMany({
+      where: {
+        workspaceId,
+        deletedAt: null,
+      },
+      data: { deletedAt: new Date(), pinned: false },
+    });
     const rawResult = await this.db.workspace.deleteMany({
       where: {
         id: workspaceId,

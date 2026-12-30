@@ -14,6 +14,7 @@ import {
 } from '@blocksuite/affine-shared/services';
 import { Bound } from '@blocksuite/global/gfx';
 import { type BlockComponent, BlockStdScope } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 import { html, nothing } from 'lit';
 import { query } from 'lit/decorators.js';
 import { choose } from 'lit/directives/choose.js';
@@ -142,7 +143,7 @@ export class EmbedEdgelessSyncedDocBlockComponent extends toEdgelessEmbedBlock(
   };
 
   override convertToCard = (aliasInfo?: AliasInfo) => {
-    const { id, store, xywh } = this.model;
+    const { id, xywh } = this.model;
     const { caption } = this.model.props;
 
     const style = 'vertical';
@@ -173,7 +174,7 @@ export class EmbedEdgelessSyncedDocBlockComponent extends toEdgelessEmbedBlock(
       editing: false,
       elements: [newId],
     });
-    store.deleteBlock(this.model);
+    deleteReplacedBlocks(this.model, newId);
   };
 
   override renderGfxBlock() {

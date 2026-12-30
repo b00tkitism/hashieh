@@ -50,6 +50,8 @@ const styles = css`
 
     white-space: nowrap;
     overflow: hidden;
+    text-align: -webkit-match-parent;
+    text-align: match-parent;
     text-overflow: ellipsis;
     flex: 1;
   }
@@ -112,7 +114,7 @@ export class FrameCardTitle extends WithDisposable(ShadowlessElement) {
       >
         ${this.cardIndex + 1}
       </div>
-      <div class="card-title">
+      <div dir="auto" class="card-title">
         <span
           @click=${(e: MouseEvent) => e.stopPropagation()}
           @dblclick=${this._mountTitleEditor}

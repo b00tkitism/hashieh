@@ -20,9 +20,10 @@ export const CollectionEditorDialog = ({
   const collectionService = useService(CollectionService);
   const collection = useLiveData(collectionService.collection$(collectionId));
   const onConfirmOnCollection = useCallback(
-    (collection: CollectionInfo) => {
-      collectionService.updateCollection(collection.id, collection);
+    (initial: CollectionInfo, draft: CollectionInfo) => {
+      if (!collectionService.saveDraft(initial, draft)) return false;
       close();
+      return true;
     },
     [close, collectionService]
   );
@@ -53,6 +54,7 @@ export const CollectionEditorDialog = ({
     >
       <EditCollection
         onConfirmText={t['com.affine.editCollection.save']()}
+        key={collection.id}
         init={info}
         mode={mode}
         onCancel={onCancel}

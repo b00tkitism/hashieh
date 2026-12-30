@@ -232,7 +232,13 @@ test('should index references from database rich-text cells', async () => {
   const db = new YMap();
   db.set('sys:id', 'db');
   db.set('sys:flavour', 'affine:database');
-  db.set('sys:children', new YArray());
+  db.set('sys:children', YArray.from(['row1']));
+  const rowBlock = new YMap();
+  rowBlock.set('sys:id', 'row1');
+  rowBlock.set('sys:flavour', 'affine:paragraph');
+  rowBlock.set('sys:children', new YArray());
+  rowBlock.set('prop:text', new YText());
+  blocks.set('row1', rowBlock);
   db.set('prop:title', dbTitle);
 
   const columns = new YArray();
@@ -279,6 +285,20 @@ test('should index references from database rich-text cells', async () => {
   expect(dbBlock?.ref).toEqual([
     JSON.stringify({ docId: 'target-doc', mode: 'page' }),
   ]);
+  // Native deletion can leave the old value in the cells map for Undo.
+  async function refs() {
+    const snapshot = await readAllBlocksFromDoc({
+      ydoc: doc,
+      spaceId: 'test-space',
+    });
+    return snapshot?.blocks.find(item => item.blockId === 'db')?.refDocId ?? [];
+  }
+  db.set('sys:children', new YArray());
+  expect(await refs()).toEqual([]);
+  db.set('sys:children', YArray.from(['row1']));
+  expect(await refs()).toEqual(['target-doc']);
+  columns.delete(0, 1);
+  expect(await refs()).toEqual([]);
 });
 
 test('should index references from table cells', async () => {

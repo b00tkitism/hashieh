@@ -316,7 +316,7 @@ export class AffineToolbarWidget extends WidgetComponent {
         const vv = window.visualViewport;
         if (!vv) return;
         const keyboardHeight = window.innerHeight - vv.height - vv.offsetTop;
-        toolbar.style.bottom = `${Math.max(16, keyboardHeight + 16)}px`;
+        toolbar.style.bottom = `max(var(--affine-mobile-toolbar-bottom, 16px), ${keyboardHeight + 16}px)`;
       };
       if (window.visualViewport) {
         disposables.addFromEvent(

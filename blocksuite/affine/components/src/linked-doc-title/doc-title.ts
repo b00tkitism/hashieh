@@ -14,6 +14,8 @@ export class DocTitle extends LitElement {
       max-width: 140px;
       display: inline-block;
       overflow: hidden;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       white-space: nowrap;
       user-select: none;
@@ -48,7 +50,7 @@ export class DocTitle extends LitElement {
         .tooltip=${title}
         @click=${(event: MouseEvent) => open(event)}
       >
-        <span class="label">${title}</span>
+        <span dir="auto" class="label">${title}</span>
       </editor-icon-button>
     `;
   }

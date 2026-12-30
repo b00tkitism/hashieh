@@ -7,6 +7,7 @@ import { BLOCK_CHILDREN_CONTAINER_PADDING_LEFT } from '../../consts/index.js';
 import {
   getClosestBlockComponentByElement,
   getRectByBlockComponent,
+  isRightToLeft,
 } from '../dom/index.js';
 import { matchModels } from '../model/index.js';
 import { getDropRectByPoint } from './get-drop-rect-by-point.js';
@@ -152,7 +153,9 @@ export function calcDropTarget(
       allowSublist &&
       matchModels(model, [ListBlockModel]) &&
       !hasChild &&
-      point.x > domRect.x + BLOCK_CHILDREN_CONTAINER_PADDING_LEFT
+      (isRightToLeft(element)
+        ? point.x < domRect.right - BLOCK_CHILDREN_CONTAINER_PADDING_LEFT
+        : point.x > domRect.x + BLOCK_CHILDREN_CONTAINER_PADDING_LEFT)
     ) {
       placement = 'in';
     }
@@ -192,7 +195,9 @@ export function calcDropTarget(
   }
 
   if (placement === 'in') {
-    domRect.x += BLOCK_CHILDREN_CONTAINER_PADDING_LEFT;
+    if (!isRightToLeft(element)) {
+      domRect.x += BLOCK_CHILDREN_CONTAINER_PADDING_LEFT;
+    }
     domRect.width -= BLOCK_CHILDREN_CONTAINER_PADDING_LEFT;
   }
 

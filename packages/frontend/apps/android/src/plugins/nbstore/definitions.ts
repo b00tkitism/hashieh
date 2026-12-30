@@ -77,6 +77,14 @@ export interface NbStorePlugin {
   >;
   mergeUpdates: (options: { updates: string[] }) => Promise<{ bin: string }>;
   deleteDoc: (options: { id: string; docId: string }) => Promise<void>;
+  deleteLocalTrash: (options: {
+    id: string;
+    docId: string;
+    rootId: string;
+    updatedAt: number;
+    rootUpdatedAt: number;
+    rootUpdate: string;
+  }) => Promise<{ timestamp?: number }>;
   getDocClocks: (options: { id: string; after?: number | null }) => Promise<{
     clocks: {
       docId: string;
@@ -171,7 +179,7 @@ export interface NbStorePlugin {
     id: string;
     peer: string;
     blobId: string;
-  }) => Promise<{ uploadedAt: number | null }>;
+  }) => Promise<{ uploadedAt: number } | undefined>;
   setBlobUploadedAt: (options: {
     id: string;
     peer: string;

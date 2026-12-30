@@ -115,7 +115,7 @@ function getHTMLPluginOptions(BUILD_CONFIG: BUILD_CONFIG_TYPE) {
   } satisfies HtmlRspackPluginOptions;
 }
 
-const AssetsManifestPlugin = {
+const createAssetsManifestPlugin = (hasErrorHandler?: boolean) => ({
   apply(compiler: CompilerLike) {
     compiler.hooks.compilation.tap('assets-manifest-plugin', compilation => {
       HtmlRspackPlugin.getCompilationHooks(
@@ -137,6 +137,8 @@ const AssetsManifestPlugin = {
                   ),
                   gitHash: gitShortHash(),
                   description: DESCRIPTION,
+                  // For the pages that a server makes.
+                  inlineScript: hasErrorHandler ? globalErrorHandler() : '',
                 },
                 null,
                 2
@@ -152,33 +154,31 @@ const AssetsManifestPlugin = {
       });
     });
   },
-};
+});
+
+/** In the page itself, because it has to be there when files are lost. */
+const globalErrorHandler = once(() =>
+  readFileSync(currentDir.join('./error-handler.js').toString(), 'utf-8')
+);
 
 const GlobalErrorHandlerPlugin = {
   apply(compiler: CompilerLike) {
-    const globalErrorHandler = [
-      'js/global-error-handler.js',
-      readFileSync(currentDir.join('./error-handler.js').toString(), 'utf-8'),
-    ];
-
     compiler.hooks.compilation.tap(
       'global-error-handler-plugin',
       compilation => {
-        HtmlRspackPlugin.getCompilationHooks(
-          compilation
-        ).beforeAssetTagGeneration.tap('global-error-handler-plugin', arg => {
-          if (!compilation.getAsset(globalErrorHandler[0])) {
-            compilation.emitAsset(
-              globalErrorHandler[0],
-              createRawSource(compiler, globalErrorHandler[1])
+        HtmlRspackPlugin.getCompilationHooks(compilation).alterAssetTags.tap(
+          'global-error-handler-plugin',
+          options => {
+            options.assetTags.scripts.unshift(
+              HtmlRspackPlugin.createHtmlTagObject(
+                'script',
+                {},
+                globalErrorHandler()
+              )
             );
-            arg.assets.js.unshift(
-              arg.assets.publicPath + globalErrorHandler[0]
-            );
+            return options;
           }
-
-          return arg;
-        });
+        );
       }
     );
   },
@@ -265,12 +265,12 @@ export function createHTMLPlugins(
     plugins.push(CorsPlugin);
   }
 
-  if (config.emitAssetsManifest) {
-    plugins.push(AssetsManifestPlugin);
-  }
-
   if (config.injectGlobalErrorHandler) {
     plugins.push(GlobalErrorHandlerPlugin);
+  }
+
+  if (config.emitAssetsManifest) {
+    plugins.push(createAssetsManifestPlugin(config.injectGlobalErrorHandler));
   }
 
   if (config.additionalEntryForSelfhost) {

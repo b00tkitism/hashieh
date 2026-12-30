@@ -37,6 +37,8 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
 
     .footnote-popup-description {
       overflow: hidden;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       white-space: nowrap;
       font-family: ${unsafeCSS(baseTheme.fontSansFamily)};
@@ -155,11 +157,19 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
       this.footnote.reference.url &&
       isTitleAndDescriptionEmpty
     ) {
+      const requested = this.footnote;
+      const { signal } = this.abortController;
       this._isLoading$.value = true;
       this.std
         .get(LinkPreviewServiceIdentifier)
-        .query(this.footnote.reference.url)
+        .query(this.footnote.reference.url, signal)
         .then(data => {
+          if (
+            signal.aborted ||
+            !this.isConnected ||
+            this.footnote !== requested
+          )
+            return;
           // update the local link preview data
           this._linkPreview$.value = {
             favicon: data.icon ?? undefined,
@@ -180,7 +190,9 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
           };
           this.updateFootnoteAttributes(footnote);
         })
-        .catch(console.error)
+        .catch(error => {
+          if (!signal.aborted) console.error(error);
+        })
         .finally(() => {
           this._isLoading$.value = false;
         });
@@ -200,7 +212,9 @@ export class FootNotePopup extends SignalWatcher(WithDisposable(LitElement)) {
         ${
           description
             ? html`
-                <div class="footnote-popup-description">${description}</div>
+                <div dir="auto" class="footnote-popup-description">
+                  ${description}
+                </div>
               `
             : nothing
         }

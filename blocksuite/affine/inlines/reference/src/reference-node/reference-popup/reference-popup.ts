@@ -127,7 +127,21 @@ export class ReferencePopup extends SignalWatcher(
     this.remove();
   }
 
+  private _source?: string;
+
+  private _currentReference() {
+    return this.inlineEditor.getDeltaByRangeIndex(this.inlineRange.index + 1)
+      ?.attributes?.reference;
+  }
+
   private _setTitle(title?: string) {
+    if (
+      !this.isConnected ||
+      !this._source ||
+      this.inlineRange.length !== 1 ||
+      this._source !== JSON.stringify(this._currentReference())
+    )
+      return;
     const reference: AffineTextAttributes['reference'] = {
       type: 'LinkedPage',
       ...this.referenceInfo,
@@ -140,7 +154,7 @@ export class ReferencePopup extends SignalWatcher(
       delete reference.description;
     }
 
-    this.inlineEditor.insertText(this.inlineRange, REFERENCE_NODE, {
+    this.inlineEditor.formatText(this.inlineRange, {
       reference,
     });
     this.inlineEditor.setInlineRange({
@@ -152,7 +166,14 @@ export class ReferencePopup extends SignalWatcher(
   override connectedCallback() {
     super.connectedCallback();
 
+    this._source = JSON.stringify(this._currentReference());
     this.title$.value = this.referenceInfo.title ?? this.docTitle;
+    this.disposables.add(
+      this.inlineEditor.slots.textChange.subscribe(() => {
+        if (this._source !== JSON.stringify(this._currentReference()))
+          this.remove();
+      })
+    );
   }
 
   override firstUpdated() {

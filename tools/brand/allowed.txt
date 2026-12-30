@@ -1,0 +1,30 @@
+# What scan.py may find: file, text around the find (it has to cover it), reason.
+# Three fields with tabs between, the first two are regular expressions.
+.	"com\.affine\.(payment|settings\.workspace\.license)\.[^"]*": ?"(?:[^"\\]|\\.)*	texts about the plans and licences that AFFiNE sells
+(licen[cs]es?|LICEN[CS]E)[^/]*\.(txt|md)$|/LICENSE$|/copyright$	(?s).*	licences and copyright notices, which name their owners
+.	"(?:Enable )?AFFiNE (?:Cloud|Community)(?: Description)?"(?=:|\]\()|"About AFFiNE"(?=:)|(?<=\[)"Enable AFFiNE Cloud(?: Description)?"	keys of the translations; nobody sees them
+.	Chat With AFFiNE AI	name of a prompt in the protocol and in stored chats
+.	@toeverything[/"]|npm-async-@toeverything	name of a library
+.	["'`](?:app\.|insider\.|ambassador\.|apple\.)?(?:affine\.pro|affine\.fail|toeverything\.app|getaffineapp\.com)["'`]	bare host names: links into a workspace are recognised, pages that may not be embedded
+.	/\* AFFiNE[^*]*\*/	comments in a style sheet
+.	https://affine\.pro/(?:pricing|redirect/license)[^"`]*|"https://ai\.affine\.pro"(?=,target:"_blank",rel:"noreferrer",children:\(0,\w+\.jsx\)\(\w+\.\$n)	links on the pages where AFFiNE sells its plans and licences
+.	planName:[^?]{0,40}\?"AFFiNE AI":"AFFiNE Pro"|title:\w+="AFFiNE Cloud"(?=,caption)	names of the plans that AFFiNE sells
+.	(?:baseUrl:"https://app\.affine\.pro",config:\{)?serverName:"AFFiNE Cloud"	AFFiNE Cloud in the apps, for accounts that are signed in to it
+.	"path",\{fill:"(?:#000|currentColor)",d:"(?:m21\.602 18\.535-1\.456|M3\.462 20\.18c-\.427)|<path fill=['"](?:#000|currentColor)['"] d="(?:m21\.602 18\.535-1\.456|M3\.462 20\.18c-\.427)	unused drawings in the icon library, which plugins get as a whole
+.	(?:com\.affine\.payment\.[^;]{0,300}|plan\. If you have any questions, please contact our .{0,60})mailto:support@toeverything\.info	support address on the pages where AFFiNE sells its plans and licences
+.	built on the open-source project AFFiNE of Toeverything Pte\. Ltd\.	the AI says, when asked, what Hashieh is built on
+.	https://models\.affine\.pro/fal/[\w.-]+	picture styles that the service fal.ai loads for four image actions
+server/dist/main\.js$|/affine/main\.js$	PreviewProps=\{[^}]*(?:\{[^}]*\}[^}]*)*|email:"test@test\.com"\},\w+=\{name:"Test Workspace".{0,160}	example data of the mail preview, never sent
+main\.js$	\{email:"dev@affine\.pro".{0,400}|\["@toeverything\.info","@affine\.pro"\]	test accounts of a development server, staff of AFFiNE's own server
+main\.js$	Your AFFiNE Self-Hosted Team Workspace license is ready	a mail about a licence that AFFiNE sells
+\.node$	(?:com\.|app\.)?affine\.pro\.(?:ai\.)?(?:Monthly|Annual)|Invalid AFFiNE Pro (?:portal|license) response	purchases and licences of AFFiNE; not touched
+\.node$	(?<!//)(?:app\.|insider\.|apple\.)?(?:affine\.pro|affine\.fail|toeverything\.(?:app|info?)|getaffineapp\.com)(?!/)	bare host names: links into a workspace are recognised, staff of AFFiNE's own server
+app\.asar.*(main\.js|\.ts)$	(?:stable|beta|internal|canary): ["']https://(?:(?:app|insider)\.affine\.pro|affine\.fail)["']	AFFiNE Cloud in the desktop app: origins that may talk to it
+app\.asar.*(main\.js|\.ts|package\.json)$	["'`]BetterAFFiNE(?:-\$\{buildType\})?["'`]	data folder and keyring entry of the desktop app
+app\.asar.*main\.js$	(?<!:)// [^\n"`]*	comments
+affine-update-provider\.ts$	https://affine\.pro/api/worker/releases	not in use: the update server comes from BETTERAFFINE_UPDATE_URL
+(affine\.metainfo\.xml|package\.json)$	https://github\.com/toeverything/AFFiNE|[Bb]uilt on AFFiNE\.	source and licence of AFFiNE
+^control$|!control(\.tar)?|\.deb!	Built on AFFiNE\.	says where the program comes from
+\.apk!.*(\.dex|\.xml|\.arsc)$	app[./]affine[./]pro\b	package name of the Kotlin code
+\.apk!META-INF/	assets/public/AFFiNE-(?:NATIVE-)?LICENSE\.txt	names of the licence files
+.	&&"AFFiNE Self-hosted"!==\w+(?=&&)|!==?"AFFiNE Self-hosted"&&	name that a server without the brand gives itself; compared, not shown

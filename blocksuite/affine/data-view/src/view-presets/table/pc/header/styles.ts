@@ -99,6 +99,8 @@ export const styles = css`
         flex: 1;
         white-space: nowrap;
         overflow: hidden;
+        text-align: -webkit-match-parent;
+        text-align: match-parent;
         text-overflow: ellipsis;
         font-weight: 500;
     }

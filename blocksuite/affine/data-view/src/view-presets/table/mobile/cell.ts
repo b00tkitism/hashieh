@@ -1,9 +1,10 @@
 import { SignalWatcher, WithDisposable } from '@blocksuite/global/lit';
 import { ShadowlessElement } from '@blocksuite/std';
 import { computed, effect, signal } from '@preact/signals-core';
-import { css } from 'lit';
+import { css, html } from 'lit';
 import { property } from 'lit/decorators.js';
 
+import { dataViewMenuButton } from '../../../core/action-menu.js';
 import {
   type CellRenderProps,
   type DataViewCellLifeCycle,
@@ -138,12 +139,13 @@ export class MobileTableCell extends SignalWatcher(
       selectCurrentCell: this.selectCurrentCell,
     };
 
-    return renderUniLit(view, props, {
+    const rendererContent = renderUniLit(view, props, {
       ref: this._cell,
       style: {
         display: 'contents',
       },
     });
+    return html`${rendererContent}${dataViewMenuButton(this.view, this.rowId, this.columnId, this.isEditing$.value)}`;
   }
 
   @property({ attribute: false })

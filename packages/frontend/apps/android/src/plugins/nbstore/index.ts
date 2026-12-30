@@ -93,6 +93,24 @@ export const NbStoreNativeDBApis: NativeDBApis = {
       docId,
     });
   },
+  deleteLocalTrash: async (
+    id,
+    docId,
+    rootId,
+    updatedAt,
+    rootUpdatedAt,
+    rootUpdate
+  ) => {
+    const { timestamp } = await NbStore.deleteLocalTrash({
+      id,
+      docId,
+      rootId,
+      updatedAt: updatedAt.getTime(),
+      rootUpdatedAt: rootUpdatedAt.getTime(),
+      rootUpdate: await uint8ArrayToBase64(rootUpdate),
+    });
+    return timestamp ? new Date(timestamp) : null;
+  },
   getDocClocks: async function (
     id: string,
     after?: Date | undefined | null
@@ -361,7 +379,8 @@ export const NbStoreNativeDBApis: NativeDBApis = {
       peer,
       blobId,
     });
-    return result.uploadedAt ? new Date(result.uploadedAt) : null;
+    // Capacitor resolves without a payload when the native row is absent.
+    return result ? new Date(result.uploadedAt) : null;
   },
   setBlobUploadedAt: async function (
     id: string,

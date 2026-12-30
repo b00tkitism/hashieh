@@ -54,9 +54,12 @@ export const Sharing = () => {
         ]()}
       >
         <Switch
-          checked={enableUrlPreview || false}
+          aria-label={t[
+            'com.affine.settings.workspace.sharing.url-preview.title'
+          ]()}
+          checked={enableUrlPreview === true}
           onChange={handleCheck}
-          disabled={loading}
+          disabled={loading || enableUrlPreview === null}
         />
       </SettingRow>
       <SettingRow
@@ -68,9 +71,12 @@ export const Sharing = () => {
         ]()}
       >
         <Switch
-          checked={enableSharing ?? true}
+          aria-label={t[
+            'com.affine.settings.workspace.sharing.workspace-sharing.title'
+          ]()}
+          checked={enableSharing === true}
           onChange={handleToggleSharing}
-          disabled={loading}
+          disabled={loading || enableSharing === null}
         />
       </SettingRow>
     </SettingWrapper>

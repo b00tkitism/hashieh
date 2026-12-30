@@ -66,6 +66,17 @@ pub(super) async fn set_published(
     }
   }
 
+  write_published(transaction, &workspace_id, &doc_id, mode, publish).await
+}
+
+// Caller has authorized the actor and checked the target under the domain lock.
+pub(super) async fn write_published(
+  transaction: &mut Transaction<'_, Postgres>,
+  workspace_id: &str,
+  doc_id: &str,
+  mode: i16,
+  publish: bool,
+) -> RuntimeResult<Value> {
   sqlx::query(
     r#"INSERT INTO doc_access_policies
          (workspace_id, doc_id, visibility, public_role, published_at)
@@ -76,8 +87,8 @@ pub(super) async fn set_published(
          published_at=EXCLUDED.published_at,
          updated_at=now()"#,
   )
-  .bind(&workspace_id)
-  .bind(&doc_id)
+  .bind(workspace_id)
+  .bind(doc_id)
   .bind(if publish { "public" } else { "private" })
   .bind(if publish { Some("external") } else { None::<&str> })
   .execute(&mut **transaction)
@@ -92,8 +103,8 @@ pub(super) async fn set_published(
          published_at=EXCLUDED.published_at
        RETURNING mode, published_at"#,
   )
-  .bind(&workspace_id)
-  .bind(&doc_id)
+  .bind(workspace_id)
+  .bind(doc_id)
   .bind(mode)
   .bind(publish)
   .fetch_one(&mut **transaction)
