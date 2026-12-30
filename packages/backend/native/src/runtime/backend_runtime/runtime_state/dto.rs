@@ -98,12 +98,13 @@ impl RuntimeStateRows {
     &self,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     input: RuntimeStateInsertPayload<'_>,
+    deadline_ms: Option<i64>,
   ) -> Result<Option<i64>> {
     let row = sqlx::query_scalar(
       r#"INSERT INTO runtime_states(purpose,token_hash,lookup_key,payload,expires_at)
-         VALUES($1,$2,$3,$4,clock_timestamp()+($5*INTERVAL '1 millisecond'))
+         VALUES($1,$2,$3,$4,LEAST(clock_timestamp()+($5*INTERVAL '1 millisecond'),to_timestamp($6::float8/1000)))
          ON CONFLICT(purpose,token_hash) DO UPDATE SET lookup_key=EXCLUDED.lookup_key,payload=EXCLUDED.payload,
-           attempts=0,consumed_at=NULL,expires_at=clock_timestamp()+($5*INTERVAL '1 millisecond')
+           attempts=0,consumed_at=NULL,expires_at=EXCLUDED.expires_at
          WHERE runtime_states.consumed_at IS NOT NULL OR runtime_states.expires_at<=clock_timestamp()
          RETURNING (EXTRACT(EPOCH FROM expires_at)*1000)::BIGINT"#,
     )
@@ -112,6 +113,7 @@ impl RuntimeStateRows {
     .bind(input.lookup_key)
     .bind(input.payload)
     .bind(input.ttl_ms as f64)
+    .bind(deadline_ms.map(|v|v as f64))
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| RuntimeError::database(input.context, error))?;
@@ -136,8 +138,11 @@ impl RuntimeStateRows {
 
   pub(super) async fn cleanup_expired_or_consumed(&self, limit: i64, context: &str) -> Result<i64> {
     let result = sqlx::query(
-      "DELETE FROM runtime_states WHERE (purpose,token_hash) IN (SELECT purpose,token_hash FROM runtime_states WHERE \
-       expires_at<=CURRENT_TIMESTAMP OR consumed_at IS NOT NULL ORDER BY expires_at ASC LIMIT $1)",
+      // Do not wait on a writer that is replacing an expired entry. An
+      // earlier snapshot of the key alone cannot authorize its deletion.
+      "DELETE FROM runtime_states WHERE (expires_at<=CURRENT_TIMESTAMP OR consumed_at IS NOT NULL) AND \
+       (purpose,token_hash) IN (SELECT purpose,token_hash FROM runtime_states WHERE \
+       expires_at<=CURRENT_TIMESTAMP OR consumed_at IS NOT NULL ORDER BY expires_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED)",
     )
     .bind(limit)
     .execute(&self.pool)

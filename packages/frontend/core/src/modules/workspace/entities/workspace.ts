@@ -133,8 +133,8 @@ export class Workspace extends Entity {
   }
 
   get canGracefulStop() {
-    // TODO
-    return true;
+    // It would take changes with it that this device could not store yet.
+    return !this.engine.updating;
   }
 
   get engine() {

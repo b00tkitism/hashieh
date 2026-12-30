@@ -43,6 +43,25 @@
                     android:pathPattern=".*"
                     android:scheme="affine" />
             </intent-filter>
+
+            <!-- A single user-shared stream. No storage or directory permission. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
+            <!-- Sign-ins and reviewed command links, isolated from authentication. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="plugin"
+                    android:scheme="affine" />
+            </intent-filter>
         </activity>
 
         <activity

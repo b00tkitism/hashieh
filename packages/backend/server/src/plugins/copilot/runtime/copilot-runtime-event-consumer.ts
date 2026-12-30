@@ -89,22 +89,22 @@ export class CopilotRuntimeEventConsumer {
     if (!context.workspaceId || event.route.source === 'affine_cloud') {
       return;
     }
-    const usage = event.usage;
     metrics.ai.counter('byok_usage').add(1, {
       provider: event.route.provider,
       source: event.route.source,
       feature: context.featureKind,
     });
+    const { route, usage } = event;
     await this.models.copilotUsage.create({
       workspaceId: context.workspaceId,
       userId: context.userId,
-      provider: event.route.provider,
+      provider: route.provider,
       providerSource:
-        event.route.source === 'server'
+        route.source === 'server'
           ? ByokProviderSource.Server
           : ByokProviderSource.Local,
       featureKind: context.featureKind,
-      model: event.route.model,
+      model: route.model,
       sessionId: context.sessionId,
       taskId: context.taskId,
       actionId: context.actionId,

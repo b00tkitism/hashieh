@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 
 import type { VLine } from '../components/v-line.js';
 import type { InlineEditor } from '../inline-editor.js';
+import { selectRange } from '../range/native-selection.js';
 import type { InlineRange, TextPoint } from '../types.js';
 import { isInEmbedGap } from '../utils/embed.js';
 import { isMaybeInlineRangeEqual } from '../utils/inline-range.js';
@@ -17,6 +18,9 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
   private _lastEndRelativePosition: Y.RelativePosition | null = null;
 
   private _lastStartRelativePosition: Y.RelativePosition | null = null;
+
+  /** Whether the user selected the range from its end to its start. */
+  isReversed = false;
 
   focusEnd = (): void => {
     this.editor.setInlineRange({
@@ -245,9 +249,11 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
         if (newInlineRange) {
           this._lastStartRelativePosition =
             Y.createRelativePositionFromTypeIndex(yText, newInlineRange.index);
+          // What is added right behind selected text is not selected.
           this._lastEndRelativePosition = Y.createRelativePositionFromTypeIndex(
             yText,
-            newInlineRange.index + newInlineRange.length
+            newInlineRange.index + newInlineRange.length,
+            newInlineRange.length ? -1 : 0
           );
         } else {
           this._lastStartRelativePosition = null;
@@ -255,6 +261,9 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
         }
 
         if (editor.inlineRangeProviderOverride) return;
+        // A sync that waits for the text to be drawn would miss the lock.
+        if (this._syncInlineRangeLock) return;
+        this.isReversed = false;
 
         if (this.editor.renderService.rendering) {
           const subscription = editor.slots.renderComplete.subscribe(() => {
@@ -282,6 +291,13 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
   unlockSyncInlineRange = () => {
     this._syncInlineRangeLock = false;
   };
+  /** Set the range, but not the caret, because the user is elsewhere. */
+  keepInlineRange = (inlineRange: InlineRange | null) => {
+    const isLocked = this._syncInlineRangeLock;
+    this._syncInlineRangeLock = true;
+    this.editor.setInlineRange(inlineRange);
+    this._syncInlineRangeLock = isLocked;
+  };
   /**
    * sync the dom selection from inline range for **this Editor**
    */
@@ -305,8 +321,7 @@ export class RangeService<TextAttributes extends BaseTextAttributes> {
         try {
           const newRange = this.toDomRange(inlineRange);
           if (newRange) {
-            selection.removeAllRanges();
-            selection.addRange(newRange);
+            selectRange(newRange, this.isReversed);
             this.editor.rootElement.focus();
 
             this.editor.slots.inlineRangeSync.next(newRange);

@@ -1,3 +1,4 @@
+import type { usePluginAllDocs } from '@affine-ext/host';
 import { LiveData } from '@toeverything/infra';
 import { createContext } from 'react';
 
@@ -28,6 +29,7 @@ const DefaultDisplayPreference: ExplorerDisplayPreference = {
 };
 
 export type DocExplorerContextType = {
+  extensions?: ReturnType<typeof usePluginAllDocs>;
   groups$: LiveData<Array<{ key: string; items: string[] }>>;
   collapsedGroups$: LiveData<string[]>;
   selectMode$?: LiveData<boolean>;

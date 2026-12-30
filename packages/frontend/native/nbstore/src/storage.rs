@@ -5,7 +5,7 @@ use affine_schema::{
   import_validation::{V2_IMPORT_SCHEMA_RULES, validate_import_schema, validate_required_schema},
 };
 use sqlx::{
-  Pool, Row,
+  Connection, Pool, Row,
   migrate::{MigrateDatabase, Migration, Migrator},
   sqlite::{Sqlite, SqliteConnectOptions, SqlitePoolOptions},
 };
@@ -42,6 +42,15 @@ impl SqliteDocStorage {
       Self {
         pool: pool_options
           .max_connections(4)
+          // When a disk is full, SQLite ends the transaction itself, sqlx cannot
+          // roll it back, and later writes on this connection would seem to work
+          // without ever being stored.
+          .after_release(|conn, _| {
+            Box::pin(async move {
+              conn.ping().await?;
+              Ok(!conn.is_in_transaction())
+            })
+          })
           .connect_lazy_with(sqlite_options.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)),
         path,
         indexes,
@@ -238,12 +247,104 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn nothing_counts_as_stored_after_a_failed_commit() {
+    let dir = std::env::temp_dir().join(format!("affine-nbstore-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("storage.db");
+    let storage = SqliteDocStorage::new(path.to_string_lossy().into_owned());
+    storage.connect().await.unwrap();
+    let break_commits = async || {
+      let mut connections = Vec::new();
+      for _ in 0..4 {
+        let mut conn = storage.pool.acquire().await.unwrap();
+        // SQLite ends the transaction as it does when the disk is full.
+        conn.lock_handle().await.unwrap().set_commit_hook(|| false);
+        connections.push(conn);
+      }
+    };
+    let stored = async || {
+      let other = SqliteDocStorage::new(path.to_string_lossy().into_owned());
+      let updates = other.get_doc_updates("doc".to_string()).await.unwrap();
+      other.pool.close().await;
+      updates.len()
+    };
+
+    storage.push_update("doc".to_string(), [0, 0]).await.unwrap();
+    for count in 2..5 {
+      break_commits().await;
+      // It may say that this failed, but not that it is stored when it is not.
+      while storage.push_update("doc".to_string(), [0, 0]).await.is_err() {}
+      assert_eq!(stored().await, count);
+    }
+
+    storage.pool.close().await;
+    fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[tokio::test]
   async fn validate_db() {
     let storage = get_storage().await;
     assert!(storage.validate().await.unwrap());
 
     let storage = SqliteDocStorage::new(":memory:".to_string());
     assert!(!storage.validate().await.unwrap());
+  }
+
+  #[tokio::test]
+  async fn local_deletion_migration_keeps_existing_notes_and_accepts_prior_exports() {
+    let storage = SqliteDocStorage::new(":memory:".to_string());
+    let mut migrations = get_migrator().migrations.to_vec();
+    migrations.truncate(5);
+    let prior = Migrator {
+      migrations: Cow::Owned(migrations),
+      ..Migrator::DEFAULT
+    };
+    prior.run(&storage.pool).await.unwrap();
+    let time = chrono::DateTime::from_timestamp_millis(1000).unwrap().naive_utc();
+    sqlx::query("INSERT INTO clocks(doc_id,timestamp) VALUES('keep',$1)")
+      .bind(time)
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    sqlx::query("INSERT INTO snapshots(doc_id,updated_at,data) VALUES('keep',$1,X'0000')")
+      .bind(time)
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    // A conflicting, unrelated table makes the new migration fail. The
+    // old schema and note remain readable until the conflict is resolved.
+    sqlx::query("CREATE TABLE local_deletions(placeholder TEXT)")
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    assert!(storage.connect().await.is_err());
+    prior.run(&storage.pool).await.unwrap();
+    let old_data: Vec<u8> = sqlx::query_scalar("SELECT data FROM snapshots WHERE doc_id='keep'")
+      .fetch_one(&storage.pool)
+      .await
+      .unwrap();
+    assert_eq!(old_data, vec![0, 0]);
+    sqlx::query("DROP TABLE local_deletions")
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    storage.connect().await.unwrap();
+    assert!(matches!(
+      prior.run(&storage.pool).await,
+      Err(sqlx::migrate::MigrateError::VersionMissing(6))
+    ));
+    storage.connect().await.unwrap();
+    let read = storage.get_doc("keep".into()).await.unwrap().unwrap();
+    assert_eq!(read.timestamp, time);
+    assert_eq!(read.bin.as_ref(), &[0, 0]);
+    assert!(storage.push_update("keep".into(), [0, 0]).await.is_ok());
+    assert!(
+      sqlx::query("SELECT doc_id FROM local_deletions")
+        .fetch_all(&storage.pool)
+        .await
+        .unwrap()
+        .is_empty()
+    );
   }
 
   #[tokio::test]

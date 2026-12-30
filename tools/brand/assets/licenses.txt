@@ -1,0 +1,7 @@
+Hashieh (حاشیه)
+
+Hashieh is built on AFFiNE, made by TOEVERYTHING PTE. LTD. and the contributors to AFFiNE. Hashieh is a separate project: the makers of AFFiNE do not run it, support it or stand behind it. "AFFiNE" and its logo belong to their owners and are named here only to say where the software comes from.
+
+حاشیه بر پایه نرم‌افزار AFFiNE ساخته شده است. سازندگان AFFiNE حاشیه را اداره یا پشتیبانی نمی‌کنند.
+
+The licences of AFFiNE follow, unchanged.

@@ -1,5 +1,13 @@
 import { digest } from 'lib0/hash/sha256';
-import { filter, Observable, ReplaySubject, share, Subject } from 'rxjs';
+import {
+  filter,
+  Observable,
+  of,
+  ReplaySubject,
+  share,
+  Subject,
+  switchMap,
+} from 'rxjs';
 
 import type { BlobRecord, BlobSource, BlobStorage } from '../../storage';
 import {
@@ -10,6 +18,7 @@ import {
 } from '../../storage';
 import type { BlobSyncStorage } from '../../storage/blob-sync';
 import { MANUALLY_STOP, throwIfAborted } from '../../utils/throw-if-aborted';
+import { RetryQueue } from './retry';
 
 const UPLOAD_INTERVAL_MS = 15_000;
 const MAX_UPLOAD_RETRY_DELAY_MS = 5 * 60_000;
@@ -26,6 +35,9 @@ export interface BlobSyncPeerState {
 }
 
 export interface BlobSyncPeerBlobState {
+  /** Read-only migration sources have no upload destination. */
+  confirmed?: boolean;
+  retryAt?: number;
   needUpload: boolean;
   needDownload: boolean;
   uploading: boolean;
@@ -34,16 +46,43 @@ export interface BlobSyncPeerBlobState {
   errorMessage?: string | null;
 }
 
+function nativeKeyFromHex(hex: string) {
+  const bytes = hex.replace(/../g, pair =>
+    String.fromCharCode(parseInt(pair, 16))
+  );
+  return btoa(bytes).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
 export class BlobSyncPeer {
   private readonly status = new BlobSyncPeerStatus();
   private readonly uploadFailures = new Map<string, UploadFailure>();
+  private readonly retries: RetryQueue;
 
   get peerState$() {
     return this.status.peerState$;
   }
 
   blobPeerState$(blobId: string) {
-    return this.status.blobPeerState$(blobId);
+    return this.status.blobPeerState$(blobId).pipe(
+      switchMap(state => {
+        if (this.remote.isReadonly) {
+          return of(state);
+        }
+        if (
+          state.needUpload ||
+          state.needDownload ||
+          state.uploading ||
+          state.downloading ||
+          state.errorMessage
+        ) {
+          return of({ ...state, confirmed: false });
+        }
+        return this.blobSync.getBlobUploadedAt(this.peerId, blobId).then(
+          receipt => ({ ...state, confirmed: !!receipt }),
+          () => ({ ...state, confirmed: false })
+        );
+      })
+    );
   }
 
   constructor(
@@ -51,7 +90,13 @@ export class BlobSyncPeer {
     readonly local: BlobStorage,
     readonly remote: BlobStorage,
     readonly blobSync: BlobSyncStorage
-  ) {}
+  ) {
+    this.retries = new RetryQueue(blobSync.connection, peerId);
+  }
+
+  private legacy(key: string) {
+    return isSourceScopedBlobStorage(this.remote) && /^[a-f0-9]{64}$/.test(key);
+  }
 
   async registerSource(source: BlobSource, signal?: AbortSignal) {
     if (isSourceScopedBlobStorage(this.remote)) {
@@ -145,6 +190,10 @@ export class BlobSyncPeer {
           await waitForRetry(waitTime, signal);
         }
       }
+      if (this.remote.isReadonly) {
+        // A miss in the old local store is not an outstanding cloud download.
+        this.status.blobStateClear(blobId);
+      }
       return false;
     })()
       .catch(error => {
@@ -209,8 +258,8 @@ export class BlobSyncPeer {
       this.status.markBlobToUpload(blob.key);
       // mark the blob as uploading
       this.status.blobUploading(blob.key);
-      await this.blobSync.setBlobUploadedAt(this.peerId, blob.key, null);
       try {
+        await this.blobSync.setBlobUploadedAt(this.peerId, blob.key, null);
         throwIfAborted(signal);
         await this.remote.set(blob, signal);
         await this.blobSync.setBlobUploadedAt(
@@ -219,23 +268,34 @@ export class BlobSyncPeer {
           new Date()
         );
 
+        if (this.legacy(blob.key)) {
+          await this.retries.clear(blob.key);
+        }
         this.status.blobUploadSuccess(blob.key);
 
         // free the remote storage over capacity flag
         this.status.remoteOverCapacityFree();
         return true;
       } catch (err) {
-        if (err === MANUALLY_STOP) {
+        if (err === MANUALLY_STOP || signal?.aborted) {
           throw err;
         }
-        if (err instanceof BlobInvalidError && err.permanent) {
+        this.status.retryAt.delete(blob.key);
+        const permanent = err instanceof BlobInvalidError && err.permanent;
+        if (permanent) {
           this.uploadFailures.set(blob.key, {
             mime: blob.mime,
             hash: digest(blob.data),
           });
+        }
+        if (this.legacy(blob.key)) {
+          // Keep the longer per-peer delay across worker restarts. A known
+          // permanent rejection still needs changed content or a manual retry.
+          const until = await this.retries.failed(blob.key);
+          if (!permanent) this.status.retryAt.set(blob.key, until);
         } else if (
-          !(err instanceof OverCapacityError || err instanceof OverSizeError) &&
-          !signal?.aborted
+          !permanent &&
+          !(err instanceof OverCapacityError || err instanceof OverSizeError)
         ) {
           const delay = Math.min(
             previousFailure && 'delay' in previousFailure
@@ -243,10 +303,9 @@ export class BlobSyncPeer {
               : UPLOAD_INTERVAL_MS,
             MAX_UPLOAD_RETRY_DELAY_MS
           );
-          this.uploadFailures.set(blob.key, {
-            delay,
-            retryAt: Date.now() + delay,
-          });
+          const retryAt = Date.now() + delay;
+          this.uploadFailures.set(blob.key, { delay, retryAt });
+          this.status.retryAt.set(blob.key, retryAt);
         }
         if (err instanceof OverCapacityError) {
           // mark the remote storage as over capacity, this will stop the upload loop
@@ -306,27 +365,50 @@ export class BlobSyncPeer {
 
     const localList = await this.local.list();
 
+    // Older clients could store a SHA-256 digest in hex. The cloud accepts
+    // only its padded URL-safe encoding. Keep the original for history and
+    // repair, but stop retrying it once the same content has synced here.
+    let localSizes: Map<string, number> | undefined;
     const needUpload: string[] = [];
     for (const blob of localList) {
       const uploadedAt = await this.blobSync.getBlobUploadedAt(
         this.peerId,
         blob.key
       );
-      if (uploadedAt === null) {
-        const failure = this.uploadFailures.get(blob.key);
-        if (
-          !failure ||
-          !('retryAt' in failure) ||
-          failure.retryAt <= Date.now()
-        ) {
-          needUpload.push(blob.key);
-        }
-      } else {
-        // if the blob has uploaded, we clear its states flags here.
-        // this ensures that the sync status seen by the user is clean.
+      if (uploadedAt !== null) {
         this.uploadFailures.delete(blob.key);
         this.status.blobStateClear(blob.key);
+        continue;
       }
+      const failure = this.uploadFailures.get(blob.key);
+      if (this.legacy(blob.key)) {
+        const nativeKey = nativeKeyFromHex(blob.key);
+        localSizes ??= new Map(localList.map(item => [item.key, item.size]));
+        if (
+          localSizes.get(nativeKey) === blob.size &&
+          (await this.blobSync.getBlobUploadedAt(this.peerId, nativeKey))
+        ) {
+          await this.retries.clear(blob.key);
+          this.uploadFailures.delete(blob.key);
+          this.status.blobStateClear(blob.key);
+          continue;
+        }
+        // A known digest lets this worker detect a replacement immediately.
+        const delay = failure ? undefined : await this.retries.get(blob.key);
+        if (delay && delay.until > Date.now()) {
+          this.status.retryAt.set(blob.key, delay.until);
+          this.status.markBlobToUpload(blob.key);
+          this.status.blobError(
+            blob.key,
+            'Legacy upload pending repair or retry'
+          );
+          continue;
+        }
+      }
+      if (failure && 'retryAt' in failure && failure.retryAt > Date.now()) {
+        continue;
+      }
+      needUpload.push(blob.key);
     }
 
     if (needUpload.length === 0) {
@@ -457,6 +539,7 @@ class BlobSyncPeerStatus {
   downloading = new Set<string>();
   willDownload = new Set<string>();
   error = new Map<string, string>();
+  retryAt = new Map<string, number>();
   overSize = new Set<string>();
 
   peerState$ = new Observable<BlobSyncPeerState>(subscribe => {
@@ -486,6 +569,7 @@ class BlobSyncPeerStatus {
       const next = () => {
         subscribe.next({
           needUpload: this.toUpload.has(blobId),
+          retryAt: this.retryAt.get(blobId),
           needDownload: this.toDownload.has(blobId),
           uploading: this.willUpload.has(blobId) || this.uploading.has(blobId),
           downloading:
@@ -637,6 +721,7 @@ class BlobSyncPeerStatus {
   }
 
   blobErrorFree(blobId: string) {
+    this.retryAt.delete(blobId);
     let deleted = false;
     deleted = this.error.delete(blobId) || deleted;
     deleted = this.overSize.delete(blobId) || deleted;
@@ -646,6 +731,7 @@ class BlobSyncPeerStatus {
   }
 
   blobStateClear(blobId: string) {
+    this.retryAt.delete(blobId);
     let deleted = false;
     deleted = this.toUpload.delete(blobId) || deleted;
     deleted = this.toDownload.delete(blobId) || deleted;

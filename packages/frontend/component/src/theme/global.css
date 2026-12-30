@@ -59,6 +59,27 @@ details {
   display: block;
 }
 
+/* What a person types runs the way of its first letter, line by line. */
+input:not(
+  [type='password'],
+  [type='url'],
+  [type='email'],
+  [type='tel'],
+  [type='number']
+),
+textarea {
+  unicode-bidi: plaintext;
+}
+
+/**
+ * One line of a person's text in a list or a menu, together with dir="auto":
+ * the text runs its own way, and stays beside its icon.
+ */
+.text-line {
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+
 table {
   border-collapse: collapse;
   border-spacing: 0;

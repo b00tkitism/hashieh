@@ -3,7 +3,11 @@ import { partition } from 'lodash-es';
 
 import { toTextStream } from '../../provider/event-source';
 import { createWorkspaceByokLocalLease } from './byok-local-lease';
-import { type CopilotClient, Endpoint } from './copilot-client';
+import {
+  type AICreatedMessage,
+  type CopilotClient,
+  Endpoint,
+} from './copilot-client';
 
 const TIMEOUT = 50000;
 
@@ -28,6 +32,16 @@ export type TextToTextOptions = {
   modelId?: string;
   routeTargetId?: string;
   toolsConfig?: AIToolsConfig;
+  onMessageCreated?: (messageId: string) => void;
+  /** Streaming only. Answers this message instead of creating another one. */
+  messageId?: string;
+  /** Streaming only. Chosen by the caller, who can stop the answer with it. */
+  answerId?: string;
+  /**
+   * Streaming only. Awaited before the server is asked to answer, which is when
+   * the message can reach the chat. Rejecting stops the send.
+   */
+  onBeforeStream?: (message: AICreatedMessage) => void | Promise<void>;
 };
 
 export type ToImageOptions = TextToTextOptions & {
@@ -154,13 +168,25 @@ export function textToText({
   modelId,
   routeTargetId,
   toolsConfig,
+  onMessageCreated,
+  messageId: existingMessageId,
+  onBeforeStream,
+  answerId,
 }: TextToTextOptions) {
-  let messageId: string | undefined;
+  let messageId = stream && !retry ? existingMessageId : undefined;
+  const acknowledgeMessage = () => {
+    if (!messageId) return;
+    try {
+      onMessageCreated?.(messageId);
+    } catch {
+      console.warn('AI chat message acknowledgement failed.');
+    }
+  };
 
   if (stream) {
     return {
       [Symbol.asyncIterator]: async function* () {
-        if (!retry) {
+        if (!retry && !messageId) {
           messageId = await createMessage({
             client,
             sessionId,
@@ -170,6 +196,7 @@ export function textToText({
             timeout,
             signal,
           });
+          acknowledgeMessage();
         }
         if (signal?.aborted) {
           return;
@@ -180,6 +207,10 @@ export function textToText({
         );
         if (signal?.aborted) {
           return;
+        }
+        if (messageId) {
+          await onBeforeStream?.({ sessionId, messageId });
+          if (signal?.aborted) return;
         }
         const eventSource = client.chatTextStream(
           {
@@ -195,6 +226,7 @@ export function textToText({
             runId,
             retry,
             byokLeaseId,
+            answerId,
           },
           endpoint
         );
@@ -240,6 +272,7 @@ export function textToText({
           timeout,
           signal,
         });
+        acknowledgeMessage();
       }
       if (signal?.aborted) {
         return '';

@@ -25,7 +25,7 @@ import {
   type Command,
   TextSelection,
 } from '@blocksuite/std';
-import type { BlockModel } from '@blocksuite/store';
+import { type BlockModel, deleteReplacedBlocks } from '@blocksuite/store';
 
 type UpdateBlockConfig = {
   flavour: string;
@@ -105,10 +105,11 @@ export const updateBlockType: Command<
     if (flavour !== 'affine:divider') {
       return false;
     }
-    const model = blockModels.at(-1);
-    if (!model) {
+    const last = blockModels.at(-1);
+    if (!last) {
       return next({ updatedBlocks: [] });
     }
+    const model = doc.getAnchor(last);
     const parent = doc.getParent(model);
     if (!parent) {
       return next({ updatedBlocks: [] });
@@ -198,8 +199,9 @@ export const updateBlockType: Command<
     }
 
     conversions.forEach(({ source, paragraph }) => {
-      doc.deleteBlock(
+      deleteReplacedBlocks(
         source,
+        paragraph.id,
         source.children.length > 0
           ? { bringChildrenTo: paragraph }
           : { deleteChildren: false }

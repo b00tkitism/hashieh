@@ -2,6 +2,7 @@ import { useI18n } from '@affine/i18n';
 import type { FC } from 'react';
 import { useCallback } from 'react';
 
+import { reloadApp } from '../../../../bootstrap/app-leave';
 import { ErrorDetail } from '../error-basic/error-detail';
 import type { FallbackProps } from '../error-basic/fallback-creator';
 
@@ -13,7 +14,7 @@ export const AnyErrorFallback: FC<FallbackProps> = props => {
   const t = useI18n();
 
   const reloadPage = useCallback(() => {
-    document.location.reload();
+    reloadApp();
   }, []);
 
   return (

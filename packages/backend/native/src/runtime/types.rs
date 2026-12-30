@@ -419,6 +419,7 @@ pub struct RuntimeSeatReservationTarget {
 
 #[napi_derive::napi(object)]
 pub struct RuntimeSeatReservationInput {
+  pub membership_review: Option<serde_json::Value>,
   pub workspace_id: String,
   pub actor_user_id: String,
   pub targets: Vec<RuntimeSeatReservationTarget>,
@@ -426,6 +427,8 @@ pub struct RuntimeSeatReservationInput {
 
 #[napi_derive::napi(object)]
 pub struct RuntimeSeatActivationInput {
+  pub membership_review: Option<serde_json::Value>,
+  pub invite_link_id: Option<String>,
   pub workspace_id: String,
   pub actor_user_id: String,
   pub target_user_id: String,
@@ -434,6 +437,7 @@ pub struct RuntimeSeatActivationInput {
 
 #[napi_derive::napi(object)]
 pub struct RuntimeSeatReviewInput {
+  pub invite_link_id: Option<String>,
   pub workspace_id: String,
   pub target_user_id: String,
   pub inviter_user_id: String,

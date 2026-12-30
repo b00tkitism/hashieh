@@ -8,8 +8,8 @@ import { deltaInsertsToChunks } from '@blocksuite/std/inline';
 import {
   getFontString,
   getLineHeight,
+  getLinesRTL,
   getTextWidth,
-  isRTL,
   wrapTextDeltas,
 } from './utils.js';
 
@@ -53,12 +53,16 @@ export const text: ElementRenderer<TextElementModel> = (
   ctx.textAlign = textAlign;
   ctx.textBaseline = 'ideographic';
 
+  const linesRTL = getLinesRTL(model.text.toString(), lines);
+
   for (const [lineIndex, line] of lines.entries()) {
     let beforeTextWidth = 0;
 
     for (const delta of line) {
-      const str = delta.insert;
-      const rtl = isRTL(str);
+      const rtl = linesRTL[lineIndex];
+      // the space where a line was wrapped would be room at its left
+      const str =
+        rtl && delta === line.at(-1) ? delta.insert.trimEnd() : delta.insert;
       const shouldTemporarilyAttach = rtl && !ctx.canvas.isConnected;
       if (shouldTemporarilyAttach) {
         // to correctly render RTL text mixed with LTR, we have to append it

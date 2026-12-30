@@ -4,8 +4,12 @@ import type {
   DatabaseBlockModel,
   ParagraphBlockModel,
 } from '@blocksuite/affine-model';
+import { orderedDatabaseViews } from '@blocksuite/affine-model';
 import { getSelectedModelsCommand } from '@blocksuite/affine-shared/commands';
-import { FeatureFlagService } from '@blocksuite/affine-shared/services';
+import {
+  FeatureFlagService,
+  UserProvider,
+} from '@blocksuite/affine-shared/services';
 import {
   insertPositionToIndex,
   type InsertToPosition,
@@ -28,6 +32,8 @@ import { type BlockModel } from '@blocksuite/store';
 import { computed, type ReadonlySignal, signal } from '@preact/signals-core';
 
 import { getIcon } from './block-icons.js';
+import { EditorHostKey } from './context/host-context.js';
+import { extensionBase, shownView, storedType } from './extension-types.js';
 import {
   databaseBlockProperties,
   databasePropertyConverts,
@@ -56,6 +62,14 @@ type SpacialProperty = {
   valueSet: (rowId: string, propertyId: string, value: unknown) => void;
   valueGet: (rowId: string, propertyId: string) => unknown;
 };
+
+// Establish one shared cell map when the row enters the database. If each
+// peer created its own map on first edit, even different columns would
+// compete for the same register and one edit would be lost on sync.
+function initializeRow(model: DatabaseBlockModel, id: string) {
+  if (id === '__proto__' || id === 'constructor' || id === 'prototype') return;
+  if (!model.props.cells[id]) model.props.cells[id] = Object.create(null);
+}
 
 export class DatabaseBlockDataSource extends DataSourceBase {
   override get parentProvider() {
@@ -117,10 +131,14 @@ export class DatabaseBlockDataSource extends DataSourceBase {
   }
 
   static externalProperties = signal<PropertyMetaConfig[]>([]);
+  /** Types of plugins, which come and go. See extension-types.ts. */
+  static extensionProperties = signal<PropertyMetaConfig[]>([]);
+  static extensionViews = signal<ViewMeta[]>([]);
   static propertiesList = computed(() => {
     return [
       ...Object.values(databaseBlockProperties),
       ...this.externalProperties.value,
+      ...this.extensionProperties.value,
     ];
   });
   static propertiesMap = computed(() => {
@@ -171,18 +189,74 @@ export class DatabaseBlockDataSource extends DataSourceBase {
     return this._model.children.map(v => v.id);
   });
 
-  viewConverts = databaseBlockViewConverts;
+  get viewConverts() {
+    // They keep what a table has, which others can convert.
+    const own = DatabaseBlockDataSource.extensionViews.value.map(
+      ({ type }) => type
+    );
+    const tables = [extensionBase.view, ...own];
+    return [
+      ...databaseBlockViewConverts,
+      ...databaseBlockViewConverts.flatMap(config =>
+        own.flatMap(type =>
+          config.from === extensionBase.view
+            ? [{ ...config, from: type }]
+            : config.to === extensionBase.view
+              ? [{ ...config, to: type }]
+              : []
+        )
+      ),
+      ...tables.flatMap(from =>
+        tables
+          .filter(to => to !== from)
+          .map(to => ({
+            from,
+            to,
+            convert: ({
+              id: _id,
+              name: _name,
+              mode: _mode,
+              ...data
+            }: DataViewDataType) => data,
+          }))
+      ),
+    ];
+  }
 
   viewDataList$: ReadonlySignal<DataViewDataType[]> = computed(() => {
-    return this._model.props.views$.value as DataViewDataType[];
+    const known = DatabaseBlockDataSource.extensionViews.value;
+    const views = orderedDatabaseViews(
+      this._model.props.views$.value as DataViewDataType[],
+      this._model.props.viewOrder$?.value,
+      view => view.id
+    );
+    return known.length ? views.map(view => shownView(view, known)) : views;
   });
 
   override viewManager: ViewManager = new ViewManagerBase(this);
 
-  viewMetas = databaseBlockViews;
+  get viewMetas() {
+    return [
+      ...databaseBlockViews,
+      ...DatabaseBlockDataSource.extensionViews.value,
+    ];
+  }
 
   get doc() {
     return this._model.store;
+  }
+
+  get sessionScope() {
+    const user = this.serviceGet(EditorHostKey)?.std.getOptional(UserProvider);
+    const account = user?.currentUserInfo$.value?.id;
+    const scope = account
+      ? 'account:' + account
+      : 'session:' + this.doc.spaceDoc.clientID;
+    return [scope, this.doc.workspace.id, this.doc.id, this.blockId];
+  }
+
+  get blockId() {
+    return this._model.id;
   }
 
   allPropertyMetas$ = computed<PropertyMetaConfig<any, any, any, any>[]>(() => {
@@ -402,7 +476,7 @@ export class DatabaseBlockDataSource extends DataSourceBase {
       return;
     }
     const { column } = result;
-    const meta = this.propertyMetaGet(column.type);
+    const meta = this.propertyMetaGet(this.typeOf(column));
     if (!meta) {
       return;
     }
@@ -480,6 +554,17 @@ export class DatabaseBlockDataSource extends DataSourceBase {
     return false;
   }
 
+  /** The type of a plugin, if that is there, or the native one. */
+  private typeOf({ type, data }: ColumnDataType<Record<string, unknown>>) {
+    const { extension } = data ?? {};
+    return type === extensionBase.property &&
+      DatabaseBlockDataSource.extensionProperties.value.some(
+        meta => meta.type === extension
+      )
+      ? String(extension)
+      : type;
+  }
+
   propertyTypeGet(propertyId: string): string | undefined {
     if (propertyId === 'type') {
       return 'image';
@@ -488,7 +573,7 @@ export class DatabaseBlockDataSource extends DataSourceBase {
     if (!result) {
       return;
     }
-    return result.column.type;
+    return this.typeOf(result.column);
   }
 
   propertyTypeSet(propertyId: string, toType: string): void {
@@ -505,8 +590,17 @@ export class DatabaseBlockDataSource extends DataSourceBase {
     const currentCells = rows.map(rowId =>
       this.cellValueGet(rowId, propertyId)
     );
+    // A plugin reads the text that is there, and leaves it for others to read.
+    const native = (type?: string) =>
+      DatabaseBlockDataSource.extensionProperties.value.some(
+        meta => meta.type === type
+      )
+        ? extensionBase.property
+        : type;
+    const from = native(currentType);
+    const to = native(toType);
     const convertFunction = databasePropertyConverts.find(
-      v => v.from === currentType && v.to === toType
+      v => v.from === from && v.to === to
     )?.convert;
     const result = convertFunction?.(
       currentData as any,
@@ -514,12 +608,15 @@ export class DatabaseBlockDataSource extends DataSourceBase {
       currentCells as any
     ) ?? {
       property: meta.config.propertyData.default(),
-      cells: currentCells.map(() => undefined),
+      cells: currentCells.map(value =>
+        from === to && currentType !== toType ? value : undefined
+      ),
     };
     this.doc.captureSync();
     updateProperty(this._model, propertyId, () => ({
-      type: toType,
-      data: result.property,
+      type: to,
+      data:
+        to === toType ? result.property : meta.config.propertyData.default(),
     }));
     const cells: Record<string, unknown> = {};
     currentCells.forEach((value, i) => {
@@ -539,7 +636,24 @@ export class DatabaseBlockDataSource extends DataSourceBase {
       typeof insertPosition === 'number'
         ? insertPosition
         : insertPositionToIndex(insertPosition, this._model.children);
-    return this.doc.addBlock('affine:paragraph', {}, this._model.id, index);
+    let row: string | undefined;
+    this.doc.transact(() => {
+      const id = this.doc.addBlock(
+        'affine:paragraph',
+        {},
+        this._model.id,
+        index
+      );
+      initializeRow(this._model, id);
+      row = id;
+    });
+    if (!row) {
+      throw new BlockSuiteError(
+        ErrorCode.DatabaseBlockError,
+        'Could not add a database row'
+      );
+    }
+    return row;
   }
 
   rowDelete(ids: string[]): void {
@@ -568,7 +682,13 @@ export class DatabaseBlockDataSource extends DataSourceBase {
   viewDataAdd(viewData: DataViewDataType): string {
     this._model.store.captureSync();
     this._model.store.transact(() => {
-      this._model.props.views = [...this._model.props.views, viewData];
+      this._model.props.views.push({
+        ...viewData,
+        ...storedType(
+          viewData.mode,
+          DatabaseBlockDataSource.extensionViews.value
+        ),
+      });
     });
     return viewData.id;
   }
@@ -594,11 +714,25 @@ export class DatabaseBlockDataSource extends DataSourceBase {
     id: string,
     updater: (data: ViewData) => Partial<ViewData>
   ): void {
-    updateView(this._model, id, updater);
+    const known = DatabaseBlockDataSource.extensionViews.value;
+    updateView<ViewData>(this._model, id, data => {
+      const shown = shownView(data, known) as ViewData;
+      const { mode = shown.mode, ...changes } = updater(shown);
+      // Most changes repeat the type. One that is not known here has to stay.
+      return (
+        mode === shown.mode
+          ? changes
+          : { ...changes, ...storedType(mode, known, data) }
+      ) as Partial<ViewData>;
+    });
   }
 
   viewMetaGet(type: string): ViewMeta {
-    const view = databaseBlockViewMap[type];
+    const view =
+      databaseBlockViewMap[type] ??
+      DatabaseBlockDataSource.extensionViews.value.find(
+        meta => meta.type === type
+      );
     if (!view) {
       throw new BlockSuiteError(
         ErrorCode.DatabaseBlockError,
@@ -655,7 +789,11 @@ export const convertToDatabase = (host: EditorHost, viewType: string) => {
   }
   const datasource = new DatabaseBlockDataSource(databaseModel);
   datasource.viewManager.viewAdd(viewType);
-  host.store.moveBlocks(selectedModels, databaseModel);
+  host.store.transact(() => {
+    host.store.moveBlocks(selectedModels, databaseModel);
+    for (const row of databaseModel.yBlock.get('sys:children').toArray())
+      initializeRow(databaseModel, row);
+  });
 
   const selectionManager = host.selection;
   selectionManager.clear();

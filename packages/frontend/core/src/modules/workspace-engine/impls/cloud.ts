@@ -83,6 +83,7 @@ import type {
 import { WorkspaceImpl } from '../../workspace/impls/workspace';
 import { WorkspaceRepositoryService } from '../../workspace/services/repo';
 import { getWorkspaceProfileWorker } from './out-worker';
+import { createForAccount, withCreationStores } from './workspace-creation';
 
 const getCloudWorkspaceCacheKey = (serverId: string) => {
   if (serverId === 'affine-cloud') {
@@ -170,21 +171,39 @@ class CloudWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
       docStorage: DocStorage
     ) => Promise<void>
   ): Promise<WorkspaceMetadata> {
-    // create workspace on cloud, get workspace id
-    const {
-      createWorkspace: { id: workspaceId },
-    } = await this.graphqlService.gql({
-      query: createWorkspaceMutation,
-    });
+    const accounts = this.authService.session.account$;
+    const id = await createForAccount(
+      accounts,
+      async () => {
+        const { createWorkspace } = await this.graphqlService.gql({
+          query: createWorkspaceMutation,
+        });
+        return createWorkspace.id;
+      },
+      (id, owner, check) => this.prepareWorkspace(id, owner, initial, check),
+      async owner => {
+        // A refresh that started before the mutation may not include it.
+        if (this.isRevalidating$.value) await this.waitForLoaded();
+        if (accounts.value?.id !== owner) return;
+        this.revalidate();
+        await this.waitForLoaded();
+      }
+    );
+    return { id, flavour: this.server.id };
+  }
 
+  private async prepareWorkspace(
+    workspaceId: string,
+    accountId: string,
+    initial: Parameters<CloudWorkspaceFlavourProvider['createWorkspace']>[0],
+    check: () => void
+  ) {
     // save the initial state to local storage, then sync to cloud
     const blobStorage = new this.BlobStorageType({
       id: workspaceId,
       flavour: this.flavour,
       type: 'workspace',
     });
-    blobStorage.connection.connect();
-    await blobStorage.connection.waitForConnected();
     const docStorage = new this.DocStorageType({
       id: workspaceId,
       flavour: this.flavour,
@@ -192,89 +211,83 @@ class CloudWorkspaceFlavourProvider implements WorkspaceFlavourProvider {
       creationPeer: JSON.stringify([
         this.server.serverMetadata.baseUrl,
         workspaceId,
-        this.authService.session.account$.value?.id ?? '',
+        accountId,
       ]),
     });
-    docStorage.connection.connect();
-    await docStorage.connection.waitForConnected();
 
-    const docList = new Set<YDoc>();
+    await withCreationStores(
+      blobStorage.connection,
+      docStorage.connection,
+      async () => {
+        const docList = new Set<YDoc>();
 
-    const docCollection = new WorkspaceImpl({
-      id: workspaceId,
-      rootDoc: new YDoc({ guid: workspaceId }),
-      blobSource: {
-        get: async key => {
-          const record = await blobStorage.get(key);
-          return record
-            ? new Blob([toArrayBuffer(record.data)], { type: record.mime })
-            : null;
-        },
-        delete: async () => {
-          return;
-        },
-        list: async () => {
-          return [];
-        },
-        set: async (id, blob) => {
-          await blobStorage.set({
-            key: id,
-            data: new Uint8Array(await blob.arrayBuffer()),
-            mime: blob.type,
-          });
-          return id;
-        },
-        name: 'blob',
-        readonly: false,
-      },
-      onLoadDoc: doc => {
-        docList.add(doc);
-      },
-    });
-
-    try {
-      // apply initial state
-      await initial(docCollection, blobStorage, docStorage);
-
-      // save workspace to local storage, should be vary fast
-      for (const subdocs of docList) {
-        await docStorage.pushDocUpdate({
-          docId: subdocs.guid,
-          bin: encodeStateAsUpdate(subdocs),
-          intent: subdocs.guid === workspaceId ? 'update' : 'create',
+        const docCollection = new WorkspaceImpl({
+          id: workspaceId,
+          rootDoc: new YDoc({ guid: workspaceId }),
+          blobSource: {
+            get: async key => {
+              const record = await blobStorage.get(key);
+              return record
+                ? new Blob([toArrayBuffer(record.data)], { type: record.mime })
+                : null;
+            },
+            delete: async () => {
+              return;
+            },
+            list: async () => {
+              return [];
+            },
+            set: async (id, blob) => {
+              await blobStorage.set({
+                key: id,
+                data: new Uint8Array(await blob.arrayBuffer()),
+                mime: blob.type,
+              });
+              return id;
+            },
+            name: 'blob',
+            readonly: false,
+          },
+          onLoadDoc: doc => {
+            docList.add(doc);
+          },
         });
-      }
 
-      for (const docId of docCollection.docs.keys()) {
-        if (!(await docStorage.getDoc(docId))) {
-          await docStorage.pushDocUpdate({
-            docId,
-            bin: new Uint8Array([0, 0]),
-            intent: 'create',
-          });
+        try {
+          check();
+          await initial(docCollection, blobStorage, docStorage);
+          check();
+
+          // Commit the prepared data to the original owner’s local storage.
+          for (const subdocs of docList) {
+            await docStorage.pushDocUpdate({
+              docId: subdocs.guid,
+              bin: encodeStateAsUpdate(subdocs),
+              intent: subdocs.guid === workspaceId ? 'update' : 'create',
+            });
+          }
+
+          for (const docId of docCollection.docs.keys()) {
+            if (!(await docStorage.getDoc(docId))) {
+              await docStorage.pushDocUpdate({
+                docId,
+                bin: new Uint8Array([0, 0]),
+                intent: 'create',
+              });
+            }
+          }
+          await this.writeInitialDocProperties(
+            workspaceId,
+            docStorage,
+            accountId
+          );
+        } finally {
+          docCollection.dispose();
         }
       }
-      const accountId = this.authService.session.account$.value?.id;
-      await this.writeInitialDocProperties(
-        workspaceId,
-        docStorage,
-        accountId ?? ''
-      );
-
-      docStorage.connection.disconnect();
-      blobStorage.connection.disconnect();
-
-      this.revalidate();
-      await this.waitForLoaded();
-    } finally {
-      docCollection.dispose();
-    }
-
-    return {
-      id: workspaceId,
-      flavour: this.server.id,
-    };
+    );
   }
+
   revalidate = effect(
     map(() => {
       return { accountId: this.authService.session.account$.value?.id };

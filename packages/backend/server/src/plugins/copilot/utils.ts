@@ -24,8 +24,8 @@ type SignalReturnType = {
 export function getSignal(req: Request): SignalReturnType {
   const controller = new AbortController();
 
-  let hasEnded = false;
-  let callback: ((isAborted: boolean) => void) | undefined = undefined;
+  let hasEnded = req.socket.readableEnded;
+  let callback: RequestClosedCallback | undefined = undefined;
 
   const onSocketEnd = () => {
     hasEnded = true;
@@ -44,19 +44,38 @@ export function getSignal(req: Request): SignalReturnType {
     callback?.(aborted);
   };
 
+  // NOTE: a socket that has already closed reports nothing here on purpose. The
+  // caller has done nothing yet, and a chat that it stores and charges from now
+  // on must also be answered. Check `req.socket.destroyed` to do nothing instead.
   req.socket.on('end', onSocketEnd);
   req.socket.on('close', onSocketClose);
 
   return {
     signal: controller.signal,
-    onConnectionClosed: cb => (callback = cb),
+    onConnectionClosed: cb => {
+      callback = cb;
+    },
   };
+}
+
+/**
+ * Aborts when the connection closes in any way, also if it had closed before
+ * the handler started. For an answer that nobody can read later.
+ */
+export function getReaderSignal(req: Request): AbortSignal {
+  const closed = new AbortController();
+  if (req.socket.destroyed) closed.abort();
+  getSignal(req).onConnectionClosed(() => closed.abort());
+  return closed.signal;
 }
 
 export function getTools(
   tools?: PromptTools | null,
   toolsConfig?: ToolsConfig
 ) {
+  if (toolsConfig?.enabled === false) {
+    return [];
+  }
   if (!tools || !toolsConfig) {
     return tools;
   }
@@ -81,6 +100,8 @@ export function getTools(
               'frontendReadSelection',
               'frontendReadNodes',
               'frontendSnapshotDocument',
+              'frontendListPluginTools',
+              'frontendInvokePluginTool',
             ].includes(tool);
           });
         }

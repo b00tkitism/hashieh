@@ -4,12 +4,21 @@ import ava from 'ava';
 import Sinon from 'sinon';
 import { z } from 'zod';
 
-import { CopilotQuotaExceeded } from '../../base';
+import {
+  ActionForbidden,
+  type Config,
+  CopilotProviderSideError,
+  CopilotQuotaExceeded,
+} from '../../base';
 import type { BackendRuntimeProvider } from '../../core/backend-runtime';
 import type { DocReader } from '../../core/doc';
 import { StorageRuntimeProvider } from '../../core/storage-runtime';
 import type { Models } from '../../models';
 import type { ByokEntitlementPolicy } from '../../plugins/copilot/byok';
+import {
+  type CopilotGenerationLimits,
+  CopilotGenerationLimitsSchema,
+} from '../../plugins/copilot/config';
 import type { ConversationPolicy } from '../../plugins/copilot/conversation/policy';
 import { CapabilityRuntime } from '../../plugins/copilot/runtime/capability-runtime';
 import { CopilotRuntimeEventConsumer } from '../../plugins/copilot/runtime/copilot-runtime-event-consumer';
@@ -18,6 +27,7 @@ import { AttachmentMaterializer } from '../../plugins/copilot/runtime/hosts/atta
 import { executeToolCall } from '../../plugins/copilot/runtime/tool/bridge';
 import type { ToolRuntime } from '../../plugins/copilot/runtime/tool-runtime';
 import { CopilotStorage } from '../../plugins/copilot/storage';
+import { defineTool } from '../../plugins/copilot/tools/tool';
 
 const test = ava;
 
@@ -27,12 +37,25 @@ async function collect<T>(source: AsyncIterable<T>) {
   return values;
 }
 
-function runtimeFixture(streamError?: string, enabled = true) {
+function runtimeFixture(
+  streamError?: string,
+  enabled = true,
+  limits: CopilotGenerationLimits = {
+    maxOutputTokens: null,
+    maxToolSteps: 20,
+  },
+  /** For each round whether the user may use AI before and after its tool. */
+  toolRounds: [before: boolean, after: boolean][] = []
+) {
   const calls: Array<{
     slot: string;
     request?: unknown;
     targetOverride?: { profileId: string; modelId: string };
   }> = [];
+  const streamLimits: number[] = [];
+  const modelRequests: number[] = [];
+  const access = toolRounds.flat();
+  const toolCalls: string[] = [];
   const backend = {
     copilotEnabled: () => enabled,
     executeCopilot: async (input: {
@@ -68,18 +91,42 @@ function runtimeFixture(streamError?: string, enabled = true) {
       }
       throw new Error(`unexpected slot ${input.slot}`);
     },
-    streamCopilot: (input: {
-      slot: string;
-      request: unknown;
-      targetOverride?: { profileId: string; modelId: string };
-    }) => {
+    streamCopilot: (
+      input: {
+        slot: string;
+        request: unknown;
+        targetOverride?: { profileId: string; modelId: string };
+      },
+      callback: (request: string) => Promise<string>,
+      options: { maxSteps: number }
+    ) => {
       calls.push(input);
+      streamLimits.push(options.maxSteps);
       async function* events() {
         if (streamError) {
           yield { type: 'error', message: streamError };
           return;
         }
+        // As the native loop: a tool that rejects ends it.
+        for (const [index] of toolRounds.entries()) {
+          modelRequests.push(index);
+          try {
+            await callback(
+              JSON.stringify({
+                callId: `call-${index}`,
+                name: 'compose',
+                args: {},
+              })
+            );
+          } catch (error) {
+            yield { type: 'error', message: String(error) };
+            return;
+          }
+        }
         yield { type: 'message_start', model: 'opaque/model' };
+        if (input.slot === 'prompt.text') {
+          yield { type: 'reasoning_delta', text: 'They want a greeting.' };
+        }
         yield { type: 'text_delta', text: 'hello' };
         yield { type: 'done', finish_reason: 'stop' };
       }
@@ -96,7 +143,17 @@ function runtimeFixture(streamError?: string, enabled = true) {
   const conversation = {
     hasQuota: async () => true,
   } as unknown as ConversationPolicy;
-  const tools = { getTools: async () => ({}) } as unknown as ToolRuntime;
+  const tools = {
+    getTools: async () => ({
+      compose: defineTool({
+        inputSchema: z.object({}),
+        execute: () => toolCalls.push('compose'),
+      }),
+    }),
+    assertAccess: async () => async () => {
+      if (!access.shift()) throw new ActionForbidden();
+    },
+  } as unknown as ToolRuntime;
   const consumer = {
     consume: async () => {},
   } as unknown as CopilotRuntimeEventConsumer;
@@ -117,6 +174,9 @@ function runtimeFixture(streamError?: string, enabled = true) {
   });
   return {
     calls,
+    streamLimits,
+    modelRequests,
+    toolCalls,
     storageRuntime,
     storage,
     materializer,
@@ -127,10 +187,233 @@ function runtimeFixture(streamError?: string, enabled = true) {
       tools,
       consumer,
       new AttachmentAdmissionHost(materializer, storage),
-      { getDocIdAliases: async () => new Map() } as unknown as DocReader
+      { getDocIdAliases: async () => new Map() } as unknown as DocReader,
+      {
+        copilot: { generationLimits: limits },
+      } as unknown as Config
     ),
   };
 }
+
+test('a user who lost access costs no further model request', async assertion => {
+  for (const [lost, tools] of [
+    // A tool can ask the model itself, so it must not start either.
+    [[false, true], 1],
+    [[true, false], 2],
+  ] as const) {
+    const { runtime, modelRequests, toolCalls } = runtimeFixture(
+      undefined,
+      true,
+      undefined,
+      [[true, true], [...lost], [true, true]]
+    );
+    await assertion.throwsAsync(
+      collect(
+        runtime.streamObject({}, [{ role: 'user', content: 'hello' }], {
+          user: 'user',
+          workspace: 'workspace',
+        })
+      ),
+      { instanceOf: ActionForbidden }
+    );
+    assertion.deepEqual(modelRequests, [0, 1]);
+    assertion.is(toolCalls.length, tools);
+  }
+});
+
+for (const [message, kind] of [
+  ['upstream returned status 401: Your key sk-secret is invalid', 'key'],
+  ['upstream returned status 400: private text', 'request'],
+  // The words of DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter and Mistral.
+  [
+    'upstream returned status 400: The supported API model names are private-flash, private-v4-pro, but you passed private.',
+    'model',
+  ],
+  ['upstream returned status 400: {"message":"Model Not Exist"}', 'model'],
+  [
+    'upstream returned status 404: The model `private-4.1` does not exist or you do not have access to it.',
+    'model',
+  ],
+  [
+    'upstream returned status 404: {"type":"not_found_error","message":"model: private"}',
+    'model',
+  ],
+  [
+    'upstream returned status 404: models/private-2.5 is not found for API version v1',
+    'model',
+  ],
+  [
+    'upstream returned status 400: private/private-1 is not a valid model ID',
+    'model',
+  ],
+  ['upstream returned status 400: Invalid model: private', 'model'],
+  [
+    'upstream returned status 404: {"error":"model \\"private\\" not found, try pulling it first"}',
+    'model',
+  ],
+  [
+    'upstream returned status 404: The model private-4.1 was not found.',
+    'model',
+  ],
+  ['upstream returned status 404: Unknown model private-4.1', 'model'],
+  [
+    'upstream returned status 400: The model `private` is not supported',
+    'model',
+  ],
+  [
+    'upstream returned status 404: Model private-4.1 is no longer available',
+    'model',
+  ],
+  [
+    'upstream returned status 400: The model `private` has been deprecated, learn more here',
+    'model',
+  ],
+  [
+    'upstream returned status 404: No endpoints found for private/private-1.',
+    'model',
+  ],
+  // Something else was not found.
+  [
+    'upstream returned status 404: No endpoints found that support tool use (private)',
+    'request',
+  ],
+  [
+    'upstream returned status 400: With this model private-4.1 the parameter top_k is not supported',
+    'request',
+  ],
+  [
+    'upstream returned status 400: The previous response of the model was not found (private)',
+    'request',
+  ],
+  [
+    'upstream returned status 400: models: tool_call_id not found (private)',
+    'request',
+  ],
+  [
+    'upstream returned status 400: With this model the tool call id call_1 was not found in previous private messages',
+    'request',
+  ],
+  [
+    'upstream returned status 400: The model response private was not found',
+    'request',
+  ],
+  ['upstream returned status 400: Invalid model output: private', 'request'],
+  [
+    'upstream returned status 400: Invalid assistant message for private: content must be set',
+    'request',
+  ],
+  [
+    'upstream returned status 400: This model takes 9 private tokens. Tool not found.',
+    'request',
+  ],
+  ['upstream returned status 402: private text', 'credit'],
+  ['upstream returned status 404: private text', 'request'],
+  ['upstream returned status 429: private text', 'limit'],
+  ['upstream returned status 503: private text', 'unavailable'],
+  ['http transport error: private host', 'unreachable'],
+  ['http timeout error: private host', 'unreachable'],
+]) {
+  test(`the app learns why the provider failed and nothing else: ${message.slice(0, 90)} ${kind}`, async assertion => {
+    const { runtime } = runtimeFixture(message);
+    const error = await assertion.throwsAsync<CopilotProviderSideError>(
+      collect(runtime.streamObject({}, [{ role: 'user', content: 'hello' }]))
+    );
+    assertion.true(error instanceof CopilotProviderSideError);
+    assertion.is(error.data.kind, kind);
+    assertion.notRegex(JSON.stringify(error.toJSON()), /private|secret/);
+  });
+}
+
+test('generation limits validate finite positive token and bounded tool-step caps', assertion => {
+  for (const maxOutputTokens of [0, -1, 1.5, Infinity, NaN, 1_000_001]) {
+    assertion.false(
+      CopilotGenerationLimitsSchema.safeParse({
+        maxOutputTokens,
+        maxToolSteps: 4,
+      }).success
+    );
+  }
+  for (const maxToolSteps of [0, -1, 1.5, 21, Infinity, NaN]) {
+    assertion.false(
+      CopilotGenerationLimitsSchema.safeParse({
+        maxOutputTokens: 1024,
+        maxToolSteps,
+      }).success
+    );
+  }
+  assertion.true(
+    CopilotGenerationLimitsSchema.safeParse({
+      maxOutputTokens: null,
+      maxToolSteps: 20,
+    }).success
+  );
+});
+
+test('configured output caps and tool-step limits reach the native chat request without mutating caller options', async assertion => {
+  const { runtime, calls, streamLimits } = runtimeFixture(undefined, true, {
+    maxOutputTokens: 2048,
+    maxToolSteps: 4,
+  });
+  for (const maxOutputTokens of [undefined, null, 4096, 128]) {
+    const options = Object.freeze({ maxOutputTokens });
+    await collect(
+      runtime.streamText({}, [{ role: 'user', content: 'hello' }], options)
+    );
+    assertion.like(calls.at(-1)?.request, {
+      maxTokens: maxOutputTokens === 128 ? 128 : 2048,
+    });
+    assertion.is(options.maxOutputTokens, maxOutputTokens);
+  }
+  assertion.deepEqual(streamLimits, [4, 4, 4, 4]);
+});
+
+test('default generation limits preserve prompt output limits and twenty tool steps', async assertion => {
+  const { runtime, calls, streamLimits } = runtimeFixture();
+  await collect(
+    runtime.streamText({}, [{ role: 'user', content: 'hello' }], {
+      maxOutputTokens: 128,
+    })
+  );
+  assertion.like(calls[0].request, { maxTokens: 128 });
+  assertion.deepEqual(streamLimits, [20]);
+});
+
+test('configured output caps apply to structured generation', async assertion => {
+  const { runtime, calls } = runtimeFixture(undefined, true, {
+    maxOutputTokens: 1024,
+    maxToolSteps: 4,
+  });
+  await runtime.generateStructured(
+    {},
+    [{ role: 'user', content: 'hello' }],
+    { maxOutputTokens: 4096 },
+    undefined,
+    {
+      responseSchemaJson: {
+        type: 'object',
+        properties: { text: { type: 'string' } },
+        required: ['text'],
+      },
+      schemaHash: 'test',
+    }
+  );
+  assertion.like(calls[0].request, { maxTokens: 1024 });
+});
+
+test('invalid configured generation limits fail before provider execution', async assertion => {
+  const { runtime, calls } = runtimeFixture(undefined, true, {
+    maxOutputTokens: -1,
+    maxToolSteps: 4,
+  });
+  await assertion.throwsAsync(
+    async () =>
+      await collect(
+        runtime.streamText({}, [{ role: 'user', content: 'hello' }])
+      ),
+    { instanceOf: z.ZodError }
+  );
+  assertion.deepEqual(calls, []);
+});
 
 test('disabled copilot rejects native execution before route access', async t => {
   const { runtime, calls, materializer } = runtimeFixture(undefined, false);
@@ -184,6 +467,11 @@ test('all operation kinds enter the native slot pipeline', async t => {
     calls.map(call => call.slot),
     ['index.embedding', 'search.rerank', 'action.image.filter.sketch']
   );
+});
+
+test('a title or a document has no thoughts of the model in it', async t => {
+  const { runtime } = runtimeFixture();
+  t.is(await runtime.text({}, [{ role: 'user', content: 'Title?' }]), 'hello');
 });
 
 test('image request builder receives serializable options and materialized attachments', async t => {

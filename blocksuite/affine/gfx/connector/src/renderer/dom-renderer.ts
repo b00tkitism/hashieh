@@ -256,7 +256,9 @@ function renderConnectorLabel(
   labelElement.style.wordWrap = 'break-word';
 
   // Add text content
-  labelElement.textContent = model.text ? model.text.toString() : '';
+  const label = document.createElement('bdi');
+  label.textContent = model.text ? model.text.toString() : '';
+  labelElement.replaceChildren(label);
 }
 
 /**

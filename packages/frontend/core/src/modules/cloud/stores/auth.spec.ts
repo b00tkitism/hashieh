@@ -11,14 +11,16 @@ import { describe, expect, test, vi } from 'vitest';
 function createStore({
   fetch,
   gql = vi.fn(),
+  cached,
 }: {
   fetch: (input: string, init?: RequestInit) => Promise<Response>;
   gql?: () => Promise<unknown>;
+  cached?: unknown;
 }) {
   const framework = new Framework();
   framework.service(FetchService, { fetch } as any);
   framework.service(GraphQLService, { gql } as any);
-  framework.impl(GlobalState, {} as any);
+  framework.impl(GlobalState, { get: () => cached } as any);
   framework.service(ServerService, {
     server: {
       id: 'test-server',
@@ -117,6 +119,28 @@ describe('AuthStore', () => {
       },
     });
     expect(gql).toHaveBeenCalledOnce();
+  });
+
+  test('an account opens when the server answers "too many requests" about its sign-in methods', async () => {
+    const authMethods = { password: { bound: true } };
+    const user = { id: 'u1', email: 'u1@affine.pro', name: 'User' };
+    const fetch = vi.fn(async (input: string) => {
+      if (input === '/api/auth/methods') {
+        throw new Error('Too many requests');
+      }
+      return { json: async () => ({ user: { id: 'u1' } }) } as Response;
+    });
+    const gql = vi.fn(async () => ({ currentUser: user }));
+    for (const [id, expected] of [
+      ['u1', authMethods],
+      ['someone else', undefined],
+    ] as const) {
+      const cached = { account: { id, info: { authMethods } } };
+      const store = createStore({ fetch, gql, cached });
+      await expect(store.fetchSession()).resolves.toEqual({
+        user: { ...user, authMethods: expected },
+      });
+    }
   });
 
   test('rejects mismatched GraphQL profile and auth session', async () => {

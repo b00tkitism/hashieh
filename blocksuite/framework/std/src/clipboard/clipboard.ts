@@ -11,7 +11,9 @@ import rehypeParse from 'rehype-parse';
 import { unified } from 'unified';
 
 import { LifeCycleWatcher } from '../extension/index.js';
+import { TextSelection } from '../selection/index.js';
 import { ClipboardAdapterConfigIdentifier } from './clipboard-adapter.js';
+import { PASTE_PLACE, PastePlace } from './paste-place.js';
 import { onlyContainImgElement } from './utils.js';
 
 export class Clipboard extends LifeCycleWatcher {
@@ -71,7 +73,8 @@ export class Clipboard extends LifeCycleWatcher {
     getItem: (type: string) => string | File[],
     doc: Store,
     parent?: string,
-    index?: number
+    index?: number,
+    place?: PastePlace
   ) => {
     const byPriority = Array.from(this._adapters).sort(
       (a, b) => b.priority - a.priority
@@ -93,7 +96,7 @@ export class Clipboard extends LifeCycleWatcher {
         }
       }
       if (item) {
-        const job = this._getJob();
+        const job = this._getJob(place);
         const adapterInstance = new adapter(job, this.std.store.provider);
         const payload = {
           file: item,
@@ -116,6 +119,9 @@ export class Clipboard extends LifeCycleWatcher {
   };
 
   private _jobMiddlewares: TransformerMiddleware[] = [];
+
+  /** What `follow` waits for, while it starts a paste. */
+  private _followed?: Promise<unknown>[];
 
   copy = async (slice: Slice) => {
     return this.copySlice(slice);
@@ -164,11 +170,67 @@ export class Clipboard extends LifeCycleWatcher {
     );
   };
 
-  paste = async (
+  /**
+   * Run `start`, which sends a paste or a drop to the editor, and wait for its
+   * result. What it pastes goes to the place that is selected then, also if
+   * something else is selected or the text is edited before the content is
+   * ready. The caret then stays with the new selection.
+   */
+  follow = async (start: () => void) => {
+    const followed: Promise<unknown>[] = [];
+    this._followed = followed;
+    try {
+      start();
+    } finally {
+      this._followed = undefined;
+    }
+    await Promise.allSettled(followed);
+  };
+
+  /** Let `follow` wait for something that a paste or a drop has started. */
+  track = <T>(work: Promise<T>) => {
+    // Code blocks have a clipboard of their own.
+    this.std.clipboard._followed?.push(work);
+    return work;
+  };
+
+  /** Run `paste` with the place that is selected now, if `follow` started it. */
+  private readonly _placed = async <T>(
+    doc: Store,
+    parent: string | undefined,
+    index: number | undefined,
+    paste: (place?: PastePlace) => Promise<T>
+  ) => {
+    if (!this.std.clipboard._followed) {
+      return paste();
+    }
+    const selection = this.std.selection.find(TextSelection) ?? null;
+    const place = new PastePlace(doc, selection, parent, index);
+    try {
+      return await paste(place);
+    } finally {
+      place.dispose();
+    }
+  };
+
+  paste = (
     event: ClipboardEvent,
     doc: Store,
     parent?: string,
     index?: number
+  ) =>
+    this.track(
+      this._placed(doc, parent, index, place =>
+        this._paste(event, doc, parent, index, place)
+      )
+    );
+
+  private readonly _paste = async (
+    event: ClipboardEvent,
+    doc: Store,
+    parent?: string,
+    index?: number,
+    place?: PastePlace
   ) => {
     const data = event.clipboardData;
     if (!data) {
@@ -181,7 +243,8 @@ export class Clipboard extends LifeCycleWatcher {
         type => json[type],
         doc,
         parent,
-        index
+        index,
+        place
       );
       if (!slice) {
         throw new BlockSuiteError(
@@ -196,11 +259,23 @@ export class Clipboard extends LifeCycleWatcher {
         type => getDataByType(type),
         doc,
         parent,
-        index
+        index,
+        place
       );
       return slice;
     }
   };
+
+  /**
+   * Paste files, without anything else that is on the clipboard. Do not make a
+   * paste event for them: Firefox drops the data of events that a page creates.
+   */
+  pasteFiles = (files: File[], doc: Store, parent?: string, index?: number) =>
+    this.track(
+      this._placed(doc, parent, index, place =>
+        this._getSnapshotByPriority(() => files, doc, parent, index, place)
+      )
+    );
 
   pasteBlockSnapshot = async (
     snapshot: BlockSnapshot,
@@ -240,8 +315,24 @@ export class Clipboard extends LifeCycleWatcher {
     return result.file;
   }
 
-  private _getJob() {
-    return this.std.store.getTransformer(this._jobMiddlewares);
+  private _getJob(place?: PastePlace) {
+    const setPlace: TransformerMiddleware = ({ transformerConfigs }) => {
+      transformerConfigs.set(PASTE_PLACE, place);
+    };
+    const job = this.std.store.getTransformer(
+      place ? [setPlace, ...this._jobMiddlewares] : this._jobMiddlewares
+    );
+    if (place) {
+      const { snapshotToSlice } = job;
+      job.snapshotToSlice = (snapshot, doc) => {
+        const { parent, index } = place.position;
+        const slice = snapshotToSlice(snapshot, doc, parent, index);
+        // The text is in its place now. The blocks follow without a pause.
+        place.dispose();
+        return slice;
+      };
+    }
+    return job;
   }
 
   readFromClipboard(clipboardData: DataTransfer) {
@@ -267,6 +358,15 @@ export class Clipboard extends LifeCycleWatcher {
   sliceToSnapshot(slice: Slice) {
     const job = this._getJob();
     return job.sliceToSnapshot(slice);
+  }
+
+  static compressSnapshot(json: string) {
+    return lz.compressToEncodedURIComponent(json);
+  }
+
+  /** Wrap a compressed native snapshot without touching the clipboard. */
+  static snapshotHTML(snapshot: string, innerHTML: string) {
+    return `<div data-blocksuite-snapshot="${snapshot}">${innerHTML}</div>`;
   }
 
   async writeToClipboard(
@@ -313,8 +413,8 @@ export class Clipboard extends LifeCycleWatcher {
     // If there are no items, fall back to snapshot.
     if (hasInnerHTML || isEmpty) {
       const type = 'text/html';
-      const snapshot = lz.compressToEncodedURIComponent(JSON.stringify(items));
-      const html = `<div data-blocksuite-snapshot="${snapshot}">${innerHTML}</div>`;
+      const snapshot = Clipboard.compressSnapshot(JSON.stringify(items));
+      const html = Clipboard.snapshotHTML(snapshot, innerHTML);
       clipboardItems[type] = new Blob([html], { type });
     }
 

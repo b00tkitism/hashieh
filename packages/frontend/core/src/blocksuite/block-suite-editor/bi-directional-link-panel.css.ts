@@ -126,7 +126,7 @@ export const collapsedIcon = style({
   color: cssVarV2('icon/primary'),
   fontSize: 20,
   selectors: {
-    '&[data-collapsed="true"]': {
+    [`${link}[data-state="closed"] &`]: {
       transform: 'rotate(90deg)',
       color: cssVarV2('icon/secondary'),
     },

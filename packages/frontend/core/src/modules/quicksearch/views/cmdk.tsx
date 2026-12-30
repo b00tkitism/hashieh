@@ -26,6 +26,7 @@ export const CMDK = ({
   className,
   query,
   groups: newGroups = EMPTY_GROUPS,
+  children,
   error,
   inputLabel,
   placeholder,
@@ -168,6 +169,7 @@ export const CMDK = ({
 
   return (
     <Command
+      label={placeholder}
       data-testid="cmdk-quick-search"
       shouldFilter={false}
       className={clsx(className, styles.root, styles.panelContainer)}
@@ -203,6 +205,7 @@ export const CMDK = ({
         ) : null}
       </div>
 
+      {children}
       <Command.List ref={listRef} data-opening={opening ? true : undefined}>
         {error && <p className={styles.errorMessage}>{error}</p>}
         {groups.map(({ group, items }) => {

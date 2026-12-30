@@ -224,8 +224,11 @@ export class MindMapDragExtension extends InteractivityExtension {
         });
       },
       onDragEnd: () => {
-        ctx.mindmaps.forEach(mindmap => {
-          mindmap.layout();
+        // This writes where the user has put the nodes.
+        this.std.store.transact(() => {
+          ctx.mindmaps.forEach(mindmap => {
+            mindmap.layout();
+          });
         });
       },
     };
@@ -401,8 +404,9 @@ export class MindMapDragExtension extends InteractivityExtension {
 
         this._calcDragResponseArea(mindmap);
 
+        const pop = isRoot ? mindmap.stashTree(mindmapNode) : undefined;
         const clearDragStatus = isRoot
-          ? mindmap.stashTree(mindmapNode)
+          ? () => this.std.store.transactDerived(() => pop?.())
           : this._setupDragNodeImage(mindmapNode, context.dragStartPos);
         const clearOpacity = this._updateNodeOpacity(mindmap, mindmapNode);
 

@@ -272,3 +272,113 @@ test.each([
     }
   }
 );
+
+test('files of plugins are in use until they are released, also without the plugin', async () => {
+  // Nothing here loads a plugin or the plugin host.
+  const names = [
+    'held',
+    'shared',
+    'record',
+    'recordKey',
+    'legacyRecord',
+    'customProp',
+    'customText',
+    'workspaceValue',
+    'workspaceHeld',
+    'orphan',
+    'mentioned',
+    'unused',
+  ] as const;
+  const blob = Object.fromEntries(
+    names.map(name => [name, `${name.padEnd(43, '_')}=`])
+  ) as Record<(typeof names)[number], string>;
+  const plugin = 'org.example.cards';
+  const root = new YDoc({ guid: 'workspace' });
+  const doc = new YDoc({ guid: 'doc' });
+  root.getMap(`plugin:${plugin}`).set('files', [{ id: blob.workspaceValue }]);
+  root.getMap('plugin:$blobs').set(`${plugin}:${blob.workspaceHeld}`, {});
+  const held = doc.getMap('ext:$blobs:card');
+  held.set(`${plugin}:${blob.held}`, { size: 1 });
+  held.set(`${plugin}:${blob.shared}`, {});
+  doc.getMap('ext:$blobs:deleted').set(`${plugin}:${blob.orphan}`, {});
+  const records = doc.getMap(`ext:${plugin}:card`);
+  records.set('file', { source: [blob.record] });
+  records.set(blob.recordKey, null);
+  doc
+    .getMap(`ext:${plugin}`)
+    .set('card', new YMap([['file', blob.legacyRecord]]));
+  const block = (id: string, flavour: string, prop: string, value: unknown) =>
+    doc.getMap('blocks').set(
+      id,
+      new YMap<unknown>([
+        ['sys:id', id],
+        ['sys:flavour', flavour],
+        ['sys:children', new YArray()],
+        [`prop:${prop}`, value],
+      ])
+    );
+  block('page', 'affine:page', 'title', new YText('Document'));
+  block('card', `${plugin}:card`, 'preview', { url: blob.customProp });
+  block('other', `${plugin}:card`, 'file', blob.customText);
+  block('image', 'affine:image', 'sourceId', blob.shared);
+  block('text', 'affine:paragraph', 'text', new YText(blob.mentioned));
+
+  const framework = new Framework();
+  framework
+    .service(WorkspaceFlavoursService, {
+      flavours$: {
+        value: [
+          {
+            flavour: 'local',
+            listManageableBlobs: async () =>
+              names.map(name => ({ key: blob[name] })),
+          },
+        ],
+      },
+    } as unknown as WorkspaceFlavoursService)
+    .service(WorkspaceService, {
+      workspace: {
+        id: 'workspace',
+        flavour: 'local',
+        engine: {
+          doc: {
+            waitForSynced: vi.fn(),
+            storage: {
+              getDocTimestamps: async () => ({
+                workspace: new Date(1000),
+                doc: new Date(1000),
+              }),
+              getDoc: async (docId: string) => ({
+                docId,
+                bin: encodeStateAsUpdate(docId === 'doc' ? doc : root),
+                timestamp: new Date(1000),
+              }),
+            },
+          },
+        },
+      },
+    } as unknown as WorkspaceService)
+    .entity(UnusedBlobs, [WorkspaceFlavoursService, WorkspaceService]);
+  const entity = framework.provider().createEntity(UnusedBlobs);
+  const unused = async () =>
+    (await entity.getUnusedBlobs())
+      .map(({ key }) => `${names.find(name => blob[name] === key)}`)
+      .sort((a, b) => a.localeCompare(b));
+  expect(await unused()).toEqual(['mentioned', 'orphan', 'unused']);
+
+  held.clear();
+  records.clear();
+  root.getMap('plugin:$blobs').clear();
+  root.getMap(`plugin:${plugin}`).clear();
+  // The native image still needs the file it shares with the plugin.
+  expect(await unused()).toEqual([
+    'held',
+    'mentioned',
+    'orphan',
+    'record',
+    'recordKey',
+    'unused',
+    'workspaceHeld',
+    'workspaceValue',
+  ]);
+});
