@@ -17,15 +17,16 @@ const config: PlaywrightTestConfig = {
   testDir: './e2e',
   fullyParallel: true,
   timeout: process.env.CI ? 50_000 : 30_000,
+  expect: { timeout: process.env.AFFINE_TEST_URL ? 20000 : 5000 },
   outputDir: testResultDir,
   use: {
-    baseURL: 'http://localhost:8080/',
+    baseURL: process.env.AFFINE_TEST_URL || 'http://localhost:8080/',
     browserName:
       (process.env.BROWSER as PlaywrightWorkerOptions['browserName']) ??
       'chromium',
     permissions: ['clipboard-read', 'clipboard-write'],
     viewport: { width: 1440, height: 800 },
-    actionTimeout: 5 * 1000,
+    actionTimeout: process.env.AFFINE_TEST_URL ? 20000 : 5000,
     locale: 'en-US',
     // Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer
     // You can open traces locally(`npx playwright show-trace trace.zip`)
@@ -41,17 +42,19 @@ const config: PlaywrightTestConfig = {
   // default 'list' when running locally
   // See https://playwright.dev/docs/test-reporters#github-actions-annotations
   reporter: process.env.CI ? 'github' : 'list',
-  webServer: [
-    {
-      command: 'yarn run -T affine dev -p @affine/web',
-      timeout: 120 * 1000,
-      reuseExistingServer: !process.env.CI,
-      env: {
-        COVERAGE: process.env.COVERAGE || 'false',
-      },
-      url: 'http://localhost:8080',
-    },
-  ],
+  webServer: process.env.AFFINE_TEST_URL
+    ? []
+    : [
+        {
+          command: 'yarn run -T affine dev -p @affine/web',
+          timeout: 120 * 1000,
+          reuseExistingServer: !process.env.CI,
+          env: {
+            COVERAGE: process.env.COVERAGE || 'false',
+          },
+          url: 'http://localhost:8080',
+        },
+      ],
 };
 
 if (process.env.CI) {
