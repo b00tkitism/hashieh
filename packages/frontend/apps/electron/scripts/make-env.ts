@@ -3,48 +3,25 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import debug from 'debug';
-import { z } from 'zod';
+
+import { buildType } from './release-type.ts';
 
 const log = debug('affine:make-env');
-
-const ReleaseTypeSchema = z.enum(['stable', 'beta', 'canary', 'internal']);
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..', '..');
 const ROOT = path.resolve(__dirname, '..');
 
-const envBuildType = (process.env.BUILD_TYPE || 'canary').trim().toLowerCase();
-const buildType = ReleaseTypeSchema.parse(envBuildType);
 const stableBuild = buildType === 'stable';
-const productName = !stableBuild ? `AFFiNE-${buildType}` : 'AFFiNE';
-const icoPath = path.join(
-  ROOT,
-  !stableBuild
-    ? `./resources/icons/icon_${buildType}.ico`
-    : './resources/icons/icon.ico'
-);
-
-const iconX64PngPath = path.join(
-  ROOT,
-  `./resources/icons/icon_${buildType}_64x64.png`
-);
-
-const iconX512PngPath = path.join(
-  ROOT,
-  `./resources/icons/icon_${buildType}_512x512.png`
-);
-
-const icnsPath = path.join(
-  ROOT,
-  !stableBuild
-    ? `./resources/icons/icon_${buildType}.icns`
-    : './resources/icons/icon.icns'
-);
-
-const iconPngPath = path.join(ROOT, './resources/icons/icon.png');
-
-const iconUrl = `https://cdn.affine.pro/app-icons/icon_${buildType}.ico`;
+const productName = stableBuild ? 'BetterAFFiNE' : `BetterAFFiNE-${buildType}`;
+const icons = path.join(REPO_ROOT, 'tools/extensions/icons');
+const icoPath = path.join(icons, 'app.ico');
+const iconX64PngPath = path.join(icons, '64.png');
+const iconX512PngPath = path.join(icons, '512.png');
+const icnsPath = path.join(icons, 'app.icns');
+const iconPngPath = path.join(icons, '1024.png');
+const iconUrl = process.env.BETTERAFFINE_ICON_URL;
 
 log(`buildType=${buildType}, productName=${productName}, icoPath=${icoPath}`);
 
@@ -70,10 +47,10 @@ const {
 log(`parsed args: arch=${arch}, platform=${platform}`);
 
 const appIdMap = {
-  internal: 'pro.affine.internal',
-  canary: 'pro.affine.canary',
-  beta: 'pro.affine.beta',
-  stable: 'pro.affine.app',
+  internal: 'ir.abnoos.betteraffine.internal',
+  canary: 'ir.abnoos.betteraffine.canary',
+  beta: 'ir.abnoos.betteraffine.beta',
+  stable: 'ir.abnoos.betteraffine',
 };
 
 export {

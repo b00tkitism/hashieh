@@ -219,23 +219,29 @@ test('outline viewer should be useable in doc peek preview', async ({
   await expect(peekView).toBeVisible();
 
   const title = peekView.locator('doc-title .inline-editor');
+  const paragraphs = peekView.locator('affine-note affine-paragraph');
+  // The title can mount while the body of the linked document is loading.
+  await expect(title).toHaveText('Test Page');
+  await expect(paragraphs.first().locator('v-line')).toBeVisible();
   await title.click();
+  await page.keyboard.press('End');
   await pressEnter(page);
 
+  await paragraphs.first().locator('v-line').click();
   await type(page, '# Heading 1');
+  await expect(paragraphs.first().locator('.h1')).toContainText('Heading 1');
 
-  for (let i = 0; i < 10; i++) {
-    await pressEnter(page);
-  }
-
+  await pressEnter(page, 10);
+  await paragraphs.nth(10).locator('v-line').click();
   await type(page, '## Heading 2');
+  await expect(paragraphs.nth(10).locator('.h2')).toContainText('Heading 2');
 
   const outlineViewer = peekView.locator('affine-outline-viewer');
+  const indicators = getIndicators(peekView);
+  await expect(indicators).toHaveCount(3);
   const outlineViewerBound = await outlineViewer.boundingBox();
   expect(outlineViewerBound).not.toBeNull();
 
-  const indicators = getIndicators(peekView);
-  await expect(indicators).toHaveCount(3);
   await expect(indicators.nth(0)).toBeVisible();
   await expect(indicators.nth(1)).toBeVisible();
   await expect(indicators.nth(2)).toBeVisible();
@@ -271,7 +277,6 @@ test('outline viewer should be useable in doc peek preview', async ({
     );
     await toggleButton.click();
 
-    await page.waitForTimeout(500);
     await expect(peekView).toBeHidden();
     await expect(viewer).toBeHidden();
     await expect(page.locator('affine-outline-panel')).toBeVisible();

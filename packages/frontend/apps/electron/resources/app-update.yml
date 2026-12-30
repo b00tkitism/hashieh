@@ -1,4 +1,3 @@
-owner: toeverything
-repo: AFFiNE
-provider: custom
-private: false
+provider: generic
+url: https://updates.invalid/betteraffine/
+updaterCacheDirName: betteraffine-updater
