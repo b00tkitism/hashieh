@@ -5,6 +5,15 @@ export const profileWrapper = style({
   display: 'flex',
   alignItems: 'flex-end',
   marginTop: '12px',
+  selectors: {
+    '&[data-compact="true"]': {
+      flexDirection: 'column',
+      alignItems: 'flex-start',
+      gap: '12px',
+      marginBlockEnd: '16px',
+      paddingInline: '12px',
+    },
+  },
 });
 
 export const labelWrapper = style({

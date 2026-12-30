@@ -65,7 +65,9 @@ export class EdgelessTextBlockComponent extends GfxBlockComponent<EdgelessTextBl
 
     const xywh = bound.serialize();
     if (xywh !== this.model.xywh) {
-      this.store.updateBlock(this.model, { xywh });
+      this.store.transactDerived(() =>
+        this.store.updateBlock(this.model, { xywh })
+      );
     }
   });
 
@@ -108,6 +110,8 @@ export class EdgelessTextBlockComponent extends GfxBlockComponent<EdgelessTextBl
       this.model.propsUpdated.subscribe(({ key }) => {
         this.updateComplete
           .then(() => {
+            // Undo and Redo bring back what this has cleared.
+            if (!this.store.history.isAfterAction) return;
             const command = this.std.command;
             const blockSelections = this.model.children.map(child =>
               this.std.selection.create(BlockSelection, {
@@ -115,28 +119,30 @@ export class EdgelessTextBlockComponent extends GfxBlockComponent<EdgelessTextBl
               })
             );
 
-            if (key === 'fontStyle') {
-              command.exec(formatBlockCommand, {
-                blockSelections,
-                styles: {
-                  italic: null,
-                },
-              });
-            } else if (key === 'color') {
-              command.exec(formatBlockCommand, {
-                blockSelections,
-                styles: {
-                  color: null,
-                },
-              });
-            } else if (key === 'fontWeight') {
-              command.exec(formatBlockCommand, {
-                blockSelections,
-                styles: {
-                  bold: null,
-                },
-              });
-            }
+            this.store.transactDerived(() => {
+              if (key === 'fontStyle') {
+                command.exec(formatBlockCommand, {
+                  blockSelections,
+                  styles: {
+                    italic: null,
+                  },
+                });
+              } else if (key === 'color') {
+                command.exec(formatBlockCommand, {
+                  blockSelections,
+                  styles: {
+                    color: null,
+                  },
+                });
+              } else if (key === 'fontWeight') {
+                command.exec(formatBlockCommand, {
+                  blockSelections,
+                  styles: {
+                    bold: null,
+                  },
+                });
+              }
+            });
           })
           .catch(console.error);
       })
@@ -233,7 +239,9 @@ export class EdgelessTextBlockComponent extends GfxBlockComponent<EdgelessTextBl
       // when IME finish container will crash to a small width, so
       // we set a max width to prevent this
       this._textContainer.style.width = `${composingWidth}px`;
-      this.model.props.hasMaxWidth = true;
+      this.store.transactDerived(() => {
+        this.model.props.hasMaxWidth = true;
+      });
       requestAnimationFrame(() => {
         this._textContainer.style.width = '';
       });

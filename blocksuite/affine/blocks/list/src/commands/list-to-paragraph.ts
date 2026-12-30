@@ -1,7 +1,8 @@
 import { ListBlockModel } from '@blocksuite/affine-model';
 import { focusTextModel } from '@blocksuite/affine-rich-text';
-import { matchModels } from '@blocksuite/affine-shared/utils';
+import { getChildrenFor, matchModels } from '@blocksuite/affine-shared/utils';
 import type { Command } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 export const listToParagraphCommand: Command<
   {
@@ -26,19 +27,18 @@ export const listToParagraphCommand: Command<
   const blockProps = {
     type: 'text' as const,
     text: model.text?.clone(),
-    children: model.children,
+    children: getChildrenFor(model, 'affine:paragraph'),
   };
   if (stopCapturing) std.store.captureSync();
-  doc.deleteBlock(model, {
-    deleteChildren: false,
-  });
-
   const listConvertedId = doc.addBlock(
     'affine:paragraph',
     blockProps,
     parent,
     index
   );
+  deleteReplacedBlocks(model, listConvertedId, {
+    deleteChildren: false,
+  });
   focusTextModel(std, listConvertedId);
   return next({ listConvertedId });
 };

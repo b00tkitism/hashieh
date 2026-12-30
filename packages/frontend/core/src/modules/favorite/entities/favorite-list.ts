@@ -9,7 +9,13 @@ import type { FavoriteRecord, FavoriteStore } from '../stores/favorite';
 export class FavoriteList extends Entity {
   list$ = this.store.watchFavorites();
   sortedList$ = this.list$.map(v =>
-    v.sort((a, b) => (a.index > b.index ? 1 : -1))
+    [...v].sort((a, b) => {
+      // Devices can apply concurrent inserts in either order. Tie-break by
+      // the stable record key without sorting the store's array in place.
+      if (a.index !== b.index) return a.index < b.index ? -1 : 1;
+      if (a.type !== b.type) return a.type < b.type ? -1 : 1;
+      return a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
+    })
   );
   isLoading$ = this.store.watchIsLoading();
 

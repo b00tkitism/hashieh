@@ -1,3 +1,4 @@
+import type { MembershipReview } from '@affine/realtime';
 import {
   Args,
   Context,
@@ -8,18 +9,15 @@ import {
   Resolver,
 } from '@nestjs/graphql';
 import { WorkspaceMemberStatus } from '@prisma/client';
-import { nanoid } from 'nanoid';
 
 import {
   ActionForbidden,
   AlreadyInSpace,
-  Cache,
   Config,
   EventBus,
   getRequestTrackerId,
   InvalidInvitation,
   InvitationAccountMismatch,
-  isValidCacheTtl,
   mapAnyError,
   MemberNotFoundInSpace,
   NoMoreSeat,
@@ -35,11 +33,12 @@ import {
   backendRuntimeErrorCode,
   BackendRuntimeProvider,
 } from '../../backend-runtime';
-import { containsUrlOrDomain } from '../../content-policy';
 import { PermissionAccess } from '../../permission';
 import { UserType } from '../../user';
 import { validators } from '../../utils/validators';
 import { getAbuseRequestSource, InviteQuotaAssertService } from '../abuse';
+import { WorkspaceInvitationLinks } from '../invitation-links';
+import { checkInvitationName } from '../invitation-policy';
 import { WorkspaceService } from '../service';
 import {
   InvitationType,
@@ -74,6 +73,8 @@ function aggregateTargetDomains(
 
 function seatUpdateError(error: unknown, workspaceId: string) {
   switch (backendRuntimeErrorCode(error)) {
+    case 'workspace_invitation_invalid':
+      return new InvalidInvitation();
     case 'seat_limit':
       return new NoMoreSeat({ spaceId: workspaceId });
     case 'seat_payment_pending':
@@ -92,7 +93,7 @@ function seatUpdateError(error: unknown, workspaceId: string) {
 @Resolver(() => WorkspaceType)
 export class WorkspaceInvitationResolver {
   constructor(
-    private readonly cache: Cache,
+    private readonly links: WorkspaceInvitationLinks,
     private readonly event: EventBus,
     private readonly url: URLHelper,
     private readonly ac: PermissionAccess,
@@ -104,12 +105,9 @@ export class WorkspaceInvitationResolver {
   ) {}
 
   private async assertWorkspaceNameCanInvite(workspaceId: string) {
-    const name = await this.workspaceService.getWorkspaceName(workspaceId);
-    if (containsUrlOrDomain(name)) {
-      throw new ActionForbidden(
-        'Workspace names containing links or domains cannot be used to invite members.'
-      );
-    }
+    return checkInvitationName(
+      await this.workspaceService.getWorkspaceName(workspaceId)
+    );
   }
 
   @Mutation(() => [InviteResult])
@@ -119,11 +117,27 @@ export class WorkspaceInvitationResolver {
     @Args('workspaceId') workspaceId: string,
     @Args({ name: 'emails', type: () => [String] }) emails: string[]
   ): Promise<InviteResult[]> {
+    return this.sendInvitations(me, context.req, workspaceId, emails);
+  }
+
+  async sendInvitations(
+    me: CurrentUser,
+    req: GraphqlContext['req'],
+    workspaceId: string,
+    emails: string[],
+    membershipReview?: MembershipReview
+  ): Promise<InviteResult[]> {
     await this.ac
       .user(me.id)
       .workspace(workspaceId)
       .assert('Workspace.Users.Manage');
-    await this.assertWorkspaceNameCanInvite(workspaceId);
+    const name = await this.assertWorkspaceNameCanInvite(workspaceId);
+    if (
+      membershipReview &&
+      membershipReview.workspaceName !== null &&
+      membershipReview.workspaceName !== name
+    )
+      return [];
 
     if (emails.length > 512) {
       throw new TooManyRequest();
@@ -173,16 +187,17 @@ export class WorkspaceInvitationResolver {
     const admission = await this.inviteQuota.assertWorkspaceInviteQuota({
       actorUserId: me.id,
       workspaceId,
-      requestId: getRequestTrackerId(context.req),
+      requestId: getRequestTrackerId(req),
       targetCount: candidates.length,
       targetDomains: aggregateTargetDomains(candidates),
-      source: getAbuseRequestSource(context.req, this.config),
+      source: getAbuseRequestSource(req, this.config),
     });
     const successfulCandidates: InviteCandidate[] = [];
     let reservationSettled = false;
 
     try {
       const seatDecision = await this.runtime.reserveWorkspaceSeatsV1({
+        ...(membershipReview && { membershipReview }),
         workspaceId,
         actorUserId: me.id,
         targets: candidates.map(candidate => ({
@@ -247,6 +262,7 @@ export class WorkspaceInvitationResolver {
 
     this.event.emit('workspace.members.updated', {
       workspaceId,
+      affectedUserId: null,
     });
 
     return results;
@@ -265,18 +281,17 @@ export class WorkspaceInvitationResolver {
       .workspace(workspace.id)
       .assert('Workspace.Users.Manage');
 
-    const cacheId = `workspace:inviteLink:${workspace.id}`;
-    const id = await this.cache.get<{ inviteId: string }>(cacheId);
-    if (id) {
-      const expireTime = await this.cache.ttl(cacheId);
-      if (isValidCacheTtl(expireTime)) {
-        return {
-          link: this.url.link(`/invite/${id.inviteId}`),
-          expireTime: new Date(Date.now() + expireTime * 1000), // Convert seconds to milliseconds
-        };
+    const invite = await this.links.current(workspace.id);
+    await this.ac
+      .user(user.id)
+      .workspace(workspace.id)
+      .assert('Workspace.Users.Manage');
+    return (
+      invite && {
+        link: this.url.link(`/invite/${invite.inviteId}`),
+        expireTime: new Date(invite.expiresAtMs),
       }
-    }
-    return null;
+    );
   }
 
   @Mutation(() => InviteLink)
@@ -294,33 +309,8 @@ export class WorkspaceInvitationResolver {
       actorUserId: user.id,
       workspaceId,
     });
-    await this.assertWorkspaceNameCanInvite(workspaceId);
-
-    const cacheWorkspaceId = `workspace:inviteLink:${workspaceId}`;
-    const invite = await this.cache.get<{ inviteId: string }>(cacheWorkspaceId);
-    if (typeof invite?.inviteId === 'string') {
-      const expireTime = await this.cache.ttl(cacheWorkspaceId);
-      if (isValidCacheTtl(expireTime)) {
-        return {
-          link: this.url.link(`/invite/${invite.inviteId}`),
-          expireTime: new Date(Date.now() + expireTime * 1000), // Convert seconds to milliseconds
-        };
-      }
-    }
-
-    const inviteId = nanoid();
-    const cacheInviteId = `workspace:inviteLinkId:${inviteId}`;
-    await this.cache.set(cacheWorkspaceId, { inviteId }, { ttl: expireTime });
-    await this.cache.set(
-      cacheInviteId,
-      { workspaceId, inviterUserId: user.id },
-      { ttl: expireTime }
-    );
-    this.event.emit('workspace.invite_link.created', { workspaceId });
-    return {
-      link: this.url.link(`/invite/${inviteId}`),
-      expireTime: new Date(Date.now() + expireTime),
-    };
+    const name = await this.assertWorkspaceNameCanInvite(workspaceId);
+    return this.links.ensure(user.id, workspaceId, expireTime, name);
   }
 
   @Mutation(() => Boolean)
@@ -333,14 +323,7 @@ export class WorkspaceInvitationResolver {
       .workspace(workspaceId)
       .assert('Workspace.Users.Manage');
 
-    const cacheId = `workspace:inviteLink:${workspaceId}`;
-    const invite = await this.cache.get<{ inviteId: string }>(cacheId);
-    const deleted = await this.cache.delete(cacheId);
-    if (invite?.inviteId) {
-      await this.cache.delete(`workspace:inviteLinkId:${invite.inviteId}`);
-    }
-    this.event.emit('workspace.invite_link.revoked', { workspaceId });
-    return deleted;
+    return this.links.disable(user.id, workspaceId);
   }
 
   @Mutation(() => Boolean)
@@ -349,6 +332,15 @@ export class WorkspaceInvitationResolver {
     @Args('workspaceId') workspaceId: string,
     @Args('userId') userId: string
   ) {
+    return this.approveRequest(me, workspaceId, userId);
+  }
+
+  async approveRequest(
+    me: CurrentUser,
+    workspaceId: string,
+    userId: string,
+    membershipReview?: MembershipReview
+  ) {
     await this.ac
       .user(me.id)
       .workspace(workspaceId)
@@ -356,6 +348,8 @@ export class WorkspaceInvitationResolver {
 
     const role = await this.models.workspaceUser.get(workspaceId, userId);
 
+    if (membershipReview && role?.status !== WorkspaceMemberStatus.UnderReview)
+      return false;
     if (role) {
       if (role.status === WorkspaceMemberStatus.UnderReview) {
         try {
@@ -364,6 +358,7 @@ export class WorkspaceInvitationResolver {
             actorUserId: me.id,
             targetUserId: userId,
             requireManagePermission: true,
+            ...(membershipReview && { membershipReview }),
           });
         } catch (error) {
           throw seatUpdateError(error, workspaceId);
@@ -371,6 +366,7 @@ export class WorkspaceInvitationResolver {
 
         this.event.emit('workspace.members.updated', {
           workspaceId,
+          affectedUserId: userId,
         });
 
         await this.workspaceService.sendReviewApprovedNotification(
@@ -442,10 +438,7 @@ export class WorkspaceInvitationResolver {
       return true;
     }
 
-    const invitation = await this.cache.get<{
-      workspaceId: string;
-      inviterUserId: string;
-    }>(`workspace:inviteLinkId:${inviteId}`);
+    const invitation = await this.links.resolve(inviteId);
     if (!invitation) {
       throw new InvalidInvitation();
     }
@@ -453,25 +446,39 @@ export class WorkspaceInvitationResolver {
     const { workspaceId, inviterUserId } = invitation;
     const existing = await this.models.workspaceUser.get(workspaceId, user.id);
     if (!existing) {
-      await this.acceptInvitationByLink(user, workspaceId, inviterUserId);
+      await this.acceptInvitationByLink(
+        user,
+        workspaceId,
+        inviterUserId,
+        inviteId
+      );
     } else if (existing.status === WorkspaceMemberStatus.Pending) {
-      await this.acceptInvitationByEmail(existing);
+      await this.acceptInvitationByEmail(existing, inviteId);
     } else {
       throw new AlreadyInSpace({ spaceId: workspaceId });
     }
     return true;
   }
 
-  private async acceptInvitationByEmail(role: WorkspaceUserCompat) {
-    await this.runtime.activateWorkspaceSeatV1({
-      workspaceId: role.workspaceId,
-      actorUserId: role.userId,
-      targetUserId: role.userId,
-      requireManagePermission: false,
-    });
+  private async acceptInvitationByEmail(
+    role: WorkspaceUserCompat,
+    inviteLinkId?: string
+  ) {
+    await this.runtime
+      .activateWorkspaceSeatV1({
+        workspaceId: role.workspaceId,
+        actorUserId: role.userId,
+        targetUserId: role.userId,
+        requireManagePermission: false,
+        inviteLinkId,
+      })
+      .catch(error => {
+        throw seatUpdateError(error, role.workspaceId);
+      });
 
     this.event.emit('workspace.members.updated', {
       workspaceId: role.workspaceId,
+      affectedUserId: role.userId,
     });
 
     await this.workspaceService.sendInvitationAcceptedNotification(
@@ -484,18 +491,24 @@ export class WorkspaceInvitationResolver {
   private async acceptInvitationByLink(
     user: CurrentUser,
     workspaceId: string,
-    inviterId: string
+    inviterId: string,
+    inviteLinkId: string
   ) {
     let inviter = await this.models.user.getPublicUser(inviterId);
     if (!inviter) {
       inviter = await this.models.workspaceUser.getOwner(workspaceId);
     }
 
-    const reserved = await this.runtime.reserveWorkspaceReviewSeatV1({
-      workspaceId,
-      targetUserId: user.id,
-      inviterUserId: inviter.id,
-    });
+    const reserved = await this.runtime
+      .reserveWorkspaceReviewSeatV1({
+        workspaceId,
+        targetUserId: user.id,
+        inviterUserId: inviter.id,
+        inviteLinkId,
+      })
+      .catch(error => {
+        throw seatUpdateError(error, workspaceId);
+      });
     if (!reserved) throw new NoMoreSeat({ spaceId: workspaceId });
     const role = await this.models.workspaceUser.get(workspaceId, user.id);
     if (!role) {
@@ -503,6 +516,9 @@ export class WorkspaceInvitationResolver {
     }
 
     await this.workspaceService.sendReviewRequestNotification(role.id);
-    this.event.emit('workspace.members.updated', { workspaceId });
+    this.event.emit('workspace.members.updated', {
+      workspaceId,
+      affectedUserId: user.id,
+    });
   }
 }

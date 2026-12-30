@@ -5,6 +5,7 @@ import {
 } from '@blocksuite/affine-components/context-menu';
 import { DeleteIcon, ExpandFullIcon } from '@blocksuite/icons/lit';
 
+import { dataViewMenuGroups } from '../../../core/action-menu.js';
 import type { SingleView } from '../../../core/index.js';
 import type { MobileTableViewUILogic } from './table-view-ui-logic.js';
 
@@ -14,7 +15,14 @@ export const popMobileRowMenu = (
   tableViewLogic: MobileTableViewUILogic,
   view: SingleView
 ) => {
+  const selection = tableViewLogic.selection$.peek();
   popFilterableSimpleMenu(target, [
+    ...dataViewMenuGroups({
+      view,
+      rowId,
+      selectedRowIds: [rowId],
+      current: () => tableViewLogic.selection$.peek() === selection,
+    }),
     menu.group({
       items: [
         menu.action({

@@ -37,6 +37,9 @@ const compareList = <T>(
     const a = listA[i];
     const b = listB[i];
     if (a == null || b == null) {
+      if (a != null) return Compare.LT;
+      if (b != null) return Compare.GT;
+      i++;
       continue;
     }
     const result = compare(a, b);
@@ -135,6 +138,8 @@ const compareTag = (type: DataTypeOf<typeof t.tag>, a: unknown, b: unknown) => {
 };
 
 const compare = (type: TypeInstance, a: unknown, b: unknown): CompareType => {
+  // A tie on an empty key must still compare the next sort key.
+  if ((a == null && b == null) || Object.is(a, b)) return 0;
   if (typeSystem.unify(type, t.richText.instance())) {
     return compareString(a?.toString(), b?.toString());
   }

@@ -6,7 +6,12 @@ import {
   NoteBlockModel,
 } from '@blocksuite/affine-model';
 import { Bound } from '@blocksuite/global/gfx';
-import { GfxControllerIdentifier, type GfxModel } from '@blocksuite/std/gfx';
+import {
+  GfxControllerIdentifier,
+  type GfxModel,
+  GfxViewInteractionIdentifier,
+  isGfxGroupCompatibleModel,
+} from '@blocksuite/std/gfx';
 import chunk from 'lodash-es/chunk';
 
 const ALIGN_HEIGHT = 200;
@@ -43,7 +48,20 @@ export const autoResizeElementsCommand: Command = (ctx, next) => {
   const elements = gfx.selection.selectedElements;
   const { updateElement } = ctx.std.get(EdgelessCRUDIdentifier);
   if (elements && updateElement) {
-    autoResizeElements(elements, updateElement, updateBlock);
+    const isFixed = (model: GfxModel) =>
+      !!ctx.std
+        .getOptional(
+          GfxViewInteractionIdentifier(
+            'type' in model ? model.type : model.flavour
+          )
+        )
+        ?.keepsSize?.(model);
+    // Resizing a group or frame resizes what it contains.
+    const keepsSize = (model: GfxModel) =>
+      isFixed(model) ||
+      (isGfxGroupCompatibleModel(model) &&
+        model.descendantElements.some(isFixed));
+    autoResizeElements(elements, keepsSize, updateElement, updateBlock);
   }
   next();
 };
@@ -102,6 +120,7 @@ function autoArrangeElements(
 
 function autoResizeElements(
   elements: GfxModel[],
+  keepsSize: (model: GfxModel) => boolean,
   updateElement: (id: string, props: Record<string, unknown>) => void,
   updateBlock: (
     model: BlockModel,
@@ -112,7 +131,8 @@ function autoResizeElements(
   elements.forEach(ele => {
     if (
       ele instanceof ConnectorElementModel ||
-      ele instanceof MindmapElementModel
+      ele instanceof MindmapElementModel ||
+      keepsSize(ele)
     ) {
       return;
     }

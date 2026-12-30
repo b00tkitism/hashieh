@@ -108,3 +108,29 @@ globalStyle(`${content} > ai-chat-content`, {
   minHeight: 0,
   width: '100%',
 });
+
+globalStyle(`${root}[data-chat-surface=mobile] ${header}`, {
+  flexWrap: 'wrap',
+  gap: 8,
+  minWidth: 0,
+});
+
+for (const selector of [
+  '.chat-toolbar-icon',
+  '.chat-panel-send',
+  '.chat-panel-stop',
+  '.ai-chat-add-context',
+  '.chat-input-preference-trigger',
+  '.chat-quote-close',
+  '.tab-select',
+  '.tab-close',
+]) {
+  globalStyle(`${root}[data-chat-surface=mobile] ${selector}`, {
+    minWidth: 44,
+    minHeight: 44,
+  });
+}
+
+globalStyle(`${root}[data-chat-surface=mobile] .chat-selection-quote`, {
+  paddingInlineEnd: 48,
+});

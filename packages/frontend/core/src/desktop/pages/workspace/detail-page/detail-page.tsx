@@ -1,6 +1,6 @@
 import { Scrollable } from '@affine/component';
 import { PageDetailLoading } from '@affine/component/page-detail-skeleton';
-import { AIAppEvents, type AIChatParams } from '@affine/core/blocksuite/ai';
+import { bindChatRequestTarget } from '@affine/core/blocksuite/ai/provider/chat-request-routing';
 import type { AffineEditorContainer } from '@affine/core/blocksuite/block-suite-editor';
 import { EditorOutlineViewer } from '@affine/core/blocksuite/outline-viewer';
 import { AffineErrorBoundary } from '@affine/core/components/affine/affine-error-boundary';
@@ -36,6 +36,7 @@ import { WorkspaceService } from '@affine/core/modules/workspace';
 import { isNewTabTrigger } from '@affine/core/utils';
 import { ServerFeature } from '@affine/graphql';
 import track from '@affine/track';
+import { PluginDocument } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { focusBlockEnd } from '@blocksuite/affine/shared/commands';
@@ -60,7 +61,6 @@ import clsx from 'clsx';
 import { nanoid } from 'nanoid';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import type { Subscription } from 'rxjs';
 
 import { PageNotFound } from '../../404';
 import * as styles from './detail-page.css';
@@ -72,6 +72,7 @@ import { EditorChatPanel } from './tabs/chat';
 import { EditorFramePanel } from './tabs/frame';
 import { EditorJournalPanel } from './tabs/journal';
 import { EditorOutlinePanel } from './tabs/outline';
+import { PluginSidebarTabs } from './tabs/plugins';
 
 const DetailPageImpl = memo(function DetailPageImpl() {
   const {
@@ -97,7 +98,6 @@ const DetailPageImpl = memo(function DetailPageImpl() {
   const doc = docService.doc;
 
   const mode = useLiveData(editor.mode$);
-  const activeSidebarTab = useLiveData(view.activeSidebarTab$);
 
   const isInTrash = useLiveData(doc.meta$.map(meta => meta.trash));
   const editorContainer = useLiveData(editor.editorContainer$);
@@ -136,18 +136,25 @@ const DetailPageImpl = memo(function DetailPageImpl() {
   }, [editorContainer, isActiveView, setActiveBlockSuiteEditor]);
 
   useEffect(() => {
-    const disposables: Subscription[] = [];
-    const openHandler = (params: AIChatParams | null) => {
-      if (!params) {
-        return;
-      }
-      workbench.openSidebar();
-      view.activeSidebarTab('chat');
-    };
-    disposables.push(AIAppEvents.requestOpenWithChat.subscribe(openHandler));
-    disposables.push(AIAppEvents.requestSendWithChat.subscribe(openHandler));
-    return () => disposables.forEach(d => d.unsubscribe());
-  }, [activeSidebarTab, view, workbench]);
+    if (!isActiveView || !enableAI || isInTrash) return;
+    return bindChatRequestTarget(
+      () => editorContainer?.host,
+      () => {
+        workbench.openSidebar();
+        view.activeSidebarTab('chat');
+      },
+      editorContainer?.updateComplete
+    );
+  }, [
+    doc.id,
+    editorContainer,
+    enableAI,
+    isActiveView,
+    isInTrash,
+    mode,
+    view,
+    workbench,
+  ]);
 
   useEffect(() => {
     if (isActiveView) {
@@ -336,6 +343,14 @@ const DetailPageImpl = memo(function DetailPageImpl() {
         />
       </ViewHeader>
       <ViewBody>
+        {isActiveView && (
+          <PluginDocument
+            workspace={workspace}
+            id={doc.id}
+            readonly={readonly}
+            reason={isInTrash ? 'trash' : canEdit ? 'user-mode' : 'permission'}
+          />
+        )}
         <div
           className={styles.mainContainer}
           data-dynamic-top-border={BUILD_CONFIG.isElectron}
@@ -475,13 +490,16 @@ export const Component = () => {
   const canAccess = useGuard('Doc_Read', pageId ?? '');
 
   return pageId ? (
-    <DetailPageWrapper
-      pageId={pageId}
-      canAccess={canAccess}
-      skeleton={<PageDetailLoading />}
-      notFound={<PageNotFound noPermission />}
-    >
-      <DetailPageImpl />
-    </DetailPageWrapper>
+    <>
+      <DetailPageWrapper
+        pageId={pageId}
+        canAccess={canAccess}
+        skeleton={<PageDetailLoading />}
+        notFound={<PageNotFound noPermission />}
+      >
+        <DetailPageImpl />
+      </DetailPageWrapper>
+      <PluginSidebarTabs pageId={pageId} canAccess={canAccess} />
+    </>
   ) : null;
 };

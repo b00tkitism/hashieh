@@ -4,6 +4,7 @@ import {
   DocExplorerContext,
 } from '@affine/core/components/explorer/context';
 import { useExplorerDisplayPreference } from '@affine/core/components/explorer/display-preference';
+import { useAllDocsExtensions } from '@affine/core/components/explorer/docs-view/all-docs';
 import { DocsExplorer } from '@affine/core/components/explorer/docs-view/docs-list';
 import type { ExplorerDisplayPreference } from '@affine/core/components/explorer/types';
 import { Filters } from '@affine/core/components/filter';
@@ -19,6 +20,7 @@ import { useLiveData, useService } from '@toeverything/infra';
 import { useCallback, useEffect, useState } from 'react';
 
 import {
+  useIsActiveView,
   ViewBody,
   ViewHeader,
   ViewIcon,
@@ -282,8 +284,10 @@ export const AllPage = () => {
     [setDisplayPreference]
   );
 
+  const active = useIsActiveView();
+  const extensions = useAllDocsExtensions(explorerContextValue, active);
   return (
-    <DocExplorerContext.Provider value={explorerContextValue}>
+    <DocExplorerContext.Provider value={extensions.value}>
       <ViewTitle title={t['All pages']()} />
       <ViewIcon icon="allDocs" />
       <ViewHeader>
@@ -329,6 +333,7 @@ export const AllPage = () => {
               </div>
             )}
           </div>
+          {extensions.toolbar}
           <div className={styles.scrollArea}>
             <DocsExplorer />
           </div>

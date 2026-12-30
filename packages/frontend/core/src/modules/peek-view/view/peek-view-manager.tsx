@@ -27,12 +27,21 @@ function renderPeekView({ info }: ActivePeekView, animating?: boolean) {
     return toReactNode(info.template);
   }
   if (info.type === 'doc') {
-    return <DocPeekPreview docRef={info.docRef} animating={animating} />;
+    return (
+      <DocPeekPreview
+        key={info.previewRequestId}
+        previewRequestId={info.previewRequestId}
+        docRef={info.docRef}
+        animating={animating}
+      />
+    );
   }
 
   if (info.type === 'attachment' && info.docRef.blockIds?.[0]) {
     return (
       <AttachmentPreviewPeekView
+        key={info.previewRequestId}
+        previewRequestId={info.previewRequestId}
         docId={info.docRef.docId}
         blockId={info.docRef.blockIds?.[0]}
       />
@@ -42,6 +51,8 @@ function renderPeekView({ info }: ActivePeekView, animating?: boolean) {
   if (info.type === 'image' && info.docRef.blockIds?.[0]) {
     return (
       <ImagePreviewPeekView
+        key={info.previewRequestId}
+        previewRequestId={info.previewRequestId}
         docId={info.docRef.docId}
         blockId={info.docRef.blockIds?.[0]}
       />
@@ -65,6 +76,7 @@ const renderControls = ({ info }: ActivePeekView) => {
   }
 
   if (info.type === 'attachment') {
+    if (info.previewRequestId) return <DefaultPeekViewControls />;
     return <AttachmentPeekViewControls docRef={info.docRef} />;
   }
 
@@ -94,6 +106,11 @@ const getRendererProps = (
   const controls = renderControls(activePeekView);
   return {
     children: preview,
+    label:
+      activePeekView.info.type === 'template' ||
+      activePeekView.info.type === 'doc'
+        ? activePeekView.info.previewLabel
+        : undefined,
     controls,
     target:
       activePeekView?.target.element instanceof HTMLElement

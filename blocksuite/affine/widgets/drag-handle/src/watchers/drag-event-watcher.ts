@@ -34,6 +34,7 @@ import {
   getBlockComponentsExcludeSubtrees,
   getRectByBlockComponent,
   getScrollContainer,
+  isRightToLeft,
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import {
@@ -69,6 +70,7 @@ import {
   Slice,
   type SliceSnapshot,
   toDraftModel,
+  transferHooks,
 } from '@blocksuite/store';
 import groupBy from 'lodash-es/groupBy';
 import last from 'lodash-es/last';
@@ -215,7 +217,9 @@ export class DragEventWatcher {
     const scale = this.widget.scale.peek();
     let result: DropResult | null = null;
 
-    if (edge === 'right' && matchModels(dropModel, [ListBlockModel])) {
+    const isRTL = isRightToLeft(dropBlock);
+    const isAtLineEnd = edge === (isRTL ? 'left' : 'right');
+    if (isAtLineEnd && matchModels(dropModel, [ListBlockModel])) {
       const domRect = getRectByBlockComponent(dropBlock);
       const placement = 'in';
 
@@ -225,7 +229,7 @@ export class DragEventWatcher {
         )
       ) {
         const rect = Rect.fromLWTH(
-          domRect.left + BLOCK_CHILDREN_CONTAINER_PADDING_LEFT,
+          domRect.left + (isRTL ? 0 : BLOCK_CHILDREN_CONTAINER_PADDING_LEFT),
           domRect.width - BLOCK_CHILDREN_CONTAINER_PADDING_LEFT,
           domRect.top + domRect.height,
           3 * scale
@@ -539,7 +543,14 @@ export class DragEventWatcher {
 
     const store = this.std.store;
     const schema = store.schema;
-    const model = result.modelState.model;
+    const target = result.modelState.model;
+    // Not between a block and its mirror.
+    const model =
+      result.placement === 'before'
+        ? (store.getMirror(target) ?? target)
+        : result.placement === 'after'
+          ? store.getAnchor(target)
+          : target;
     const parent =
       result.placement === 'in' ? model : this.std.store.getParent(model)!;
     const index =
@@ -1435,6 +1446,7 @@ export class DragEventWatcher {
       reorderList(std),
       surfaceRefToEmbed(std),
       cardStyleUpdater(std),
+      ...transferHooks.snapshots,
     ];
 
     if (selectedIds) {

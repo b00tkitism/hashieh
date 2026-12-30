@@ -30,6 +30,9 @@ export const BlockSchema = z.object({
     parent: ParentSchema,
     children: ContentSchema,
     isFlatData: z.boolean().optional(),
+    lazyDefaults: z.boolean().optional(),
+    mirror: FlavourSchema.optional(),
+    frames: z.array(z.enum(['text', 'children'])).optional(),
     props: z
       .function()
       .args(z.custom<InternalPrimitives>())
@@ -60,6 +63,24 @@ export function defineBlockSchema<
     parent?: string[];
     children?: string[];
     isFlatData?: boolean;
+    /**
+     * Supply missing props from the defaults on read, and never write them to
+     * the document. Without this, opening a block that predates a prop writes
+     * its default, which can replace the value another client has set.
+     */
+    lazyDefaults?: boolean;
+    /**
+     * The flavour of a parent that can hold a copy of this block's text, for
+     * clients that do not know this block. While it does, the two are one block
+     * for the user. See `Store.getMirror`.
+     */
+    mirror?: string;
+    /**
+     * What this block shows of its mirror, so that it belongs to this block.
+     * - `text`: the user edits it there, and it need not be a copy.
+     * - `children`: the other children. They move and go with this block.
+     */
+    frames?: ('text' | 'children')[];
   }>,
   Model extends BlockModel<Props>,
   Transformer extends BaseBlockTransformer<Props>,
@@ -92,6 +113,9 @@ export function defineBlockSchema({
     parent?: string[];
     children?: string[];
     isFlatData?: boolean;
+    lazyDefaults?: boolean;
+    mirror?: string;
+    frames?: ('text' | 'children')[];
   };
   props?: (internalPrimitives: InternalPrimitives) => Record<string, unknown>;
   toModel?: () => BlockModel;
@@ -109,6 +133,9 @@ export function defineBlockSchema({
       props,
       toModel,
       isFlatData: metadata.isFlatData,
+      lazyDefaults: metadata.lazyDefaults,
+      mirror: metadata.mirror,
+      frames: metadata.frames,
     },
     transformer,
   } satisfies z.infer<typeof BlockSchema>;

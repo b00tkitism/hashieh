@@ -167,6 +167,13 @@ export type AIChatNavigationRequest = {
   resetTabs: true;
 };
 
+/** Something that Retry sends together with the unanswered question. */
+export type AIChatRetrySource = {
+  readonly key: string;
+  readonly kind: 'doc' | 'tag' | 'collection' | 'file' | 'favorite';
+  readonly name: string;
+};
+
 export type AIChatSnapshot = {
   scope: AIChatScope;
   readiness: 'initializing' | 'ready' | 'unavailable';
@@ -180,6 +187,22 @@ export type AIChatSnapshot = {
   error: Error | null;
   composer: AIChatComposerState;
   navigationRequest: AIChatNavigationRequest | null;
+  /** Undefined when no question waits for Retry with its own sources. */
+  retrySources?: readonly AIChatRetrySource[];
+  /**
+   * What the composer still holds of the question the server is answering now.
+   * The next question must not get it, unless this answer fails.
+   */
+  sentItems?: readonly AIChatScopeSelector[];
+  /**
+   * Text of a stopped question that could not be kept in chat (older server or
+   * expired/refused submission) and must be restored back into the composer.
+   */
+  restoredInput?: {
+    readonly id: string;
+    readonly text: string;
+    readonly docId?: string;
+  };
   uiPolicy: {
     showDraftTab: boolean;
     canCreateNewSession: boolean;

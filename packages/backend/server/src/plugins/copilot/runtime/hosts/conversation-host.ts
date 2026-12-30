@@ -1,12 +1,17 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ZodError } from 'zod';
 
 import {
+  BadRequest,
   CopilotMessageNotFound,
   CopilotSelectedSourcesLimitExceeded,
   CopilotSessionNotFound,
   Mutex,
+  TooManyRequest,
+  UserFriendlyError,
 } from '../../../../base';
 import { BackendRuntimeProvider } from '../../../../core/backend-runtime';
+import { EPHEMERAL_SESSION_ACTIONS } from '../../../../models';
 import { CopilotAccessService, type CopilotScopeMode } from '../../access';
 import { CompatSubmissionStore } from '../../compat/submission-store';
 import { ConversationPolicy } from '../../conversation/policy';
@@ -57,12 +62,21 @@ export class ConversationHost {
   private async assertSessionAccess(
     userId: string,
     sessionId: string,
-    knownSession?: ChatSession
+    knownSession?: ChatSession,
+    ephemeral = false
   ): Promise<{ session: ChatSession; mode: CopilotScopeMode }> {
-    const scope =
-      knownSession?.config ??
-      (await this.sessions.getOwnedScope(sessionId, userId));
+    const owned = knownSession
+      ? undefined
+      : await this.sessions.getOwnedScope(sessionId, userId);
+    const scope = knownSession?.config ?? owned;
     if (!scope) throw new CopilotSessionNotFound();
+    // A session made for one request is not a chat, nor the other way round.
+    if (
+      owned &&
+      EPHEMERAL_SESSION_ACTIONS.includes(owned.promptAction ?? '') !== ephemeral
+    ) {
+      throw new CopilotSessionNotFound();
+    }
     const { workspaceId } = scope;
     const mode = await this.access.sessionResource(
       { userId, workspaceId, action: 'Workspace.Copilot' },
@@ -122,7 +136,7 @@ export class ConversationHost {
       (Array.isArray(rawPreferred) && rawPreferred.length > 0);
     if (mode === 'personal') {
       if (hasWorkspaceContext) {
-        throw new BadRequestException(
+        throw new BadRequest(
           "Local workspaces don't support attachments or references."
         );
       }
@@ -159,7 +173,7 @@ export class ConversationHost {
             session
           );
           if (access.mode !== 'canonical') {
-            throw new BadRequestException(
+            throw new BadRequest(
               "Local workspaces don't support attachments or references."
             );
           }
@@ -173,7 +187,7 @@ export class ConversationHost {
         session
       );
       if (access.mode !== 'canonical') {
-        throw new BadRequestException(
+        throw new BadRequest(
           "Local workspaces don't support attachments or references."
         );
       }
@@ -331,7 +345,8 @@ export class ConversationHost {
     sessionId: string,
     messageId?: string,
     retry = false,
-    mode: CopilotScopeMode = 'canonical'
+    mode: CopilotScopeMode = 'canonical',
+    uncharged = false
   ): Promise<AppendedSessionMessage> {
     const quotaBackedRoutesAllowed = () => this.policy.hasQuota(userId);
 
@@ -435,26 +450,31 @@ export class ConversationHost {
     );
 
     await this.assertSessionAccess(userId, sessionId, session);
-    const turn = await this.sessions.appendTurn({
-      sessionId,
-      userId: session.config.userId,
-      workspaceId: session.config.workspaceId,
-      personal: mode === 'personal',
-      compatSubmissionId: messageId,
-      focus: prepared.focus,
-      artifacts: prepared.artifacts,
-      turn: {
-        conversationId: sessionId,
-        role: 'user',
-        content: submission.content ?? '',
-        attachments: submission.attachments ?? [],
-        metadata: prepared.metadata,
-        scopeSnapshot: prepared.scopeSnapshot,
-        renderTrace: [],
-        toolEvents: [],
-        createdAt: submission.createdAt,
+    const turn = await this.sessions.acceptSubmission(
+      {
+        sessionId,
+        userId: session.config.userId,
+        workspaceId: session.config.workspaceId,
+        personal: mode === 'personal',
+        compatSubmissionId: messageId,
+        uncharged,
+        focus: prepared.focus,
+        artifacts: prepared.artifacts,
+        turn: {
+          conversationId: sessionId,
+          role: 'user',
+          content: submission.content ?? '',
+          attachments: submission.attachments ?? [],
+          metadata: prepared.metadata,
+          scopeSnapshot: prepared.scopeSnapshot,
+          renderTrace: [],
+          toolEvents: [],
+          // Not when it was written: the answer that it ends is saved later.
+          createdAt: new Date(),
+        },
       },
-    });
+      async () => !!(await this.submissions.get(messageId, userId))
+    );
 
     await this.submissions.markAccepted(messageId, userId, {
       sessionId,
@@ -467,20 +487,198 @@ export class ConversationHost {
     };
   }
 
+  /**
+   * Persists a submitted user message into its chat without starting an answer,
+   * running document embeddings, or invoking any AI provider.
+   */
+  async keepMessage(
+    userId: string,
+    sessionId: string,
+    messageId: string
+  ): Promise<
+    | { status: 'kept'; isLatestTurn: boolean; wasNewlyAccepted: boolean }
+    | { status: 'missing' | 'gone' }
+  > {
+    if (`${sessionId}${messageId}`.includes('\0')) {
+      throw new BadRequest('Invalid chat or message.');
+    }
+    let session: ChatSession;
+    let mode: CopilotScopeMode;
+    try {
+      const access = await this.assertSessionAccess(
+        userId,
+        sessionId,
+        undefined,
+        false
+      );
+      session = access.session;
+      mode = access.mode;
+    } catch (error) {
+      if (error instanceof CopilotSessionNotFound) {
+        return { status: 'missing' };
+      }
+      throw error;
+    }
+    if (session.config.promptAction) {
+      return { status: 'missing' };
+    }
+
+    const existingResult = async (turn: Turn) => ({
+      status: 'kept' as const,
+      wasNewlyAccepted: false,
+      isLatestTurn: await this.sessions.isLatestTurn(
+        sessionId,
+        userId,
+        session.config.workspaceId,
+        turn.id
+      ),
+    });
+
+    try {
+      const acceptedTurn = await this.loadAcceptedTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (acceptedTurn) {
+        return await existingResult(acceptedTurn);
+      }
+
+      const durableBeforeLock = await this.loadDurableTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (durableBeforeLock) {
+        return await existingResult(durableBeforeLock);
+      }
+
+      await using lock = await this.mutex.acquire(
+        `copilot:submission:${messageId}`
+      );
+      if (!lock) {
+        throw new TooManyRequest('Server is busy');
+      }
+
+      const acceptedAfterLock = await this.loadAcceptedTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (acceptedAfterLock) {
+        return await existingResult(acceptedAfterLock);
+      }
+
+      const durableTurn = await this.loadDurableTurn(
+        session,
+        userId,
+        sessionId,
+        messageId,
+        false,
+        mode
+      );
+      if (durableTurn) {
+        return await existingResult(durableTurn);
+      }
+
+      const submission = await this.submissions.get(messageId, userId);
+      if (
+        !submission ||
+        submission.userId !== userId ||
+        submission.sessionId !== sessionId ||
+        submission.workspaceId !== session.config.workspaceId
+      ) {
+        return { status: 'gone' };
+      }
+
+      const prepared = await this.prepareMessageState(
+        session,
+        submission.params ?? {},
+        submission.attachments ?? [],
+        mode
+      );
+
+      await this.assertSessionAccess(userId, sessionId, session);
+      const { turn, created, isLatestTurn } =
+        await this.sessions.keepSubmission(
+          {
+            sessionId,
+            userId: session.config.userId,
+            workspaceId: session.config.workspaceId,
+            personal: mode === 'personal',
+            compatSubmissionId: messageId,
+            uncharged: false,
+            focus: prepared.focus,
+            artifacts: prepared.artifacts,
+            turn: {
+              conversationId: sessionId,
+              role: 'user',
+              content: submission.content ?? '',
+              attachments: submission.attachments ?? [],
+              metadata: prepared.metadata,
+              scopeSnapshot: prepared.scopeSnapshot,
+              renderTrace: [],
+              toolEvents: [],
+              createdAt: new Date(),
+            },
+          },
+          async () => !!(await this.submissions.get(messageId, userId))
+        );
+
+      await this.submissions.markAccepted(messageId, userId, {
+        sessionId,
+        turnId: turn.id ?? '',
+      });
+      return { status: 'kept', isLatestTurn, wasNewlyAccepted: created };
+    } catch (error) {
+      if (error instanceof CopilotSessionNotFound) {
+        return { status: 'missing' };
+      }
+      if (
+        error instanceof CopilotMessageNotFound ||
+        error instanceof BadRequest ||
+        error instanceof CopilotSelectedSourcesLimitExceeded ||
+        error instanceof ZodError ||
+        error instanceof TypeError ||
+        (error instanceof UserFriendlyError &&
+          [400, 402, 413, 422].includes(error.status))
+      ) {
+        return { status: 'gone' };
+      }
+      throw error;
+    }
+  }
+
   async prepareTurn(
     userId: string,
     sessionId: string,
-    query: Record<string, string | string[]>
+    query: Record<string, string | string[]>,
+    ephemeral = false
   ): Promise<PreparedConversationTurn> {
     const { messageId, retry, params } = ChatQuerySchema.parse(query);
-    const { session, mode } = await this.assertSessionAccess(userId, sessionId);
+    const { session, mode } = await this.assertSessionAccess(
+      userId,
+      sessionId,
+      undefined,
+      ephemeral
+    );
     const appended = await this.appendSessionMessage(
       userId,
       session,
       sessionId,
       messageId,
       retry,
-      mode
+      mode,
+      ephemeral
     );
     const currentUserMessage = appended.turn;
     const terminal = await this.assertSessionAccess(userId, sessionId, session);
@@ -493,6 +691,46 @@ export class ConversationHost {
       latestTurn: currentUserMessage,
       quotaBackedRoutesAllowed: appended.quotaBackedRoutesAllowed,
     };
+  }
+
+  /**
+   * Makes and claims the record of one request that has no chat. It holds no
+   * text, only what the request costs.
+   */
+  async openEphemeral(
+    userId: string,
+    workspaceId: string,
+    promptName: string
+  ): Promise<string> {
+    const mode = await this.access.sessionCollection({
+      userId,
+      workspaceId,
+      action: 'Workspace.Copilot',
+    });
+    const sessionId = await this.sessions.create({
+      userId,
+      workspaceId,
+      docId: null,
+      promptName,
+      pinned: false,
+      reuseLatestChat: false,
+      personal: mode === 'personal',
+      ephemeral: true,
+    });
+    await this.claimEphemeral(sessionId, userId);
+    return sessionId;
+  }
+
+  async claimEphemeral(sessionId: string, userId: string) {
+    await this.sessions.claimEphemeral(sessionId, userId);
+  }
+
+  async chargeEphemeral(sessionId: string, userId: string) {
+    await this.sessions.chargeEphemeral(sessionId, userId);
+  }
+
+  async discardEphemeral(sessionId: string, userId: string) {
+    await this.sessions.discardEphemeral(sessionId, userId);
   }
 
   buildLatestTurnPromptParams(latestTurn?: Turn): PromptParams {
@@ -512,16 +750,15 @@ export class ConversationHost {
     turn: Turn,
     wasAborted: boolean
   ) {
-    const trace = wasAborted
-      ? { renderTrace: [], toolEvents: [] }
-      : canonicalizeTurnTrace(turn);
+    const { renderTrace, toolEvents } = canonicalizeTurnTrace(turn);
+    // What there is of an answer stays, however its connection ended.
+    const isEmpty =
+      !turn.content && !turn.attachments.length && !renderTrace.length;
     const assistantTurn = {
       ...turn,
-      content: wasAborted ? '> Request aborted' : turn.content,
-      attachments: wasAborted ? [] : turn.attachments,
-      renderTrace: trace.renderTrace,
-      toolEvents: trace.toolEvents,
-      metadata: wasAborted ? {} : turn.metadata,
+      content: wasAborted && isEmpty ? '> Request aborted' : turn.content,
+      renderTrace,
+      toolEvents,
     };
     const { mode } = await this.assertSessionAccess(
       session.config.userId,

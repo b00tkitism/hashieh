@@ -149,7 +149,9 @@ export class KanbanSingleView extends SingleViewBase<KanbanViewData> {
         const sorted = sortByManually(
           ids,
           v => v,
-          this.view?.groupProperties.map(v => v.key) ?? []
+          this.view?.groupProperties
+            .filter(v => !v.implicitOrder)
+            .map(v => v.key) ?? []
         );
         // If descending order is requested, reverse the sorted array
         return asc === false ? sorted.reverse() : sorted;
@@ -170,7 +172,9 @@ export class KanbanSingleView extends SingleViewBase<KanbanViewData> {
             groupProperties: keys.map(key => {
               const property = map.get(key);
               if (property) {
-                return property;
+                return property.implicitOrder
+                  ? { ...property, implicitOrder: false }
+                  : property;
               }
               return {
                 key,
@@ -222,18 +226,7 @@ export class KanbanSingleView extends SingleViewBase<KanbanViewData> {
             }
             list[idx] = { ...target, hide };
           } else {
-            // maintain existing order when inserting a new entry
-            const order = (this.groupTrait.groupsDataListAll$.value ?? [])
-              .map(g => g?.key)
-              .filter((k): k is string => typeof k === 'string');
-            let insertPos = 0;
-            for (const k of order) {
-              if (k === key) break;
-              if (list.findIndex(g => g.key === k) !== -1) {
-                insertPos++;
-              }
-            }
-            list.splice(insertPos, 0, { key, hide, manuallyCardSort: [] });
+            list.push({ key, hide, manuallyCardSort: [], implicitOrder: true });
           }
           return { groupProperties: list };
         });

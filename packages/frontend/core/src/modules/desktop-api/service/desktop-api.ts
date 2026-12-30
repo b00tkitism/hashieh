@@ -7,6 +7,7 @@ import { debounce } from 'lodash-es';
 import { AuthService, DefaultServerService, ServersService } from '../../cloud';
 import { ApplicationStarted } from '../../lifecycle';
 import type { DesktopApi } from '../entities/electron-api';
+import { CommentDrafts } from './comment-drafts';
 
 @OnEvent(ApplicationStarted, e => e.setupStartListener)
 export class DesktopApiService extends Service {
@@ -16,6 +17,10 @@ export class DesktopApiService extends Service {
       throw new Error('DesktopApi is not initialized');
     }
   }
+
+  readonly commentDrafts = new CommentDrafts(drafts => {
+    this.handler.ui.setUnsavedWork({ drafts }).catch(console.error);
+  });
 
   get appInfo() {
     return this.api.appInfo;

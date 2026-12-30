@@ -5,6 +5,7 @@ import type { Signal } from '@preact/signals-core';
 export type ChipState = 'candidate' | 'processing' | 'finished' | 'failed';
 
 export interface BaseChip {
+  origin?: 'selection';
   /**
    * candidate: the chip is a candidate for the chat
    * processing: the chip is processing
@@ -16,7 +17,12 @@ export interface BaseChip {
   createdAt?: number | null;
 }
 
-export interface DocChip extends BaseChip {
+/** The name it was selected under, shown when the source is gone. */
+interface NamedSourceChip extends BaseChip {
+  savedName?: string;
+}
+
+export interface DocChip extends NamedSourceChip {
   docId: string;
 }
 
@@ -26,11 +32,11 @@ export interface FileChip extends BaseChip {
   blobId?: string | null;
 }
 
-export interface TagChip extends BaseChip {
+export interface TagChip extends NamedSourceChip {
   tagId: string;
 }
 
-export interface CollectionChip extends BaseChip {
+export interface CollectionChip extends NamedSourceChip {
   collectionId: string;
 }
 
@@ -53,6 +59,11 @@ export type ChatChip =
   | CollectionChip
   | AttachmentChip
   | SelectedContextChip;
+
+export type LibrarySource = {
+  kind: 'doc' | 'tag' | 'collection';
+  id: string;
+};
 
 export interface DocDisplayConfig {
   getIcon: (docId: string) => any;
@@ -85,4 +96,15 @@ export interface DocDisplayConfig {
   };
   getCollectionTitle: (collectionId: string) => string;
   getCollectionPageIds: (collectionId: string) => string[];
+  /** Rejects when the answer is unknown, for example without a connection. */
+  isSourceAvailable: (
+    source: LibrarySource,
+    signal: AbortSignal,
+    /** Accepts a permission that was granted earlier instead of asking again. */
+    options?: { cached?: boolean }
+  ) => Promise<boolean>;
+  /** What is known without waiting. Undefined before the lists are loaded. */
+  findSource: (
+    source: LibrarySource
+  ) => { name: string } | 'missing' | undefined;
 }

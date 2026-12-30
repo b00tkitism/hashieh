@@ -8,6 +8,22 @@ import { html } from 'lit-html';
 
 export const TOGGLE_BUTTON_PARENT_CLASS = 'blocksuite-toggle-button-parent';
 
+/**
+ * An arrow that points to where a line begins or ends, so to the left for text
+ * from right to left. Both arrows are there, and only the one at the start of
+ * the line has room. (`:dir()` is not up to date in Safari.)
+ */
+export const collapsedIcon = (size: { width: string; height: string }) => html`
+  <span
+    style="display: flex; overflow: hidden; width: ${size.width}; height: ${size.height}"
+  >
+    <span style="display: flex; flex: none; direction: ltr">
+      ${ToggleRightIcon(size)}
+      ${ToggleRightIcon({ ...size, style: 'transform: scaleX(-1)' })}
+    </span>
+  </span>
+`;
+
 export class ToggleButton extends WithDisposable(ShadowlessElement) {
   static override styles = css`
     .toggle-icon {
@@ -23,8 +39,7 @@ export class ToggleButton extends WithDisposable(ShadowlessElement) {
       width: 16px;
       height: 16px;
       top: calc((1em - 16px) / 2 + 5px);
-      left: 0;
-      transform: translateX(-100%);
+      inset-inline-start: -16px;
       border-radius: 4px;
       cursor: pointer;
       opacity: 0;
@@ -74,7 +89,7 @@ export class ToggleButton extends WithDisposable(ShadowlessElement) {
         aria-controls=${this.controls}
         @click=${() => this.updateCollapsed(!this.collapsed)}
       >
-        ${(this.collapsed ? ToggleRightIcon : ToggleDownIcon)({
+        ${(this.collapsed ? collapsedIcon : ToggleDownIcon)({
           width: '16px',
           height: '16px',
         })}

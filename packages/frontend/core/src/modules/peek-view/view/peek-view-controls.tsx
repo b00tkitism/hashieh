@@ -64,6 +64,7 @@ export const ControlButton = ({
     <IconButton
       variant="solid"
       tooltip={name}
+      aria-label={name}
       data-testid="peek-view-control"
       data-action-name={nameKey}
       size="20"

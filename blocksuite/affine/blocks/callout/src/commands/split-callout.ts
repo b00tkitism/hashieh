@@ -5,6 +5,7 @@ import {
 import { focusTextModel } from '@blocksuite/affine-rich-text';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { Command, EditorHost } from '@blocksuite/std';
+import { captureTextSplit } from '@blocksuite/store';
 
 export const splitCalloutCommand: Command<{
   blockId: string;
@@ -29,8 +30,25 @@ export const splitCalloutCommand: Command<{
 
   doc.captureSync();
 
-  if (matchModels(currentModel, [ParagraphBlockModel])) {
+  const parent = doc.getParent(currentModel);
+  if (
+    matchModels(currentModel, [ParagraphBlockModel]) &&
+    parent &&
+    inlineIndex === 0 &&
+    currentModel.props.text.length > 0
+  ) {
+    // Add the blank line above instead of moving the text to a new block, so
+    // that the text keeps its block ID and plugin records.
+    doc.addBlock(
+      'affine:paragraph',
+      { type: currentModel.props.type },
+      parent,
+      parent.children.indexOf(currentModel)
+    );
+    focusTextModel(std, currentModel.id);
+  } else if (matchModels(currentModel, [ParagraphBlockModel])) {
     // User is in a paragraph within the callout's children
+    const finish = captureTextSplit(doc, currentModel.id, inlineIndex);
     const afterText = currentModel.props.text.split(inlineIndex);
 
     // Update the current paragraph's text to keep only the part before cursor
@@ -42,7 +60,6 @@ export const splitCalloutCommand: Command<{
     });
 
     // Create a new paragraph block after the current one
-    const parent = doc.getParent(currentModel);
     if (parent) {
       const currentIndex = parent.children.indexOf(currentModel);
       const newParagraphId = doc.addBlock(
@@ -55,6 +72,7 @@ export const splitCalloutCommand: Command<{
       );
 
       if (newParagraphId) {
+        finish(newParagraphId);
         host.updateComplete
           .then(() => {
             focusTextModel(std, newParagraphId);

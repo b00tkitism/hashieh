@@ -20,6 +20,13 @@ export type RenderPageOpts = {
   scale?: number;
 } & PageSize;
 
+/** Visible text in the same top-left page units as the bitmap overlay. */
+export type PDFTextRun = PageSize & {
+  x: number;
+  y: number;
+  text: string;
+};
+
 export type RenderedPage = {
   bitmap: ImageBitmap;
 };
@@ -27,4 +34,5 @@ export type RenderedPage = {
 export interface PDFOps extends OpSchema {
   open: [{ data: ArrayBuffer }, PDFMeta];
   render: [RenderPageOpts, RenderedPage];
+  text: [PageSizeOpts, PDFTextRun[]];
 }

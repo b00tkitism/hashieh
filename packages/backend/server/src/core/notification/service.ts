@@ -1,7 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
-import { NotificationNotFound, PaginationInput, URLHelper } from '../../base';
+import {
+  EmailServiceNotConfigured,
+  NotificationNotFound,
+  PaginationInput,
+  URLHelper,
+} from '../../base';
 import {
   CommentNotification,
   CommentNotificationCreate,
@@ -19,6 +24,7 @@ import { BackendRuntimeProvider } from '../backend-runtime';
 import { containsUrlOrDomain } from '../content-policy';
 import { DocReader } from '../doc';
 import { Mailer } from '../mail';
+import { recordMailKey } from '../mail/record-mail-policy';
 import type { SendMailCommand } from '../mail/types';
 import { realtimeNotificationRoom, RealtimePublisher } from '../realtime';
 import { generateDocPath } from '../utils/doc';
@@ -100,11 +106,8 @@ export class NotificationService {
       return;
     }
     const userSetting = await this.models.userSettings.get(input.userId);
-    const doc = await this.models.doc.getMeta(
-      input.body.workspaceId,
-      input.body.doc.id
-    );
-    const title = doc?.title || input.body.doc.title;
+    // Use the authorized snapshot even when the mail worker runs later.
+    const title = input.body.doc.title;
     const url = this.url.link(
       generateDocPath({
         workspaceId: input.body.workspaceId,
@@ -157,6 +160,18 @@ export class NotificationService {
     return notification;
   }
 
+  /** A native mention commits the text and inbox item before delivery. */
+  async deliverMention(notificationId: string) {
+    const row = await this.models.notification.get(notificationId);
+    if (!row || row.type !== NotificationType.Mention) return;
+    const mention = row as MentionNotification;
+    await this.publishCountChanged(mention.userId, 'created');
+    await this.sendMentionEmail(
+      { userId: mention.userId, level: mention.level, body: mention.body },
+      mention.id
+    );
+  }
+
   private async sendMentionEmail(
     input: MentionNotificationCreate,
     notificationId?: string
@@ -166,11 +181,8 @@ export class NotificationService {
       return;
     }
     const userSetting = await this.models.userSettings.get(input.userId);
-    const doc = await this.models.doc.getMeta(
-      input.body.workspaceId,
-      input.body.doc.id
-    );
-    const title = doc?.title || input.body.doc.title;
+    // Use the authorized snapshot even when the mail worker runs later.
+    const title = input.body.doc.title;
     const url = this.url.link(
       generateDocPath({
         workspaceId: input.body.workspaceId,
@@ -606,27 +618,8 @@ export class NotificationService {
       workspaces.map(w => [w.id, this.formatWorkspaceInfo(w)])
     );
 
-    // fill latest doc title
-    const mentions = notifications.filter(
-      n =>
-        n.type === NotificationType.Mention ||
-        n.type === NotificationType.CommentMention ||
-        n.type === NotificationType.Comment
-    ) as (MentionNotification | CommentNotification)[];
-    const mentionDocs = await this.models.doc.findMetas(
-      mentions.map(m => ({
-        workspaceId: m.body.workspaceId,
-        docId: m.body.doc.id,
-      }))
-    );
-    for (const [index, mention] of mentions.entries()) {
-      const doc = mentionDocs[index];
-      if (doc?.title) {
-        // use the latest doc title
-        mention.body.doc.title = doc.title;
-      }
-    }
-
+    // A rename after the event can be private. Keep each notification's
+    // stored title instead of querying current metadata without doc access.
     return notifications.map(n => ({
       ...n,
       body: {
@@ -643,7 +636,49 @@ export class NotificationService {
     return await this.models.notification.countByUserId(userId);
   }
 
-  private async publishCountChanged(
+  /** Just a wake-up event. Current rights and unread totals must be fetched
+   * on each device. Never put record IDs or counts into the shared feed. */
+  publishRecordActivity(userId: string) {
+    this.realtime.publish(
+      'notification.records.changed',
+      {},
+      { changed: true },
+      { room: realtimeNotificationRoom(userId) }
+    );
+  }
+
+  async enqueueRecordActivity(
+    recipientUserId: string,
+    to: string,
+    ticket: string,
+    workspaceId: string,
+    actorUserId: string
+  ): Promise<'queued' | 'disabled' | 'unavailable'> {
+    try {
+      const queued = await this.mailer.send({
+        name: 'RecordActivity',
+        to,
+        props: {},
+        metadata: {
+          dedupeKey: recordMailKey(ticket),
+          recipientUserId,
+          actorUserId,
+          workspaceId,
+          notificationId: ticket,
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          maxAttempts: 4,
+          source: { trusted: false },
+        },
+      });
+      return queued ? 'queued' : 'disabled';
+    } catch (error) {
+      return error instanceof EmailServiceNotConfigured
+        ? 'disabled'
+        : 'unavailable';
+    }
+  }
+
+  async publishCountChanged(
     userId: string,
     reason: 'created' | 'read' | 'read-all' | 'expired-cleanup'
   ) {

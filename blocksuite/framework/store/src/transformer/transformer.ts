@@ -5,8 +5,10 @@ import { Subject } from 'rxjs';
 
 import { BlockModel } from '../model/block/block-model.js';
 import { type DraftModel, toDraftModel } from '../model/block/draft.js';
+import { isPluginFlavour } from '../model/block/unknown-block.js';
 import type { BlockSchemaType } from '../model/block/zod.js';
 import type { Store } from '../model/store/store.js';
+import { flattenProps } from '../model/store/utils.js';
 import type { Schema } from '../schema/schema.js';
 import { AssetsManager } from './assets.js';
 import { BaseBlockTransformer } from './base.js';
@@ -66,6 +68,12 @@ export class Transformer {
   private readonly _docCRUD: DocCRUD;
 
   private readonly _disposables: DisposableGroup = new DisposableGroup();
+
+  /**
+   * Flavours of snapshot blocks that could not be converted. An import leaves
+   * these blocks out, so tell the user about them.
+   */
+  readonly skipped = new Set<string>();
 
   private readonly _slots: TransformerSlots = {
     beforeImport: new Subject<BeforeImportPayload>(),
@@ -257,10 +265,8 @@ export class Transformer {
     try {
       SliceSnapshotSchema.parse(snapshot);
 
-      this._slots.beforeImport.next({
-        type: 'slice',
-        snapshot,
-      });
+      const payload: BeforeImportPayload = { type: 'slice', snapshot };
+      this._slots.beforeImport.next(payload);
 
       const { content, workspaceId, pageId } = snapshot;
 
@@ -276,6 +282,13 @@ export class Transformer {
       for (const block of content) {
         this._triggerBeforeImportEvent(block, parent, index);
       }
+      // The blocks have their new IDs and flavours now.
+      tmpRootSnapshot.children = this._holdRejected(
+        this._liftMisplaced(content, doc),
+        doc,
+        parent,
+        payload.merged
+      );
       const flatSnapshots: FlatSnapshot[] = [];
       this._flattenSnapshot(tmpRootSnapshot, flatSnapshots, parent, index);
 
@@ -302,8 +315,8 @@ export class Transformer {
         await this._insertBlockTree(blockTree.children, doc, parent, index);
       }
 
-      const contentBlocks = blockTree.children
-        .map(tree => doc.getModelById(tree.draft.id))
+      const contentBlocks = content
+        .map(({ id }) => doc.getModelById(id))
         .filter((x): x is BlockModel => x !== null)
         .map(model => toDraftModel(model));
 
@@ -317,6 +330,7 @@ export class Transformer {
         type: 'slice',
         snapshot,
         slice,
+        skipped: [...this.skipped],
       });
 
       return slice;
@@ -408,6 +422,9 @@ export class Transformer {
     const snapshot: BlockSnapshot = {
       type: 'block',
       ...snapshotLeaf,
+      ...(schema.model.isFlatData && isPluginFlavour(model.flavour)
+        ? { flat: true }
+        : {}),
       children,
     };
     this._slots.afterExport.next({
@@ -436,6 +453,8 @@ export class Transformer {
       }
       if (draft) {
         draft.id = flat.snapshot.id;
+      } else {
+        this.skipped.add(flat.snapshot.flavour);
       }
       draftModels.push({
         draft,
@@ -520,7 +539,7 @@ export class Transformer {
   }
 
   private _getSchema(flavour: string) {
-    const schema = this.schema.flavourSchemaMap.get(flavour);
+    const schema = this.schema.resolve(flavour);
     if (!schema) {
       throw new BlockSuiteError(
         ErrorCode.TransformerError,
@@ -537,6 +556,78 @@ export class Transformer {
     );
   }
 
+  /**
+   * A block can be selected without the line that it is nested in. If it fits
+   * only in a line, such as some plugin blocks, it comes in an empty one. If it
+   * fits only in another block of its plugin, the rest comes without it. So
+   * does a native block, but alone it fails: its text may still fit. If a line
+   * was `merged` before it, a second try would paste that line again.
+   */
+  private _holdRejected(
+    content: BlockSnapshot[],
+    doc: Store,
+    parent?: string,
+    merged = false
+  ): BlockSnapshot[] {
+    const target = parent && doc.getBlock(parent)?.flavour;
+    // Blocks that are in the document already are only moved.
+    if (!target || (content[0] && doc.hasBlock(content[0].id))) return content;
+    const { schema } = doc;
+    const held: BlockSnapshot[] = [];
+    const rejected = new Set<string>();
+    let holder: BlockSnapshot | undefined;
+    for (const block of content) {
+      const { flavour } = block;
+      if (schema.isUnknown(flavour) || schema.isValid(flavour, target)) {
+        holder = undefined;
+        held.push(block);
+        continue;
+      }
+      const line = schema.findLine(flavour, target);
+      if (line && line === holder?.flavour) {
+        holder.children.push(block);
+      } else if (line) {
+        holder = {
+          type: 'block',
+          id: doc.workspace.idGenerator(),
+          flavour: line,
+          props: {},
+          children: [block],
+        };
+        held.push(holder);
+      } else {
+        rejected.add(flavour);
+      }
+    }
+    if (!held.length && !merged && ![...rejected].every(isPluginFlavour)) {
+      return content;
+    }
+    rejected.forEach(flavour => this.skipped.add(flavour));
+    return held;
+  }
+
+  /**
+   * Other formats nest blocks that do not fit in each other here, such as a
+   * table in a list item of a web page. They come behind the outermost block.
+   */
+  private _liftMisplaced(content: BlockSnapshot[], { schema }: Store) {
+    const fits = (child: string, parent: string) =>
+      // Blocks without a schema are left out later.
+      [child, parent].some(name => !schema.get(name)) ||
+      schema.isValid(child, parent);
+    const lift = (block: BlockSnapshot): BlockSnapshot[] => {
+      const lifted: BlockSnapshot[] = [];
+      block.children = block.children.filter(child => {
+        const stays = fits(child.flavour, block.flavour);
+        if (!stays) lifted.push(child);
+        lifted.push(...lift(child));
+        return stays;
+      });
+      return lifted;
+    };
+    return content.flatMap(block => [block, ...lift(block)]);
+  }
+
   private async _insertBlockTree(
     nodes: DraftBlockTreeNode[],
     doc: Store,
@@ -547,11 +638,23 @@ export class Transformer {
     for (let index = 0; index < nodes.length; index++) {
       const node = nodes[index];
       const { draft } = node;
-      const { id, flavour, props } = draft;
+      const { id, flavour } = draft;
+      const isUnknown = doc.schema.isUnknown(flavour);
+      const props =
+        isUnknown && node.snapshot.flat
+          ? flattenProps(draft.props as Record<string, unknown>)
+          : draft.props;
 
       const actualIndex =
         startIndex !== undefined ? startIndex + index : undefined;
-      doc.addBlock(flavour, { id, ...props }, parentId, actualIndex);
+      doc.transact(() => {
+        doc.addBlock(flavour, { id, ...props }, parentId, actualIndex);
+        // Only the absent plugin can say which version its fields have.
+        const { version } = node.snapshot;
+        if (version !== undefined && isUnknown) {
+          doc.doc.yBlocks.get(id)?.set('sys:version', version);
+        }
+      });
 
       const model = doc.getBlock(id)?.model;
       if (!model) {
@@ -614,6 +717,11 @@ export class Transformer {
       }
     });
 
+    // A child that failed to convert leaves a hole at its index.
+    nodeMap.forEach(node => {
+      node.children = node.children.filter(Boolean);
+    });
+
     if (!root) {
       throw new Error('No root node found in the tree');
     }
@@ -629,9 +737,10 @@ export class Transformer {
     replaceExisting = false
   ): Promise<BlockModel | null> {
     this._triggerBeforeImportEvent(snapshot, parent, index);
+    const [held = snapshot] = this._holdRejected([snapshot], doc, parent);
 
     const flatSnapshots: FlatSnapshot[] = [];
-    this._flattenSnapshot(snapshot, flatSnapshots, parent, index);
+    this._flattenSnapshot(held, flatSnapshots, parent, index);
 
     const blockTree = await this._convertFlatSnapshots(
       flatSnapshots,
@@ -649,7 +758,7 @@ export class Transformer {
         );
       }
       for (const { snapshot, parentId } of flatSnapshots) {
-        this.schema.validate(
+        this.schema.validateExisting(
           snapshot.flavour,
           parentId ? flavours.get(parentId) : undefined
         );

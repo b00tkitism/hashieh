@@ -10,6 +10,7 @@ import { MailDeliveryRow, Models } from '../../models';
 import { BackendRuntimeProvider } from '../backend-runtime';
 import { containsUrlOrDomain } from '../content-policy';
 import { DocReader } from '../doc/reader';
+import { recordMailKey, RecordMailPolicy } from './record-mail-policy';
 import { MailSender, SendOptions } from './sender';
 import { SendMailPayload } from './types';
 
@@ -30,10 +31,16 @@ export class MailJob {
     private readonly runtime: BackendRuntimeProvider,
     private readonly models: Models,
     private readonly config: Config,
-    private readonly url: URLHelper
+    private readonly url: URLHelper,
+    private readonly recordMail: RecordMailPolicy
   ) {}
 
-  @Cron(CronExpression.EVERY_MINUTE)
+  // A slow provider must not let this worker reclaim its own expired lease
+  // while a previous batch is still processing the same delivery.
+  @Cron(CronExpression.EVERY_MINUTE, {
+    name: 'mail.delivery.drain',
+    waitForCompletion: true,
+  })
   async sendPendingMails() {
     await this.processReadyDeliveries();
     await this.cleanupRetainedDeliveries();
@@ -52,6 +59,14 @@ export class MailJob {
 
     for (const row of rows) {
       await this.processDelivery(row);
+      if (row.mailName === 'RecordActivity' && row.notificationId) {
+        try {
+          await this.recordMail.settled(row.id, row.notificationId);
+        } catch {
+          // A receipt cannot turn a committed delivery into a second send.
+          this.logger.warn('Record delivery receipt unavailable');
+        }
+      }
     }
     return rows.length;
   }
@@ -101,7 +116,13 @@ export class MailJob {
     }
 
     const payload = row.payload as SendMailPayload;
-    const rendered = await this.renderPayload(payload);
+    const record =
+      row.mailName === 'RecordActivity' || payload.name === 'RecordActivity';
+    // The generic record template takes no user-supplied content. Never
+    // expand a stored dynamic property or URL for this kind of delivery.
+    const rendered = record
+      ? { options: {}, content: await Renderers.RecordActivity({}) }
+      : await this.renderPayload(payload);
     if (!rendered) {
       await this.models.mailDelivery.markSkipped(
         row.id,
@@ -127,6 +148,7 @@ export class MailJob {
       return;
     }
 
+    if (record && !(await this.authorizeRecord(attempt))) return;
     const result = await this.sender.send(payload.name, {
       to: row.recipientEmail,
       ...rendered.options,
@@ -169,6 +191,70 @@ export class MailJob {
         : (result.errorCode ?? result.status),
       result.error ?? result.providerResponse ?? undefined
     );
+  }
+
+  private async authorizeRecord(row: MailDeliveryRow) {
+    const { notificationId: ticket, recipientUserId, recipientEmail } = row;
+    const payload = row.payload as SendMailPayload | null;
+    if (
+      !ticket ||
+      !recipientUserId ||
+      !recipientEmail ||
+      row.mailName !== 'RecordActivity' ||
+      payload?.name !== 'RecordActivity' ||
+      row.dedupeKey !== recordMailKey(ticket) ||
+      payload.to !== recipientEmail ||
+      !row.expiresAt ||
+      !row.lockedUntil
+    ) {
+      await this.models.mailDelivery.markSkipped(
+        row.id,
+        this.workerId,
+        'missing_payload'
+      );
+      return false;
+    }
+    let outcome: 'allow' | 'deny' | 'unavailable';
+    try {
+      outcome = (await this.recordMail.recipient(
+        recipientUserId,
+        ticket,
+        recipientEmail
+      ))
+        ? 'allow'
+        : 'deny';
+    } catch {
+      outcome = 'unavailable';
+    }
+    // A replacement attempt can belong to the same worker after a lease
+    // expires. Neither a stale allow nor a stale denial may settle it.
+    if (!(await this.recordMail.ownsAttempt(row))) return false;
+    if (outcome === 'allow') return true;
+    if (outcome === 'unavailable') {
+      const sendAfter = this.nextSendAfter(row.attemptCount);
+      const errorCode = 'record_access_unavailable';
+      if (
+        row.attemptCount < row.maxAttempts &&
+        sendAfter < row.expiresAt &&
+        (await this.models.mailDelivery.markRetry(row.id, this.workerId, {
+          sendAfter,
+          errorCode,
+        }))
+      )
+        return false;
+      await this.models.mailDelivery.markFailed(
+        row.id,
+        this.workerId,
+        errorCode
+      );
+      return false;
+    }
+    await this.models.mailDelivery.markSkipped(
+      row.id,
+      this.workerId,
+      'record_access_changed'
+    );
+    return false;
   }
 
   private nextSendAfter(attemptCount: number) {
