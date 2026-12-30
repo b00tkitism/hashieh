@@ -62,30 +62,26 @@ async function findMarkdownFileContaining(
 }
 
 async function ensureWorkspaceSelected(page: Page, name: string) {
-  const currentName =
-    (await page
-      .getByTestId('app-sidebar')
-      .getByTestId('workspace-name')
-      .textContent()
-      .catch(() => null)) ?? '';
-  if (currentName.trim() === name) {
-    return;
+  const title = page.getByTestId('app-sidebar').getByTestId('workspace-name');
+  await expect(title).toBeVisible({ timeout: 30_000 });
+  if ((await title.textContent())?.trim() !== name) {
+    await openWorkspaceListModal(page);
+    await page
+      .getByTestId('workspace-card')
+      .filter({ hasText: name })
+      .first()
+      .click();
+    await expect(title).toHaveText(name, { timeout: 10_000 });
   }
-
-  await openWorkspaceListModal(page);
-  // Workspace cards are rendered in the selector popup.
-  await page
-    .getByTestId('workspace-card')
-    .filter({ hasText: name })
-    .first()
-    .click();
-
-  await expect(
-    page.getByTestId('app-sidebar').getByTestId('workspace-name')
-  ).toHaveText(name, { timeout: 10_000 });
-
-  await waitForEditorLoad(page);
+  // A workspace can reopen on All pages without an editor. The test opens
+  // the exported note by its title or ID before checking any editor content.
+  await expect(page.getByTestId('all-pages')).toBeVisible();
 }
+
+const diskSyncKeys = {
+  folders: 'workspace-engine:disk-sync-folders:v1',
+  enabled: 'affine-flag:enable_disk_sync',
+};
 
 async function configureDiskSync(
   page: Page,
@@ -93,42 +89,78 @@ async function configureDiskSync(
   workspaceName: string,
   folder: string
 ) {
-  const maybeAutoReload = page
-    .waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 20_000 })
-    .catch(() => null);
+  const keys = diskSyncKeys;
   await page.evaluate(
-    async ({ workspaceId, folder }) => {
-      const apis = window.__apis;
-      if (!apis) {
-        throw new Error('desktop APIs are unavailable');
+    async ({ workspaceId, folder, keys }) => {
+      if (!window.__apis) throw new Error('Desktop APIs are unavailable');
+      // This fixture reloads the app immediately after the flag change. Wait
+      // for its local writes so the initial export sees the whole note.
+      const current = (
+        window as typeof window & {
+          currentWorkspace?: {
+            meta: { id: string };
+            engine: {
+              doc: {
+                waitForUpdated(
+                  id: undefined,
+                  abort: AbortSignal
+                ): Promise<void>;
+              };
+            };
+          };
+        }
+      ).currentWorkspace;
+      if (current?.meta.id !== workspaceId) {
+        throw new Error('The local workspace changed before disk sync');
       }
-      const loc = window.location as Location & { reload: () => void };
-      const originalReload = loc.reload.bind(loc);
-      try {
-        loc.reload = () => {};
-      } catch {}
-
-      await apis.sharedStorage.setGlobalState(
-        'workspace-engine:disk-sync-folders:v1',
-        { [workspaceId]: folder }
+      await current.engine.doc.waitForUpdated(
+        undefined,
+        AbortSignal.timeout(20_000)
       );
-      await apis.sharedStorage.setGlobalState(
-        'affine-flag:enable_disk_sync',
-        true
-      );
-
-      try {
-        loc.reload = originalReload;
-      } catch {}
+      await window.__apis.sharedStorage.setGlobalState(keys.folders, {
+        [workspaceId]: folder,
+      });
     },
-    { workspaceId, folder }
+    { workspaceId, folder, keys }
   );
-  await maybeAutoReload;
-  try {
-    await page.reload({ waitUntil: 'domcontentloaded' });
-  } catch {}
-  await waitForEditorLoad(page);
+  // Canary requests an app reload on a flag change. Stable builds and a
+  // second folder binding need an explicit reload. Observe the app's own
+  // leave event instead of trying to replace Location.reload.
+  await Promise.all([
+    page.waitForEvent('domcontentloaded', { timeout: 30_000 }),
+    page
+      .evaluate(async key => {
+        if (!window.__apis) throw new Error('Desktop APIs are unavailable');
+        let leaving = false;
+        window.addEventListener(
+          'affine:app-leave',
+          () => {
+            leaving = true;
+          },
+          { once: true }
+        );
+        await window.__apis.sharedStorage.setGlobalState(key, true);
+        if (!leaving) location.reload();
+      }, keys.enabled)
+      .catch(error => {
+        // The main process can publish the flag before its IPC reply reaches
+        // the old renderer. Verify the saved values in the new document below.
+        if (!/Execution context was destroyed/.test(String(error))) throw error;
+      }),
+  ]);
   await ensureWorkspaceSelected(page, workspaceName);
+  const saved = await page.evaluate(
+    async ({ keys, workspaceId }) => {
+      if (!window.__apis) throw new Error('Desktop APIs are unavailable');
+      const state = await window.__apis.sharedStorage.getAllGlobalState();
+      return {
+        enabled: state[keys.enabled],
+        folder: state[keys.folders]?.[workspaceId],
+      };
+    },
+    { keys, workspaceId }
+  );
+  expect(saved).toEqual({ enabled: true, folder });
 }
 
 test('disk markdown sync: export/update/import', async ({
@@ -312,6 +344,25 @@ test('disk markdown sync: imports source edits after app restart', async ({
   if (!mdFile) {
     throw new Error('exported markdown before restart not found');
   }
+  // Export can finish before Electron's debounced settings write. Restart
+  // only once the on-disk configuration can be used by a new process.
+  const statePath = await electronApp.evaluate(({ app }) =>
+    app.getPath('userData')
+  );
+  const stateFile = path.join(statePath, 'global-state.json');
+  await expect
+    .poll(
+      async () => {
+        if (!(await fs.pathExists(stateFile))) return null;
+        const state = await fs.readJson(stateFile);
+        return {
+          enabled: state[diskSyncKeys.enabled],
+          folder: state[diskSyncKeys.folders]?.[w.meta.id],
+        };
+      },
+      { timeout: 30_000 }
+    )
+    .toEqual({ enabled: true, folder: syncFolder });
   await cleanupElectronApp(electronApp);
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
@@ -334,7 +385,12 @@ test('disk markdown sync: imports source edits after app restart', async ({
       .poll(
         async () => {
           for (const candidate of restarted.windows()) {
-            if (await candidate.locator('v-line').count()) {
+            if (
+              await candidate
+                .getByTestId('app-sidebar')
+                .getByTestId('workspace-name')
+                .isVisible()
+            ) {
               reopenedPage = candidate;
               return true;
             }

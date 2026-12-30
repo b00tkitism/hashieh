@@ -3,6 +3,7 @@ import type { Socket } from 'socket.io-client';
 import {
   type DocClock,
   type DocClocks,
+  type DocLifecycle,
   type DocStorageOptions,
   type DocUpdate,
   SnapshotDocStorageBase,
@@ -136,6 +137,8 @@ export class CloudDocStorage extends SnapshotDocStorageBase<CloudDocStorageOptio
     };
 
   private readonly serverDocTimestamps = new Map<string, number>();
+  private inventoryClock?: number;
+  private inventoryRetry = false;
   private invalidationTimer?: ReturnType<typeof setTimeout>;
   private invalidationRepair?: Promise<void>;
   private invalidationPending = false;
@@ -170,11 +173,15 @@ export class CloudDocStorage extends SnapshotDocStorageBase<CloudDocStorageOptio
         continue;
       }
       this.serverDocTimestamps.set(newDocId, timestampValue);
-      this.emit('update', {
-        docId: newDocId,
-        bin: new Uint8Array(),
-        timestamp,
-      });
+      this.emit(
+        'update',
+        {
+          docId: newDocId,
+          bin: new Uint8Array(),
+          timestamp,
+        },
+        'cloud:invalidation'
+      );
     }
   }
 
@@ -298,13 +305,104 @@ export class CloudDocStorage extends SnapshotDocStorageBase<CloudDocStorageOptio
       throw createWebsocketError(response.error);
     }
 
-    return Object.entries(response.data).reduce((ret, [docId, timestamp]) => {
-      const normalizedId = this.idConverter.oldIdToNewId(docId);
-      if (this.idConverter.newIdToOldId(normalizedId) === docId) {
-        ret[normalizedId] = new Date(timestamp);
+    let latest = after?.getTime() ?? 0;
+    const clocks = Object.entries(response.data).reduce(
+      (ret, [docId, timestamp]) => {
+        const normalizedId = this.idConverter.oldIdToNewId(docId);
+        if (this.idConverter.newIdToOldId(normalizedId) === docId) {
+          ret[normalizedId] = new Date(timestamp);
+          if (Number.isSafeInteger(timestamp))
+            latest = Math.max(latest, timestamp);
+        }
+        return ret;
+      },
+      {} as DocClocks
+    );
+    this.inventoryClock = Math.max(this.inventoryClock ?? 0, latest);
+    return clocks;
+  }
+
+  matchesWorkspace(workspaceId: string, accountId: string) {
+    return (
+      !!accountId &&
+      this.options.accountId === accountId &&
+      this.spaceId === workspaceId &&
+      this.spaceType === 'workspace' &&
+      this.socket.connected
+    );
+  }
+
+  // Protocol 1 has no workspace-state subscription. Use the same incremental
+  // clock query as peer startup, then signal only newly changed documents to
+  // ordinary sync. Never fetch document bodies or overwrite any local state.
+  async retryWorkspaceInventory(
+    workspaceId: string,
+    accountId: string,
+    signal: AbortSignal,
+    current: () => boolean
+  ) {
+    const clock = this.inventoryClock;
+    const socket = this.socket;
+    const check = () => {
+      signal.throwIfAborted();
+      if (
+        !current() ||
+        !this.matchesWorkspace(workspaceId, accountId) ||
+        this.protocolVersion !== 1 ||
+        this.socket !== socket
+      )
+        throw new Error('Workspace unavailable');
+    };
+    check();
+    if (clock === undefined || this.inventoryRetry)
+      throw new Error('Workspace inventory busy');
+    this.inventoryRetry = true;
+    try {
+      const response = await socket.volatile
+        .timeout(9000)
+        .emitWithAck('space:load-doc-timestamps', {
+          spaceType: this.spaceType,
+          spaceId: this.spaceId,
+          timestamp: clock,
+        });
+      check();
+      if ('error' in response) throw createWebsocketError(response.error);
+      const updates = new Map<string, number>();
+      let count = 0;
+      let latest = clock;
+      for (const id in response.data) {
+        if (!Object.hasOwn(response.data, id)) continue;
+        const timestamp = response.data[id];
+        if (
+          ++count > 128 ||
+          !Number.isSafeInteger(timestamp) ||
+          !Number.isFinite(new Date(timestamp).getTime())
+        )
+          throw new Error('Invalid inventory batch');
+        if (timestamp <= clock) continue;
+        const docId = this.idConverter.oldIdToNewId(id);
+        if (
+          !this.canSyncDoc(docId) ||
+          this.idConverter.newIdToOldId(docId) !== id
+        )
+          continue;
+        latest = Math.max(latest, timestamp);
+        if ((this.serverDocTimestamps.get(docId) ?? 0) < timestamp)
+          updates.set(docId, timestamp);
       }
-      return ret;
-    }, {} as DocClocks);
+      for (const [docId, timestamp] of updates) {
+        check();
+        this.serverDocTimestamps.set(docId, timestamp);
+        this.emit('update', {
+          docId,
+          bin: new Uint8Array(),
+          timestamp: new Date(timestamp),
+        });
+      }
+      this.inventoryClock = Math.max(this.inventoryClock ?? 0, latest);
+    } finally {
+      this.inventoryRetry = false;
+    }
   }
 
   override async deleteDoc(docId: string) {
@@ -320,10 +418,45 @@ export class CloudDocStorage extends SnapshotDocStorageBase<CloudDocStorageOptio
     }
   }
 
-  async applyDocLifecycle(
-    docId: string,
-    lifecycle: 'trash' | 'restore' | 'delete'
-  ) {
+  async applyDocLifecycle(docId: string, lifecycle: DocLifecycle) {
+    if (typeof lifecycle !== 'string') {
+      // No legacy alias guessing, pending-delete retries, or offline queue
+      // for a decision made in front of one specific Trash entry.
+      if (
+        this.spaceType !== 'workspace' ||
+        (this.protocolVersion === 2) !== (lifecycle.rootUpdatedAt === null) ||
+        lifecycle.kind !== 'delete_trashed' ||
+        lifecycle.accountId !== this.options.accountId ||
+        lifecycle.workspaceId !== this.spaceId ||
+        lifecycle.docId !== docId ||
+        this.idConverter.newIdToOldId(docId) !== docId
+      ) {
+        throw new Error('Unsupported Trash review');
+      }
+      const socket = this.socket;
+      if (!socket.connected) throw new Error('Offline');
+      const response = await socket.volatile
+        .timeout(10000)
+        .emitWithAck('space:doc-lifecycle', {
+          spaceType: this.spaceType,
+          spaceId: this.spaceId,
+          docId,
+          lifecycle,
+        });
+      if ('error' in response) throw createWebsocketError(response.error);
+      if (response.data.stale)
+        return { timestamp: new Date(0), stale: true as const };
+      const { deletedDocIds, timestamp } = response.data;
+      if (
+        deletedDocIds?.length !== 1 ||
+        deletedDocIds[0] !== docId ||
+        !Number.isSafeInteger(timestamp) ||
+        timestamp <= 0
+      ) {
+        throw new Error('Unconfirmed Trash deletion');
+      }
+      return { timestamp: new Date(timestamp), deletedDocIds };
+    }
     const physicalDocId =
       lifecycle === 'delete'
         ? (this.pendingDeletes.get(docId) ??

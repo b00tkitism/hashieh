@@ -21,12 +21,20 @@ export type IntegrationProperty<T extends IntegrationType> = {
 // ===============================
 // Readwise
 // ===============================
+export interface ReadwiseReview {
+  signal: AbortSignal;
+  active: () => boolean;
+  authorize: (docId?: string) => Promise<boolean>;
+  mounted: () => void;
+}
+
 export interface ReadwiseResponse {
   count: number;
-  nextPageCursor: number | null;
+  nextPageCursor: number | string | null;
   results: ReadwiseBook[];
 }
 export interface ReadwiseCrawlingData {
+  scope?: AbortSignal;
   highlights: ReadwiseHighlight[];
   books: ReadwiseBookMap;
   complete: boolean;
@@ -40,22 +48,22 @@ export interface ReadwiseBook {
   highlights: ReadwiseHighlight[];
 }
 export interface ReadwiseHighlight {
-  id: string;
+  id: string | number;
   is_deleted: boolean;
   text: string;
-  location: number;
-  location_type: 'page' | 'order' | 'time_offset';
+  location?: number;
+  location_type?: 'page' | 'order' | 'time_offset';
   note: string | null;
-  color: string;
-  highlighted_at: string;
+  color?: string;
+  highlighted_at?: string;
   created_at: string;
   updated_at: string;
-  external_id: string;
-  end_location: number | null;
-  url: null;
+  external_id?: string;
+  end_location?: number | null;
+  url?: null;
   book_id: string | number;
-  tags: string[];
-  is_favorite: boolean;
+  tags?: string[];
+  is_favorite?: boolean;
   is_discard: boolean;
   readwise_url: string;
 }
@@ -67,7 +75,7 @@ export type ReadwiseBookMap = Record<
   Omit<ReadwiseBook, 'highlights'>
 >;
 export interface ReadwiseRefMeta {
-  highlightId: string;
+  highlightId: ReadwiseHighlight['id'];
   updatedAt: string;
 }
 export interface ReadwiseConfig {

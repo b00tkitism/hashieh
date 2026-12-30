@@ -52,6 +52,8 @@ export class DataViewHeaderViews extends WidgetBase {
       font-size: 15px;
       line-height: 24px;
       overflow: hidden;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       font-weight: 500;
       padding-right: 2px;
@@ -273,7 +275,7 @@ export class DataViewHeaderViews extends WidgetBase {
           @click="${(event: MouseEvent) => this.clickView(event, id)}"
         >
           <uni-lit class="icon" .uni="${this.getRenderer(id)?.icon}"></uni-lit>
-          <div class="name">${view?.name}</div>
+          <div dir="auto" class="name">${view?.name}</div>
         </div>
       `;
     });

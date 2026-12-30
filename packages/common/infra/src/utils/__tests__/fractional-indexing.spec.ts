@@ -6,7 +6,7 @@ function gen(a: string | null, b: string | null) {
   const result = generateFractionalIndexingKeyBetween(a, b);
 
   expect(
-    a === null || b === null || (a < result && result < b),
+    (a === null || a < result) && (b === null || result < b),
     `${a} ${b} ${result}`
   ).toBe(true);
   return result;
@@ -37,6 +37,30 @@ test('fractional-indexing', () => {
       }
     }
   }
+});
+
+test('before and between the short keys used by built-in workspace fields', () => {
+  const keys = [
+    'a0000001',
+    'a0000002',
+    'a0000003',
+    'a00000031',
+    'a0000004',
+    'a0000005',
+    'a0000006',
+    'a0000007',
+    'a0000008',
+  ];
+  for (let i = 0; i < keys.length; i++) {
+    const left = keys[i - 1] ?? null;
+    const right = keys[i];
+    const inserted = gen(left, right);
+    gen(left, inserted);
+    gen(inserted, right);
+    gen(null, right);
+  }
+  let first = keys[0];
+  for (let n = 0; n < 100; n++) first = gen(null, first);
 });
 
 test('no postfix', () => {

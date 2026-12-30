@@ -26,6 +26,8 @@ export interface SearchInputProps extends Omit<
   cornerSmoothing?: number;
   debounce?: number;
   onInput?: (value: string) => void;
+  /** Called with the visible value before notifying debounced consumers. */
+  onDraftChange?: (value: string) => void;
 }
 export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
   function SearchInput(
@@ -40,6 +42,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
       autoFocus,
       debounce: debounceDuration,
       onInput,
+      onDraftChange,
       onClick,
       ...attrs
     },
@@ -81,9 +84,10 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
       e => {
         const value = e.currentTarget.value;
         setInputValue(value);
+        onDraftChange?.(value);
         emitValue(value);
       },
-      [emitValue]
+      [emitValue, onDraftChange]
     );
 
     const inputRef = (el: HTMLInputElement | null) => {

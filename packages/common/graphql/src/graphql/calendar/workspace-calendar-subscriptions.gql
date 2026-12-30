@@ -1,0 +1,28 @@
+query workspaceCalendarSubscriptions($workspaceId: String!) {
+  currentUser {
+    id
+    calendarAccounts {
+      id
+      status
+      calendars {
+        id
+        accountId
+        displayName
+        timezone
+        enabled
+      }
+    }
+  }
+  workspace(id: $workspaceId) {
+    id
+    calendars {
+      id
+      workspaceId
+      enabled
+      items {
+        subscriptionId
+        enabled
+      }
+    }
+  }
+}

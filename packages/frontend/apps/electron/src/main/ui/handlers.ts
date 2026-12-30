@@ -12,6 +12,7 @@ import type { NamespaceHandlers } from '../type';
 import {
   activateView,
   addTab,
+  arrangeWorkspaceTab,
   closeMainWindowToBackground,
   closeTab,
   ensureTabLoaded,
@@ -32,8 +33,19 @@ import {
   updateWorkbenchMeta,
   updateWorkbenchViewMeta,
 } from '../windows-manager';
-import { showTabContextMenu } from '../windows-manager/context-menu';
+import type { TabArrangement } from '../windows-manager/arrange-tab';
+import {
+  showTabContextMenu,
+  type TabMenuOptions,
+} from '../windows-manager/context-menu';
 import { getOrCreateCustomThemeWindow } from '../windows-manager/custom-theme-window';
+import {
+  confirmDiscardUnsavedWork,
+  flushPluginWork,
+  hasPendingWork,
+  setUnsavedWork,
+  type UnsavedWork,
+} from '../windows-manager/unsaved-work';
 import { getChallengeResponse } from './challenge';
 import { uiSubjects } from './subject';
 
@@ -130,6 +142,14 @@ export const uiHandlers = {
   },
 
   // tab handlers
+  canCloseWorkspacePane: async e =>
+    isActiveTab(e.sender) && !hasPendingWork(e.sender),
+  arrangeWorkspaceTab: async (
+    e,
+    expected: string,
+    foreground: string,
+    action: TabArrangement
+  ) => arrangeWorkspaceTab(e.sender, expected, foreground, action),
   isActiveTab: async e => {
     return isActiveTab(e.sender);
   },
@@ -191,15 +211,28 @@ export const uiHandlers = {
   showDevTools: async (_, ...args: Parameters<typeof showDevTools>) => {
     return showDevTools(...args);
   },
-  showTabContextMenu: async (_, tabKey: string, viewIndex: number) => {
-    return showTabContextMenu(tabKey, viewIndex);
+  showTabContextMenu: async (
+    e,
+    tabKey: string,
+    viewIndex: number,
+    options?: TabMenuOptions
+  ) => {
+    return showTabContextMenu(tabKey, viewIndex, options, () =>
+      isActiveTab(e.sender)
+    );
   },
   openThemeEditor: async () => {
     const win = await getOrCreateCustomThemeWindow();
     win.show();
     win.focus();
   },
+  setUnsavedWork: async (e, unsaved: UnsavedWork) => {
+    setUnsavedWork(e.sender, unsaved);
+  },
   restartApp: async () => {
+    // A scheduled relaunch would survive a cancelled quit.
+    await flushPluginWork();
+    if (!confirmDiscardUnsavedWork()) return;
     app.relaunch();
     app.quit();
   },

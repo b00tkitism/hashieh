@@ -40,7 +40,14 @@ import {
 } from '../shared-state-schema';
 import { globalStateStorage } from '../shared-storage/storage';
 import { buildWebPreferences } from '../web-preferences';
+import { canArrangeTab, type TabArrangement } from './arrange-tab';
 import { getMainWindow, MainWindowManager } from './main-window';
+import {
+  confirmDiscardUnsavedWork,
+  flushPluginWork,
+  guardUnsavedWork,
+  hasPendingWork,
+} from './unsaved-work';
 
 async function getAdditionalArguments() {
   const { getExposedMeta } = await import('../exposed');
@@ -359,8 +366,19 @@ export class WebContentViewsManager {
       return;
     }
 
+    const contents = this.tabViewsMap.get(id)?.webContents;
+    if (contents) {
+      const pending = flushPluginWork([contents]);
+      if (pending) await pending;
+    }
+
     const index = this.tabViewsMeta.workbenches.findIndex(w => w.id === id);
     if (index === -1 || this.tabViewsMeta.workbenches.length === 1) {
+      return;
+    }
+    // Ask before changing any tab state, so keeping the tab changes nothing.
+    const closing = this.tabViewsMap.get(id);
+    if (closing && !confirmDiscardUnsavedWork([closing.webContents])) {
       return;
     }
     const targetWorkbench = this.tabViewsMeta.workbenches[index];
@@ -891,6 +909,7 @@ export class WebContentViewsManager {
       }),
     });
 
+    guardUnsavedWork(view.webContents);
     view.webContents.on('context-menu', (_event, params) => {
       const menu = Menu.buildFromTemplate([
         {
@@ -1141,6 +1160,40 @@ export const updateActiveViewMeta = (
 };
 
 export const getTabViewsMeta = () => TabViewsMetaState.value;
+
+/** Permissions and the close decision are handled by the foreground host.
+ * Recheck identity and unsaved work synchronously at the point of dispatch. */
+export async function arrangeWorkspaceTab(
+  sender: WebContents,
+  expected: string,
+  foreground: string,
+  action: TabArrangement
+): Promise<'applied' | 'stale' | 'busy' | 'unavailable'> {
+  if (
+    !isActiveTab(sender) ||
+    !canArrangeTab(getTabViewsMeta(), expected, foreground, action)
+  )
+    return 'stale';
+  const manager = WebContentViewsManager.instance;
+  switch (action.kind) {
+    case 'focus':
+      return (await manager.showTab(action.id)) ? 'applied' : 'unavailable';
+    case 'move':
+      manager.moveTab(action.id, action.nextTo, action.edge);
+      return 'applied';
+    case 'close': {
+      const contents = manager.tabViewsMap.get(action.id)?.webContents;
+      // Do not wait on a writer and then act on an old decision. A clean
+      // close completes its tab-state mutation before yielding.
+      if (contents && (contents.isDestroyed() || hasPendingWork(contents)))
+        return 'busy';
+      await manager.closeTab(action.id);
+      return manager.tabViewsMeta.workbenches.some(tab => tab.id === action.id)
+        ? 'busy'
+        : 'applied';
+    }
+  }
+}
 export const isActiveTab = (wc: WebContents) => {
   return (
     wc.id ===

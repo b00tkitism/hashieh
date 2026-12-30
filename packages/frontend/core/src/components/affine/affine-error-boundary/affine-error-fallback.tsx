@@ -6,6 +6,7 @@ import type { FC } from 'react';
 import { useCallback, useMemo } from 'react';
 import { useRouteError } from 'react-router-dom';
 
+import { reloadApp } from '../../../bootstrap/app-leave';
 import * as styles from './affine-error-fallback.css';
 import { ErrorDetail } from './error-basic/error-detail';
 import type { FallbackProps } from './error-basic/fallback-creator';
@@ -50,16 +51,17 @@ export const AffineErrorFallback: FC<AffineErrorFallbackProps> = props => {
   );
 };
 
-export const AffineErrorComponent = () => {
+/** Pass a height where the page around it has none, as on the phone. */
+export const AffineErrorComponent = ({ height }: { height?: string }) => {
   const error = useRouteError() as Error;
 
   const t = useI18n();
 
   const reloadPage = useCallback(() => {
-    document.location.reload();
+    reloadApp();
   }, []);
 
-  return (
+  const detail = (
     <ErrorDetail
       title={t['com.affine.error.unexpected-error.title']()}
       resetError={reloadPage}
@@ -69,5 +71,12 @@ export const AffineErrorComponent = () => {
       }
       error={error as Error}
     />
+  );
+  return height ? (
+    <div className={styles.viewport} style={{ height }}>
+      {detail}
+    </div>
+  ) : (
+    detail
   );
 };

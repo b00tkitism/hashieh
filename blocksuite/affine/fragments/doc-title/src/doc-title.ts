@@ -219,6 +219,7 @@ export class DocTitle extends WithDisposable(ShadowlessElement) {
         data-block-is-title="true"
       >
         <rich-text
+          dir="auto"
           .yText=${this._rootModel?.props.title.yText}
           .undoManager=${this.doc.history.undoManager}
           .verticalScrollContainerGetter=${() => this._viewport}

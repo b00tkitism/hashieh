@@ -54,6 +54,12 @@ function isDatabase({ tagName }: Element) {
   return tagName === 'AFFINE-DATABASE';
 }
 
+/** Whether the text of a list item or paragraph begins at the right. */
+export function isRightToLeft(block: Element) {
+  const line = block.querySelector('[dir="auto"]');
+  return !!line && getComputedStyle(line).direction === 'rtl';
+}
+
 /**
  * Returns the closest block element by a point in the rect.
  *
@@ -105,12 +111,13 @@ export function getClosestBlockComponentByPoint(
     const rect = state.rect || container?.getBoundingClientRect();
     if (rect) {
       if (snapToEdge.x) {
-        point.x = Math.min(
-          Math.max(point.x, rect.left) +
-            BLOCK_CHILDREN_CONTAINER_PADDING_LEFT * scale -
-            1,
-          rect.right - BLOCK_CHILDREN_CONTAINER_PADDING_LEFT * scale - 1
-        );
+        const inset = BLOCK_CHILDREN_CONTAINER_PADDING_LEFT * scale;
+        const left = rect.left + inset - 1;
+        const right = rect.right - inset - 1;
+        point.x =
+          left <= right
+            ? clamp(point.x, left, right)
+            : (rect.left + rect.right) / 2;
       }
       if (snapToEdge.y) {
         // TODO handle scale
@@ -154,7 +161,12 @@ export function getClosestBlockComponentByPoint(
         ?.firstElementChild?.getBoundingClientRect();
 
       if (childBounds && childBounds.height) {
-        if (bounds.x < point.x && point.x <= childBounds.x) {
+        if (
+          isRightToLeft(element)
+            ? point.y < childBounds.y ||
+              (childBounds.right <= point.x && point.x < bounds.right)
+            : bounds.x < point.x && point.x <= childBounds.x
+        ) {
           return element as BlockComponent;
         }
         childBounds = null;

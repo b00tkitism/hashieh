@@ -10,8 +10,10 @@ import {
   QuickSearchTagIcon,
 } from '@affine/core/modules/quicksearch';
 import { TagService } from '@affine/core/modules/tag';
+import { WorkspaceService } from '@affine/core/modules/workspace';
 import { UserFriendlyError } from '@affine/error';
 import { useI18n } from '@affine/i18n';
+import { PluginSearchResults } from '@affine-ext/host';
 import { sleep } from '@blocksuite/affine/global/utils';
 import { ViewLayersIcon } from '@blocksuite/icons/rc';
 import {
@@ -21,7 +23,7 @@ import {
   useServices,
 } from '@toeverything/infra';
 import { bodyEmphasized } from '@toeverything/theme/typography';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   NavigationBackButton,
@@ -139,6 +141,10 @@ export const Component = () => {
   const searchService = useService(MobileSearchService);
   const backCoordinator = useService(MobileBackCoordinator);
   const searchInput = useLiveData(searchService.query$);
+  // Hide old actions on the very first keystroke. Native document results
+  // keep their normal debounce, including during composition.
+  const [entered, setEntered] = useState(searchInput);
+  const workspaceId = useService(WorkspaceService).workspace.id;
 
   const onSearch = useCallback(
     (v: string) => {
@@ -175,6 +181,7 @@ export const Component = () => {
             debounce={300}
             autoFocus={!searchInput}
             value={searchInput}
+            onDraftChange={setEntered}
             onInput={onSearch}
             placeholder="Search Docs, Collections"
           />
@@ -189,6 +196,13 @@ export const Component = () => {
           </NavigationBackButton>
         </div>
       </SafeArea>
+      {searchInput && searchInput === entered ? (
+        <PluginSearchResults
+          workspace={workspaceId}
+          query={searchInput}
+          mobile
+        />
+      ) : null}
       {searchInput ? <WithQueryList /> : <RecentList />}
     </>
   );

@@ -55,12 +55,12 @@ export class FolderStore extends Store {
       throw new Error('Parent folder not found');
     }
 
-    this.dbService.db.folders.create({
+    return this.dbService.db.folders.create({
       parentId,
       type,
       data: nodeId,
-      index: index,
-    });
+      index,
+    }).id;
   }
 
   renameNode(nodeId: string, name: string) {

@@ -65,6 +65,13 @@ class CreateChatSessionInput {
     description: 'true by default, compliant for old version',
   })
   reuseLatestChat?: boolean;
+
+  @Field(() => Boolean, {
+    nullable: true,
+    description:
+      'Answers a single request, is never listed and is deleted afterwards',
+  })
+  ephemeral?: boolean;
 }
 
 @InputType()
@@ -573,7 +580,7 @@ export class CopilotResolver {
       ...h,
       // filter out empty messages
       messages: h.messages.filter(
-        m => m.content || m.attachments?.length
+        m => m.content || m.attachments?.length || m.streamObjects?.length
       ) as ChatMessageType[],
     }));
   }
@@ -647,7 +654,7 @@ export class CopilotResolver {
         ...h,
         // filter out empty messages
         messages: h.messages.filter(
-          m => m.content || m.attachments?.length
+          m => m.content || m.attachments?.length || m.streamObjects?.length
         ) as ChatMessageType[],
       })),
       'updatedAt',
@@ -881,28 +888,47 @@ export class CopilotResolver {
     if (!lock) {
       throw new TooManyRequest('Server is busy');
     }
-    const scope = await this.chatSession.getOwnedScope(
-      options.sessionId,
-      user.id
+    const { session, mode } = await this.getWritableSession(
+      user.id,
+      options.sessionId
     );
+    return await this.inbox.createMessage(user.id, options, session, mode);
+  }
+
+  @Mutation(() => Boolean, {
+    description:
+      'Withdraw a created chat message so that it can be sent again. Returns false when it is already part of the chat',
+  })
+  @CallMetric('ai', 'chat_message_withdraw')
+  async withdrawCopilotMessage(
+    @CurrentUser() user: CurrentUser,
+    @Args('sessionId') sessionId: string,
+    @Args('messageId') messageId: string
+  ): Promise<boolean> {
+    const { session } = await this.getWritableSession(user.id, sessionId);
+    return await this.inbox.withdrawMessage(user.id, messageId, session.config);
+  }
+
+  private async getWritableSession(userId: string, sessionId: string) {
+    const scope = await this.chatSession.getOwnedScope(sessionId, userId);
     if (!scope) throw new CopilotSessionNotFound();
     const mode = await this.access.sessionResource(
       {
-        userId: user.id,
+        userId,
         workspaceId: scope.workspaceId,
         docId: scope.docId,
         action: scope.docId ? 'Doc.Update' : 'Workspace.Copilot',
       },
-      [options.sessionId]
+      [sessionId]
     );
-    const resolved = await this.chatSession.getInScope({
-      sessionId: options.sessionId,
-      userId: user.id,
+    const session = await this.chatSession.getInScope({
+      sessionId,
+      userId,
       workspaceId: scope.workspaceId,
       personal: mode === 'personal',
     });
-    if (!resolved) throw new CopilotSessionNotFound();
-    return await this.inbox.createMessage(user.id, options, resolved, mode);
+    if (!session) throw new CopilotSessionNotFound();
+    return { session, mode };
   }
 
   private transformToSessionType(session: Omit<ChatHistory, 'messages'>) {

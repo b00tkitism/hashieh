@@ -4,6 +4,7 @@ import type { CreateProxyOptions } from './types';
 import {
   bindOnChangeIfNeed,
   getFirstKey,
+  isPathIn,
   keyWithoutPrefix,
   keyWithPrefix,
 } from './utils';
@@ -30,7 +31,7 @@ export function yMapUpdater({
   }
   const list: Array<() => void> = [];
   yMap.forEach((_, key) => {
-    if (initialized() && keyWithoutPrefix(key).startsWith(fullPath)) {
+    if (initialized() && isPathIn(keyWithoutPrefix(key), fullPath)) {
       yMap.delete(key);
     }
   });

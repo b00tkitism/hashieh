@@ -30,6 +30,7 @@ export class AffineMention extends SignalWatcher(
       padding: 0 4px;
       border-radius: 4px;
       user-select: none;
+      unicode-bidi: plaintext;
     }
     .affine-mention:hover {
       background: var(--affine-hover-color);

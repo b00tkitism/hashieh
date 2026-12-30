@@ -29,6 +29,7 @@
     { "path": "../../shared" },
     { "path": "../../data-view" },
     { "path": "../../../framework/global" },
-    { "path": "../../../framework/std" }
+    { "path": "../../../framework/std" },
+    { "path": "../../../framework/store" }
   ]
 }

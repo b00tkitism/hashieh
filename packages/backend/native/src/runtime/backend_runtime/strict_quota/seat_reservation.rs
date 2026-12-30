@@ -49,7 +49,9 @@ impl BackendRuntime {
       let (decision, requested) = self
         .reserve_workspace_seats(connection, &input, &emails, &authorizer)
         .await?;
+      // Changing the subscription isn't part of a reviewed invitation.
       if !decision.allowed
+        && input.membership_review.is_none()
         && self
           .sync_workspace_seats(connection, &input.workspace_id, requested)
           .await?
@@ -112,6 +114,32 @@ impl BackendRuntime {
       targets.iter().map(|(_, user_id)| user_id.clone()),
     )
     .await?;
+    if let Some(expected) = &input.membership_review {
+      use super::super::domain_command::membership::{Change, check_seat};
+      let [(email, user_id)] = targets.as_slice() else {
+        return Err(RuntimeError::invalid_input("workspace_membership_changed").into());
+      };
+      let matches: bool = sqlx::query_scalar("SELECT lower(email)=$2 FROM users WHERE id=$1")
+        .bind(user_id)
+        .bind(email)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| RuntimeError::database("verify reviewed recipient", e))?;
+      if !matches {
+        return Err(RuntimeError::invalid_input("workspace_membership_changed").into());
+      }
+      check_seat(
+        authorizer,
+        &mut tx,
+        &input.actor_user_id,
+        &input.workspace_id,
+        Change::Invite {
+          email: (*email).clone(),
+        },
+        expected,
+      )
+      .await?;
+    }
     let manage_allowed = authorizer
       .authorize_workspace_action_in(
         &mut tx,

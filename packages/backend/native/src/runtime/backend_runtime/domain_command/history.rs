@@ -50,30 +50,55 @@ pub(super) async fn recover(
   let retention = history
     .try_get::<i64, _>("retention")
     .map_err(|error| RuntimeError::database("decode recovery retention", error))?;
-  let existing = sqlx::query_scalar::<_, Vec<u8>>(
-    "SELECT blob FROM snapshot_histories WHERE workspace_id=$1 AND guid=$2 AND timestamp=$3",
+  archive(
+    transaction,
+    &workspace_id,
+    &doc_id,
+    current,
+    retention,
+    Some(&actor_user_id),
   )
-  .bind(&workspace_id)
-  .bind(&doc_id)
+  .await?;
+  Ok(json!({ "timestamp": timestamp }))
+}
+
+// Archive the version being replaced in the same transaction as the restore.
+// Never overwrite a historical snapshot with different content.
+pub(super) async fn archive(
+  transaction: &mut Transaction<'_, Postgres>,
+  workspace_id: &str,
+  doc_id: &str,
+  current: crate::runtime::storage_runtime::CurrentDoc,
+  retention: i64,
+  editor: Option<&str>,
+) -> RuntimeResult<DateTime<Utc>> {
+  let existing = sqlx::query_scalar::<_, bool>(
+    "SELECT CASE WHEN octet_length(blob)=octet_length($4::bytea) THEN blob=$4 ELSE false END \
+     FROM snapshot_histories WHERE workspace_id=$1 AND guid=$2 AND timestamp=$3 FOR UPDATE",
+  )
+  .bind(workspace_id)
+  .bind(doc_id)
   .bind(current.updated_at)
+  .bind(&current.blob)
   .fetch_optional(&mut **transaction)
   .await
   .map_err(|error| RuntimeError::database("load current recovery archive", error))?;
-  let archive_timestamp = if existing.as_ref().is_some_and(|blob| blob != &current.blob) {
+  let archive_timestamp = if existing == Some(false) {
     let latest = sqlx::query(
-      "SELECT timestamp,blob,GREATEST(timestamp + interval '1 millisecond', \
+      "SELECT timestamp,CASE WHEN octet_length(blob)=octet_length($3::bytea) THEN blob=$3 ELSE false END AS same_blob, \
+       GREATEST(timestamp + interval '1 millisecond', \
        date_trunc('milliseconds',clock_timestamp())) AS next_timestamp FROM snapshot_histories WHERE workspace_id=$1 \
-       AND guid=$2 ORDER BY timestamp DESC LIMIT 1",
+       AND guid=$2 ORDER BY timestamp DESC LIMIT 1 FOR UPDATE",
     )
-    .bind(&workspace_id)
-    .bind(&doc_id)
+    .bind(workspace_id)
+    .bind(doc_id)
+    .bind(&current.blob)
     .fetch_one(&mut **transaction)
     .await
     .map_err(|error| RuntimeError::database("load latest recovery archive", error))?;
     let same_blob = latest
-      .try_get::<Vec<u8>, _>("blob")
-      .map_err(|error| RuntimeError::database("decode recovery archive", error))?
-      == current.blob;
+      .try_get::<bool, _>("same_blob")
+      .map_err(|error| RuntimeError::database("decode recovery archive", error))?;
     latest
       .try_get::<DateTime<Utc>, _>(if same_blob { "timestamp" } else { "next_timestamp" })
       .map_err(|error| RuntimeError::database("decode recovery archive timestamp", error))?
@@ -89,24 +114,24 @@ pub(super) async fn recover(
          WHERE snapshot_histories.blob=EXCLUDED.blob
        RETURNING xmax = 0"#,
   )
-  .bind(&workspace_id)
-  .bind(&doc_id)
+  .bind(workspace_id)
+  .bind(doc_id)
   .bind(archive_timestamp)
   .bind(current.blob)
   .bind(retention)
-  .bind(&actor_user_id)
+  .bind(editor)
   .fetch_one(&mut **transaction)
   .await
   .map_err(|error| RuntimeError::database("record fixed recovery", error))?;
   invalidate_doc_blob_projection_with_history(
     transaction,
-    &workspace_id,
-    &doc_id,
+    workspace_id,
+    doc_id,
     false,
     inserted.then(|| archive_timestamp.timestamp_micros()),
   )
   .await?;
-  Ok(json!({ "timestamp": timestamp }))
+  Ok(archive_timestamp)
 }
 
 #[cfg(test)]

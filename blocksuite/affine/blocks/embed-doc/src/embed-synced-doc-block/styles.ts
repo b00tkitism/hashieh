@@ -113,6 +113,8 @@ export const blockStyles = css`
     min-width: 0;
     white-space: nowrap;
     overflow: hidden;
+    text-align: -webkit-match-parent;
+    text-align: match-parent;
     text-overflow: ellipsis;
   }
   .affine-embed-synced-doc-editor-overlay {

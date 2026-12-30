@@ -15,9 +15,12 @@ export const ListFloatingToolbar = ({
   open,
   onDelete,
   onRestore,
+  actions,
 }: {
   open: boolean;
   content: ReactNode;
+  /** Buttons for other things to do with the selected items. */
+  actions?: ReactNode;
   onClose: () => void;
   onDelete?: () => void;
   onRestore?: () => void;
@@ -26,6 +29,7 @@ export const ListFloatingToolbar = ({
     <FloatingToolbar className={styles.floatingToolbar} open={open}>
       <FloatingToolbar.Item>{content}</FloatingToolbar.Item>
       <FloatingToolbar.Button onClick={onClose} icon={<CloseIcon />} />
+      {actions}
       {(!!onRestore || !!onDelete) && <FloatingToolbar.Separator />}
       {!!onRestore && (
         <FloatingToolbar.Button

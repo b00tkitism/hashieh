@@ -5699,6 +5699,7 @@ async fn stripe_team_invites_require_a_committed_seat_increase() {
       Some(
         backend
           .reserve_workspace_seats_v1(RuntimeSeatReservationInput {
+            membership_review: None,
             workspace_id: workspace.clone(),
             actor_user_id: owner,
             targets: vec![RuntimeSeatReservationTarget {

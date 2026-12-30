@@ -23,8 +23,18 @@ import {
   type Transaction as YTransaction,
 } from 'yjs';
 
-import type { DocRecord, DocStorage, PeerWorkspaceState } from '../storage';
-import type { DocSync, DocSyncState } from '../sync/doc';
+import type {
+  DocLifecycle,
+  DocRecord,
+  DocStorage,
+  PeerWorkspaceState,
+} from '../storage';
+import {
+  DOC_CREATE_UNAVAILABLE,
+  type DocSync,
+  type DocSyncState,
+  type WaitForSyncedOptions,
+} from '../sync/doc';
 import { AsyncPriorityQueue } from '../utils/async-priority-queue';
 import { isEmptyUpdate } from '../utils/is-empty-update';
 import { takeUntilAbort } from '../utils/take-until-abort';
@@ -52,6 +62,40 @@ type Job =
 interface DocFrontendOptions {
   mergeUpdates?: (updates: Uint8Array[]) => Promise<Uint8Array> | Uint8Array;
 }
+
+/** A failure to load or save a document on this device. It is tried again. */
+export type DocStorageError = { name: string; message: string };
+
+type Held = {
+  jobs: Job[];
+  error: DocStorageError;
+  delay: number;
+  /** Changes were refused for seconds, not just once. */
+  refused: boolean;
+  /** Set while waiting, and undefined during the next attempt. */
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+const HOLD_MIN_MS = 1000;
+const HOLD_MAX_MS = 30_000;
+const REFUSED_MS = 4000;
+const UNANSWERED_CHECK_MS = 1000;
+/** Slow storage is not stuck: any answer starts the count again. */
+const UNANSWERED_CHECKS = 15;
+const nextHold = (delay: number) => Math.min(HOLD_MAX_MS, delay * 2);
+
+const waitFor = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', abort, { once: true });
+  });
 
 export type DocFrontendDocState = {
   /**
@@ -82,6 +126,19 @@ export type DocFrontendDocState = {
    * the error message when syncing with remote peers
    */
   syncErrorMessage: string | null;
+  /**
+   * the name of that error, such as DOC_ACTION_DENIED
+   */
+  syncErrorName: string | null;
+  /**
+   * the remote peers do not have this doc anymore, or no longer grant access to it.
+   * `synced` is true then, because nothing is left to do
+   */
+  syncRemoved: boolean;
+  /**
+   * the doc could not be loaded or saved on this device. `updating` stays true until a retry succeeds
+   */
+  localError: DocStorageError | null;
 };
 
 export type DocFrontendState = {
@@ -117,6 +174,14 @@ export type DocFrontendState = {
 };
 
 export class DocFrontend {
+  /**
+   * Those with changes that the device has refused for seconds, or not answered
+   * for long. They are lost if the page is left now.
+   */
+  static readonly unstored$ = new BehaviorSubject<ReadonlySet<DocFrontend>>(
+    new Set()
+  );
+
   private readonly uniqueId = `frontend:${nanoid()}`;
 
   private readonly prioritySettings = new Map<string, number>();
@@ -128,11 +193,15 @@ export class DocFrontend {
     jobDocQueue: new AsyncPriorityQueue(),
     jobMap: new Map<string, Job[]>(),
     currentJob: null as { docId: string; jobs: Job[] } | null,
+    /** Jobs that failed on this device and wait for another attempt. */
+    held: new Map<string, Held>(),
   };
 
   private readonly statusUpdatedSubject$ = new Subject<string>();
 
   private readonly abort = new AbortController();
+  private answerCheck?: ReturnType<typeof setInterval>;
+  private unanswered = 0;
 
   constructor(
     public readonly storage: DocStorage,
@@ -177,27 +246,58 @@ export class DocFrontend {
     shareReplay({ bufferSize: 1, refCount: true })
   );
 
-  createDoc(docId: string) {
+  /**
+   * If this device cannot store that now, it is tried again. The doc would
+   * otherwise vanish together with what the user is writing into it.
+   */
+  async createDoc(docId: string) {
     this.pendingCreates$.next([...this.pendingCreates$.value, docId]);
-    return this.sync.createDoc(docId).finally(() => {
+    try {
+      for (let delay = HOLD_MIN_MS; ; delay = nextHold(delay)) {
+        try {
+          return await this.sync.createDoc(docId);
+        } catch (error) {
+          if (error instanceof Error && error.name === DOC_CREATE_UNAVAILABLE)
+            throw error;
+          throwIfAborted(this.abort.signal);
+          console.error('Local doc storage failed, retrying', docId, error);
+        }
+        await waitFor(delay, this.abort.signal);
+      }
+    } finally {
       this.pendingCreates$.next(
         this.pendingCreates$.value.filter(id => id !== docId)
       );
-    });
+    }
+  }
+
+  /** Created here, and not confirmed by the local storage yet. */
+  isCreatingDoc(docId: string) {
+    return this.pendingCreates$.value.includes(docId);
   }
 
   refreshWorkspaceState() {
     return this.sync.refreshWorkspaceState();
   }
 
-  async applyDocLifecycle(
-    docId: string,
-    lifecycle: 'trash' | 'restore' | 'delete'
-  ) {
+  async applyDocLifecycle(docId: string, lifecycle: DocLifecycle) {
     if (!this.storage.applyDocLifecycle) {
       throw new Error('Document lifecycle is unavailable');
     }
     return this.storage.applyDocLifecycle(docId, lifecycle);
+  }
+
+  /** The part of `docState$` that this side knows without asking the storage. */
+  localState(docId: string) {
+    return {
+      ready: this.status.readyDocs.has(docId),
+      loaded: this.status.connectedDocs.has(docId),
+      updating:
+        (this.status.jobMap.get(docId)?.length ?? 0) > 0 ||
+        this.status.currentJob?.docId === docId ||
+        this.status.held.has(docId),
+      localError: this.status.held.get(docId)?.error ?? null,
+    };
   }
 
   private _docState$(docId: string): Observable<DocFrontendDocState> {
@@ -205,15 +305,10 @@ export class DocFrontend {
       ready: boolean;
       loaded: boolean;
       updating: boolean;
+      localError: DocStorageError | null;
     }>(subscribe => {
       const next = () => {
-        subscribe.next({
-          ready: this.status.readyDocs.has(docId),
-          loaded: this.status.connectedDocs.has(docId),
-          updating:
-            (this.status.jobMap.get(docId)?.length ?? 0) > 0 ||
-            this.status.currentJob?.docId === docId,
-        });
+        subscribe.next(this.localState(docId));
       };
       next();
       return this.statusUpdatedSubject$.subscribe(updatedId => {
@@ -228,6 +323,8 @@ export class DocFrontend {
         syncing: sync.syncing,
         syncRetrying: sync.retrying,
         syncErrorMessage: sync.errorMessage,
+        syncErrorName: sync.errorName ?? null,
+        syncRemoved: sync.removed ?? false,
       }))
     );
   }
@@ -248,8 +345,7 @@ export class DocFrontend {
           subscriber.next({
             total: this.status.docs.size,
             loaded: this.status.connectedDocs.size,
-            updating:
-              this.status.jobMap.size > 0 || this.status.currentJob !== null,
+            updating: this.updating,
           });
         };
         next();
@@ -291,9 +387,96 @@ export class DocFrontend {
     });
   }
 
+  /** Whether something is not stored on this device yet. */
+  get updating() {
+    return (
+      this.status.jobMap.size > 0 ||
+      this.status.currentJob !== null ||
+      this.status.held.size > 0
+    );
+  }
+
+  private updateUnstored() {
+    const unstored =
+      !this.stopped$.value &&
+      (this.unanswered >= UNANSWERED_CHECKS ||
+        [...this.status.held.values()].some(({ refused }) => refused));
+    const all = new Set(DocFrontend.unstored$.value);
+    if (unstored === all.has(this)) return;
+    if (unstored) all.add(this);
+    else all.delete(this);
+    DocFrontend.unstored$.next(all);
+  }
+
+  /** A stuck database gives neither a result nor an error. */
+  private awaitAnswer() {
+    // Counted, because the time also passes while the computer sleeps.
+    this.answerCheck ??= setInterval(() => {
+      const { currentJob, jobMap } = this.status;
+      const waits = [currentJob?.jobs ?? [], ...jobMap.values()].some(jobs =>
+        jobs.some(job => job.type === 'save')
+      );
+      if (waits) this.unanswered++;
+      else this.stopAwaiting();
+      this.updateUnstored();
+    }, UNANSWERED_CHECK_MS);
+  }
+
+  private stopAwaiting() {
+    clearInterval(this.answerCheck);
+    this.answerCheck = undefined;
+    this.unanswered = 0;
+  }
+
+  /**
+   * The storage has lost what it had. Give it all that is loaded here, before
+   * later changes, which could not be read alone.
+   */
+  storeAgain() {
+    this.unanswered = 0;
+    for (const held of this.status.held.values()) held.refused = false;
+    this.updateUnstored();
+    this.retryHeld();
+    for (const docId of this.status.connectedDocs) {
+      const doc = this.status.docs.get(docId);
+      if (!doc) continue;
+      this.schedule({ type: 'save', docId, update: encodeStateAsUpdate(doc) });
+    }
+  }
+
+  /** A paused local save, distinct from a failed load or a retry in flight. */
+  canRetryHeldDoc(docId: string) {
+    return (
+      !this.abort.signal.aborted &&
+      this.status.connectedDocs.has(docId) &&
+      this.status.held.get(docId)?.timer !== undefined
+    );
+  }
+
+  /** Retry only the reviewed save. A later failure has its own identity.
+   * Keep the ordinary queue, including new edits made while it was waiting. */
+  retryHeldDoc(docId: string, expected: DocStorageError) {
+    const held = this.status.held.get(docId);
+    if (!held || held.error !== expected || !this.canRetryHeldDoc(docId))
+      return false;
+    this.retry(docId, held);
+    this.statusUpdatedSubject$.next(docId);
+    return true;
+  }
+
+  /** Try now what would be tried later. */
+  retryHeld() {
+    for (const [docId, held] of this.status.held) {
+      if (held.timer) this.retry(docId, held);
+    }
+  }
+
   stop() {
     this.stopped$.next(true);
     this.abort.abort(MANUALLY_STOP);
+    for (const { timer } of this.status.held.values()) clearTimeout(timer);
+    this.stopAwaiting();
+    this.updateUnstored();
   }
 
   private async mainLoop(signal?: AbortSignal) {
@@ -331,36 +514,114 @@ export class DocFrontend {
         this.status.currentJob = { docId, jobs };
         this.statusUpdatedSubject$.next(docId);
 
-        const { apply, load, save } = groupBy(jobs, job => job.type) as {
-          [key in Job['type']]?: Job[];
-        };
-
-        if (load?.length) {
-          await this.jobs.load(load[0] as any, signal);
-        }
-
-        for (const applyJob of apply ?? []) {
-          await this.jobs.apply(applyJob as any, signal);
-        }
-
-        if (save?.length) {
-          try {
-            await this.jobs.save(docId, save as any, signal);
-          } catch (error) {
-            if (!(error instanceof Error) || error.name !== 'DOC_DELETED')
-              throw error;
-            const doc = this.status.docs.get(docId);
-            if (doc) this.disconnectDoc(doc);
-          }
-        }
+        await this.process(docId, jobs, signal);
 
         this.status.currentJob = null;
+        this.unanswered = 0;
+        this.updateUnstored();
         this.statusUpdatedSubject$.next(docId);
       }
     } finally {
       dispose();
       disposeDelete?.();
     }
+  }
+
+  private async process(docId: string, incoming: Job[], signal?: AbortSignal) {
+    const held = this.status.held.get(docId);
+    const retrying = held && held.timer === undefined;
+    let jobs = incoming;
+    if (held && !retrying) {
+      // Before the content is loaded, nothing can be applied or saved. After
+      // that, only saving waits for the next attempt.
+      const waits = held.jobs.some(job => job.type === 'load')
+        ? () => true
+        : (job: Job) => job.type === 'save';
+      held.jobs.push(...jobs.filter(waits));
+      jobs = jobs.filter(job => !waits(job));
+    }
+    const { apply, load, save } = groupBy(jobs, job => job.type) as {
+      [key in Job['type']]?: Job[];
+    };
+
+    try {
+      if (load?.length) {
+        await this.jobs.load(load[0] as any, signal);
+      }
+    } catch (error) {
+      this.hold(docId, jobs, error, signal);
+      return;
+    }
+
+    for (const applyJob of apply ?? []) {
+      await this.jobs.apply(applyJob as any, signal);
+    }
+
+    try {
+      if (save?.length) {
+        await this.jobs.save(docId, save as any, signal);
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'DOC_DELETED') {
+        const doc = this.status.docs.get(docId);
+        if (doc) this.disconnectDoc(doc);
+      } else {
+        this.hold(docId, save ?? [], error, signal);
+      }
+      return;
+    }
+
+    if (retrying) {
+      this.release(docId);
+    }
+  }
+
+  /**
+   * Keep jobs that this device could not store, for example because its disk is full,
+   * and try them again later. Other docs go on meanwhile.
+   */
+  private hold(
+    docId: string,
+    jobs: Job[],
+    reason: unknown,
+    signal?: AbortSignal
+  ) {
+    throwIfAborted(signal);
+    if (!this.status.docs.has(docId)) {
+      return;
+    }
+    const previous = this.status.held.get(docId);
+    if (!previous) {
+      console.error('Local doc storage failed, retrying', docId, reason);
+    }
+    const delay = previous ? nextHold(previous.delay) : HOLD_MIN_MS;
+    const held: Held = {
+      jobs,
+      error:
+        reason instanceof Error
+          ? { name: reason.name, message: reason.message }
+          : { name: 'Error', message: String(reason) },
+      delay,
+      refused: delay >= REFUSED_MS && jobs.some(job => job.type === 'save'),
+    };
+    held.timer = setTimeout(() => this.retry(docId, held), delay);
+    this.status.held.set(docId, held);
+    this.updateUnstored();
+  }
+
+  private retry(docId: string, held: Held) {
+    clearTimeout(held.timer);
+    held.timer = undefined;
+    const later = this.status.jobMap.get(docId) ?? [];
+    this.status.jobMap.set(docId, [...held.jobs.splice(0), ...later]);
+    this.status.jobDocQueue.push(docId, this.prioritySettings.get(docId));
+    this.awaitAnswer();
+  }
+
+  private release(docId: string) {
+    clearTimeout(this.status.held.get(docId)?.timer);
+    this.status.held.delete(docId);
+    this.updateUnstored();
   }
 
   /**
@@ -408,13 +669,18 @@ export class DocFrontend {
       jobs: (Job & { type: 'save' })[],
       signal?: AbortSignal
     ) => {
-      if (!this.status.docs.has(docId)) {
+      const doc = this.status.docs.get(docId);
+      if (!doc) {
         return;
       }
       if (this.status.connectedDocs.has(docId)) {
-        const merged = await this.mergeUpdates(
-          jobs.map(j => j.update).filter(update => !isEmptyUpdate(update))
-        );
+        // After a failure the storage may also have lost what it had before.
+        // A change alone could not be read without that.
+        const merged = this.status.held.has(docId)
+          ? encodeStateAsUpdate(doc)
+          : await this.mergeUpdates(
+              jobs.map(j => j.update).filter(update => !isEmptyUpdate(update))
+            );
         throwIfAborted(signal);
         await this.storage.pushDocUpdate(
           {
@@ -464,6 +730,7 @@ export class DocFrontend {
     this.status.readyDocs.delete(doc.guid);
     this.status.jobDocQueue.remove(doc.guid);
     this.status.jobMap.delete(doc.guid);
+    this.release(doc.guid);
     this.statusUpdatedSubject$.next(doc.guid);
     doc.off('update', this.handleDocUpdate);
   }
@@ -512,6 +779,7 @@ export class DocFrontend {
     const existingJobs = this.status.jobMap.get(job.docId) ?? [];
     existingJobs.push(job);
     this.status.jobMap.set(job.docId, existingJobs);
+    if (job.type === 'save') this.awaitAnswer();
     this.statusUpdatedSubject$.next(job.docId);
   }
 
@@ -598,9 +866,14 @@ ${changedList}
     );
   }
 
-  async waitForSynced(docId?: string, abort?: AbortSignal) {
+  /** See `DocSync.waitForSynced` for the options. */
+  async waitForSynced(
+    docId?: string,
+    abort?: AbortSignal,
+    options?: WaitForSyncedOptions
+  ) {
     await this.waitForUpdated(docId, abort);
-    await this.sync.waitForSynced(docId, abort);
+    await this.sync.waitForSynced(docId, abort, options);
   }
 
   async waitForDocReady(docId: string, abort?: AbortSignal) {

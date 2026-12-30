@@ -1,6 +1,7 @@
 package app.affine.pro
 
 import android.view.KeyEvent
+import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnectionWrapper
@@ -250,5 +251,116 @@ class AffineInputConnectionTest {
         assertEquals("你b", field.text.toString())
         assertEquals(1, field.selectionStart)
         assertFalse(input.composing)
+    }
+
+    private class RecordingConnection(private val accepted: Boolean) :
+        BaseInputConnection(View(ApplicationProvider.getApplicationContext()), true) {
+        val calls = mutableListOf<String>()
+
+        private fun record(call: String): Boolean {
+            calls.add(call)
+            return accepted
+        }
+
+        override fun setComposingRegion(start: Int, end: Int) = record("region:$start:$end")
+
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int) =
+            record("compose:$text:$newCursorPosition")
+
+        override fun commitText(text: CharSequence?, newCursorPosition: Int) =
+            record("commit:$text:$newCursorPosition")
+
+        override fun finishComposingText() = record("finish")
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int) =
+            record("delete:$beforeLength:$afterLength")
+
+        override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) =
+            record("delete-code-points:$beforeLength:$afterLength")
+
+        override fun setSelection(start: Int, end: Int) = record("selection:$start:$end")
+
+        override fun performEditorAction(editorAction: Int) = record("action:$editorAction")
+
+        override fun sendKeyEvent(event: KeyEvent) = record("key:${event.action}:${event.keyCode}")
+    }
+
+    @Test
+    @UiThreadTest
+    fun plainInputsKeepNativeCompositionSelectionAndDeletion() {
+        val target = RecordingConnection(accepted = false)
+        val connection = AffineInputConnection(target, { focused }) { deletes.add(it) }
+        bridge(connection).setEditorFocused(false)
+
+        assertFalse(connection.setComposingRegion(1, 4))
+        assertFalse(connection.setComposingText("سلام", -1))
+        assertFalse(connection.commitText("سلام", 2))
+        assertFalse(connection.finishComposingText())
+        assertFalse(connection.deleteSurroundingText(1, 0))
+        assertFalse(connection.deleteSurroundingText(2, 1))
+        assertFalse(connection.deleteSurroundingTextInCodePoints(1, 2))
+        assertFalse(connection.setSelection(0, 4))
+        assertFalse(connection.performEditorAction(EditorInfo.IME_ACTION_DONE))
+        assertFalse(connection.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL)))
+        assertFalse(connection.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL)))
+
+        assertEquals(
+            listOf(
+                "region:1:4", "compose:سلام:-1", "commit:سلام:2", "finish",
+                "delete:1:0", "delete:2:1", "delete-code-points:1:2", "selection:0:4",
+                "action:6", "key:0:67", "key:1:67",
+            ),
+            target.calls,
+        )
+        assertTrue(deletes.isEmpty())
+    }
+
+    @Test
+    @UiThreadTest
+    fun focusTransitionsDoNotReplayThePreviousEditorsComposition() {
+        val target = RecordingConnection(accepted = true)
+        val input = AffineInputConnection(target, { focused }) { deletes.add(it) }
+        val bridge = bridge(input)
+        assertTrue(input.setComposingText("hello", 1))
+        bridge.onCompositionStart()
+        assertTrue(input.setComposingText("help", 1))
+
+        bridge.setEditorFocused(false)
+        assertFalse(input.composing)
+        assertTrue(input.setComposingRegion(0, 4))
+        assertTrue(input.setComposingText("سلام", 1))
+        // The blurred editor can deliver its last DOM end during textarea input.
+        bridge.onCompositionEnd()
+        assertTrue(input.composing)
+        assertTrue(input.finishComposingText())
+
+        bridge.setEditorFocused(true)
+        assertTrue(input.setComposingText("world", 1))
+        bridge.onCompositionStart()
+        bridge.onCompositionEnd()
+        assertFalse(input.composing)
+        assertTrue(input.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL)))
+        assertEquals(listOf(AndroidImeInputType.BACKWARD_DELETE), deletes)
+        assertEquals(
+            listOf(
+                "compose:hello:1", "compose:help:1",
+                "region:0:4", "compose:سلام:1", "finish", "compose:world:1",
+            ),
+            target.calls,
+        )
+    }
+
+    @Test
+    @UiThreadTest
+    fun unfinishedPlainCompositionDoesNotBlockEditorDeleteAfterRefocus() {
+        val input = connection()
+        val bridge = bridge(input)
+        bridge.setEditorFocused(false)
+        assertTrue(input.setComposingText("سلام", 1))
+        assertTrue(input.composing)
+        bridge.setEditorFocused(true)
+        assertFalse(input.composing)
+        assertTrue(input.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_FORWARD_DEL)))
+        assertEquals(listOf(AndroidImeInputType.FORWARD_DELETE), deletes)
     }
 }

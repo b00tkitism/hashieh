@@ -252,6 +252,11 @@ export class FileDropExtension extends LifeCycleWatcher {
         }
 
         this.onDrop(event);
+        // What follows the pointer is throttled, so it can lag behind.
+        const element = getClosestBlockComponentByPoint(new Point(x, y));
+        if (element) {
+          this.closestElement$.value = element;
+        }
 
         const target = this.dropTarget$.peek();
         const std = this.std;
