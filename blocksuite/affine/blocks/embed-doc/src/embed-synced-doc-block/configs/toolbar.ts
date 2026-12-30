@@ -39,7 +39,7 @@ import {
 } from '@blocksuite/icons/lit';
 import { BlockFlavourIdentifier, isGfxBlockComponent } from '@blocksuite/std';
 import {
-  type BlockModel,
+  addBlockCopy,
   type ExtensionType,
   Slice,
   Text,
@@ -252,11 +252,7 @@ const builtinToolbarConfig = {
             const model = ctx.getCurrentModelByType(EmbedSyncedDocModel);
             if (!model) return;
 
-            const { flavour, parent } = model;
-            const props = getBlockProps(model);
-            const index = parent?.children.indexOf(model);
-
-            ctx.store.addBlock(flavour, props, parent, index);
+            addBlockCopy(model, getBlockProps(model), 'before');
           },
         },
       ],
@@ -332,21 +328,18 @@ const builtinSurfaceToolbarConfig = {
         const syncedDocModel = ctx.getCurrentModelByType(EmbedSyncedDocModel);
         if (!syncedDocModel) return;
 
-        let contentModels: BlockModel[] = [];
-        {
-          const doc = ctx.store.workspace.getDoc(syncedDocModel.props.pageId);
-          // TODO(@L-Sun): clear query cache
-          const store = doc?.getStore({ readonly: true });
-          if (!store) return;
-          contentModels = store
-            .getModelsByFlavour('affine:note')
-            .filter(
-              (note): note is NoteBlockModel =>
-                matchModels(note, [NoteBlockModel]) &&
-                note.props.displayMode !== NoteDisplayMode.EdgelessOnly
-            )
-            .flatMap(note => note.children);
-        }
+        const doc = ctx.store.workspace.getDoc(syncedDocModel.props.pageId);
+        // TODO(@L-Sun): clear query cache
+        const source = doc?.getStore({ readonly: true });
+        if (!source) return;
+        const contentModels = source
+          .getModelsByFlavour('affine:note')
+          .filter(
+            (note): note is NoteBlockModel =>
+              matchModels(note, [NoteBlockModel]) &&
+              note.props.displayMode !== NoteDisplayMode.EdgelessOnly
+          )
+          .flatMap(note => note.children);
         if (contentModels.length === 0) return;
 
         ctx.store.captureSync();
@@ -398,7 +391,8 @@ const builtinSurfaceToolbarConfig = {
               );
 
               await std.clipboard.duplicateSlice(
-                Slice.fromModels(std.store, children),
+                // Exporters look up block metadata in the document of the slice.
+                Slice.fromModels(source, children),
                 std.store,
                 noteId
               );

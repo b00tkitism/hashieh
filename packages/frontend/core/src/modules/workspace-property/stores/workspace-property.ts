@@ -21,6 +21,39 @@ type LegacyWorkspacePropertyInfoList = Record<
   LegacyWorkspacePropertyInfo | undefined
 >;
 
+// Store just the fields the user changed. Filling in a built-in's defaults
+// on read lets two devices change its visibility and position independently,
+// even when neither has materialized that row yet.
+function withDefaults(field: DocCustomPropertyInfo): DocCustomPropertyInfo {
+  const base = BUILT_IN_CUSTOM_PROPERTY_TYPE.find(
+    item => item.id === field.id && item.type === field.type
+  );
+  return base
+    ? {
+        ...field,
+        index: field.index ?? base.index,
+        show: field.show ?? base.show,
+      }
+    : field;
+}
+
+function mergeProperties(
+  db: DocCustomPropertyInfo[],
+  legacy: DocCustomPropertyInfo[]
+) {
+  // The legacy row already has its own effective visibility and order.
+  // Its first move must not pick up a hidden built-in's defaults.
+  const legacyIds = new Set(legacy.map(item => item.id));
+  const saved = [
+    ...db.map(field => (legacyIds.has(field.id) ? field : withDefaults(field))),
+    ...differenceBy(legacy, db, i => i.id),
+  ];
+  return [
+    ...saved,
+    ...differenceBy(BUILT_IN_CUSTOM_PROPERTY_TYPE, saved, i => i.id),
+  ].filter(item => !item.isDeleted);
+}
+
 export class WorkspacePropertyStore extends Store {
   constructor(
     private readonly workspaceService: WorkspaceService,
@@ -34,13 +67,7 @@ export class WorkspacePropertyStore extends Store {
     const legacy = this.upgradeLegacyWorkspacePropertyInfoList(
       this.getLegacyWorkspacePropertyInfoList()
     );
-    const builtIn = BUILT_IN_CUSTOM_PROPERTY_TYPE;
-    const withLegacy = [...db, ...differenceBy(legacy, db, i => i.id)];
-    const all = [
-      ...withLegacy,
-      ...differenceBy(builtIn, withLegacy, i => i.id),
-    ];
-    return all.filter(i => !i.isDeleted);
+    return mergeProperties(db, legacy);
   }
 
   createWorkspaceProperty(
@@ -59,7 +86,9 @@ export class WorkspacePropertyStore extends Store {
   updateWorkspaceProperty(id: string, config: Partial<DocCustomPropertyInfo>) {
     const needMigration = !this.dbService.db.docCustomPropertyInfo.get(id);
     const isBuiltIn =
-      needMigration && BUILT_IN_CUSTOM_PROPERTY_TYPE.some(i => i.id === id);
+      needMigration &&
+      BUILT_IN_CUSTOM_PROPERTY_TYPE.some(i => i.id === id) &&
+      !this.getLegacyWorkspacePropertyInfo(id)?.type;
     if (isBuiltIn) {
       this.createWorkspacePropertyFromBuiltIn(id, config);
     } else if (needMigration) {
@@ -80,6 +109,7 @@ export class WorkspacePropertyStore extends Store {
       type: (legacy?.type ??
         'unknown') /* should never reach here, just for safety, we need handle unknown property type */ as WorkspacePropertyType,
       name: legacy?.name,
+      icon: legacy?.icon,
       ...override,
     });
   }
@@ -92,7 +122,11 @@ export class WorkspacePropertyStore extends Store {
     if (!builtIn) {
       return;
     }
-    this.createWorkspaceProperty({ ...builtIn, ...override });
+    this.createWorkspaceProperty({
+      id: builtIn.id,
+      type: builtIn.type,
+      ...override,
+    });
   }
 
   watchWorkspaceProperties() {
@@ -101,17 +135,7 @@ export class WorkspacePropertyStore extends Store {
         map(this.upgradeLegacyWorkspacePropertyInfoList)
       ),
       this.dbService.db.docCustomPropertyInfo.find$(),
-    ]).pipe(
-      map(([legacy, db]) => {
-        const builtIn = BUILT_IN_CUSTOM_PROPERTY_TYPE;
-        const withLegacy = [...db, ...differenceBy(legacy, db, i => i.id)];
-        const all = [
-          ...withLegacy,
-          ...differenceBy(builtIn, withLegacy, i => i.id),
-        ];
-        return all.filter(i => !i.isDeleted);
-      })
-    );
+    ]).pipe(map(([legacy, db]) => mergeProperties(db, legacy)));
   }
 
   private upgradeLegacyWorkspacePropertyInfoList(

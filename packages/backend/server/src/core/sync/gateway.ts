@@ -18,6 +18,7 @@ import type { Request } from 'express';
 import { ClsInterceptor } from 'nestjs-cls';
 import semver from 'semver';
 import { type Server, Socket } from 'socket.io';
+import { z } from 'zod';
 
 import {
   AccessDenied,
@@ -163,9 +164,23 @@ interface DeleteDocMessage {
   docId: string;
 }
 
+const reviewClock = z.number().int().positive().max(8640000000000000);
+const trashReview = z
+  .object({
+    kind: z.literal('delete_trashed'),
+    accountId: z.string().min(1),
+    workspaceId: z.string().min(1),
+    docId: z.string().min(1),
+    trashedAt: reviewClock,
+    updatedAt: reviewClock,
+    reviewedAt: reviewClock,
+    rootUpdatedAt: reviewClock.nullable(),
+  })
+  .strict();
+
 interface DocLifecycleMessage extends DeleteDocMessage {
   physicalDocId?: string;
-  lifecycle: 'trash' | 'restore' | 'delete';
+  lifecycle: 'trash' | 'restore' | 'delete' | z.infer<typeof trashReview>;
 }
 
 interface LoadDocTimestampsMessage {
@@ -1553,7 +1568,75 @@ export class SpaceSyncGateway
       lifecycle,
       physicalDocId,
     }: DocLifecycleMessage
-  ): Promise<EventResponse<{ timestamp: number; deletedDocIds?: string[] }>> {
+  ): Promise<
+    EventResponse<{ timestamp: number; deletedDocIds?: string[]; stale?: true }>
+  > {
+    if (typeof lifecycle !== 'string') {
+      const review = trashReview.safeParse(lifecycle);
+      if (
+        !review.success ||
+        spaceType !== SpaceType.Workspace ||
+        physicalDocId !== undefined ||
+        review.data.accountId !== user.id ||
+        review.data.workspaceId !== spaceId ||
+        review.data.docId !== docId ||
+        canonicalDocId(docId, spaceId) !== docId
+      ) {
+        throw new BadRequest('Invalid Trash review');
+      }
+      this.selectAdapter(client, SpaceType.Workspace).assertIn(spaceId);
+      const { trashedAt, updatedAt, reviewedAt, rootUpdatedAt } = review.data;
+      try {
+        const output = await this.runtime.executeDomainCommandV1({
+          command: 'apply_doc_lifecycle',
+          actorUserId: user.id,
+          workspaceId: spaceId,
+          docId,
+          lifecycle: {
+            delete_trashed: {
+              trashedAt: new Date(trashedAt).toISOString(),
+              updatedAt: new Date(updatedAt).toISOString(),
+              reviewedAt: new Date(reviewedAt).toISOString(),
+              rootUpdatedAt:
+                rootUpdatedAt === null
+                  ? null
+                  : new Date(rootUpdatedAt).toISOString(),
+            },
+          },
+        });
+        if (output.rootUpdate) {
+          const root = output.rootUpdate as {
+            timestamp: number;
+            update: string;
+          };
+          // Protocol 1 stores the note list in the root. All connected
+          // peers, including the requester, need the committed deletion.
+          this.publishDocUpdate({
+            spaceType,
+            spaceId,
+            docId: spaceId,
+            editor: user.id,
+            updates: [Buffer.from(root.update, 'base64')],
+            timestamp: root.timestamp,
+          });
+        }
+        return {
+          data: {
+            timestamp: Number(output.timestamp),
+            deletedDocIds: output.deletedDocIds as string[],
+          },
+        };
+      } catch (error) {
+        const code = backendRuntimeErrorCode(error);
+        if (code === 'doc_revision_conflict') {
+          return { data: { timestamp: 0, stale: true } };
+        }
+        if (code === 'domain_permission_denied') {
+          throw new DocActionDenied({ action: 'Doc.Delete', docId, spaceId });
+        }
+        throw error;
+      }
+    }
     if (!['trash', 'restore', 'delete'].includes(lifecycle)) {
       throw new BadRequest('Invalid document lifecycle');
     }

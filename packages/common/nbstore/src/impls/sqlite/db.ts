@@ -94,6 +94,14 @@ export interface NativeDBApis {
   ) => Promise<DocDiff | null>;
   mergeUpdates?: (updates: Uint8Array[]) => Promise<Uint8Array>;
   deleteDoc: (id: string, docId: string) => Promise<void>;
+  deleteLocalTrash?: (
+    id: string,
+    docId: string,
+    rootId: string,
+    updatedAt: Date,
+    rootUpdatedAt: Date,
+    rootUpdate: Uint8Array
+  ) => Promise<Date | null>;
   getDocClocks: (id: string, after?: Date | null) => Promise<DocClock[]>;
   getDocClock: (id: string, docId: string) => Promise<DocClock | null>;
   getDocIndexedClock: (

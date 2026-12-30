@@ -125,10 +125,12 @@ export class BlockRenderer
       ${this.renderIcon()}
       <rich-text
         .yText=${model.text}
+        .store=${this.host.store}
         .attributesSchema=${this.attributesSchema}
         .attributeRenderer=${this.attributeRenderer}
         .embedChecker=${this.inlineManager.embedChecker}
         .markdownMatches=${this.inlineManager.markdownMatches}
+        dir="auto"
         class="inline-editor"
       ></rich-text>
     `;

@@ -3,6 +3,7 @@ import { toggleEmbedCardCreateModal } from '@blocksuite/affine-components/embed-
 import type { SlashMenuConfig } from '@blocksuite/affine-widget-slash-menu';
 import { FigmaDuotoneIcon } from '@blocksuite/icons/lit';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
+import { deleteBlankLine } from '@blocksuite/store';
 
 import { FigmaTooltip } from './tooltips';
 
@@ -27,7 +28,7 @@ export const embedFigmaSlashMenuConfig: SlashMenuConfig = {
             return;
           }
           const index = parentModel.children.indexOf(model) + 1;
-          await toggleEmbedCardCreateModal(
+          const id = await toggleEmbedCardCreateModal(
             host,
             'Figma',
             'The added Figma link will be displayed as an embed view.',
@@ -39,7 +40,7 @@ export const embedFigmaSlashMenuConfig: SlashMenuConfig = {
               }
             }
           );
-          if (model.text?.length === 0) std.store.deleteBlock(model);
+          deleteBlankLine(model, id);
         })().catch(console.error);
       },
     },

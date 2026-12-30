@@ -6,11 +6,19 @@ import * as Y from 'yjs';
 
 import type { VLine } from '../components/v-line.js';
 import type { InlineEditor } from '../inline-editor.js';
+import {
+  externalEdit,
+  isFocusOutside,
+  isTypingOutside,
+} from '../range/active.js';
 import type { InlineRange } from '../types.js';
 import { deltaInsertsToChunks } from '../utils/delta-convert.js';
 
 export class RenderService<TextAttributes extends BaseTextAttributes> {
   private _pendingRemoteInlineRangeSync = false;
+
+  /** The user changed the text, for example with a menu, and goes on in it. */
+  private _changedByUser = false;
 
   private _carriageReturnValidationCounter = 0;
 
@@ -48,7 +56,8 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
     };
     if (!this.editor.isValidInlineRange(newInlineRange)) return;
 
-    this.editor.setInlineRange(newInlineRange);
+    // It is shown when the text has been drawn.
+    this.editor.rangeService.keepInlineRange(newInlineRange);
   };
 
   private readonly _onYTextChange = (
@@ -69,8 +78,10 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
       );
     }
 
-    if (!transaction.local) {
+    if (!transaction.local || transaction.meta.has(externalEdit)) {
       this._pendingRemoteInlineRangeSync = true;
+    } else {
+      this._changedByUser = true;
     }
 
     this.render();
@@ -169,13 +180,27 @@ export class RenderService<TextAttributes extends BaseTextAttributes> {
       .waitForUpdate()
       .then(() => {
         if (renderVersion !== this._renderVersion) return;
+        // See the rule in `RangeBinding`.
+        const keepsFocus =
+          isTypingOutside(rootElement) ||
+          (!this._changedByUser && isFocusOutside(rootElement));
+        this._changedByUser = false;
+        const { inlineRangeProviderOverride } = this.editor;
         if (this._pendingRemoteInlineRangeSync) {
           this._pendingRemoteInlineRangeSync = false;
-          this._syncRemoteInlineRange();
+          // The selection of a note already moves with the text.
+          if (!inlineRangeProviderOverride) {
+            this._syncRemoteInlineRange();
+          }
         }
         this._rendering = false;
         this.editor.slots.renderComplete.next();
-        this.editor.syncInlineRange();
+        if (keepsFocus) return;
+        if (inlineRangeProviderOverride) {
+          this.editor.inlineRangeProvider.showSelection?.();
+        } else {
+          this.editor.syncInlineRange();
+        }
       })
       .catch(error => {
         if (renderVersion === this._renderVersion) {

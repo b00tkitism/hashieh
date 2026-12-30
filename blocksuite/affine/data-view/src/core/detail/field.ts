@@ -69,6 +69,8 @@ export class RecordField extends SignalWatcher(
 
     .filed-name {
       overflow: hidden;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
@@ -259,7 +261,7 @@ export class RecordField extends SignalWatcher(
           <div class="icon">
             <uni-lit .uni="${this.column.icon}"></uni-lit>
           </div>
-          <div class="filed-name">${column.name$.value}</div>
+          <div dir="auto" class="filed-name">${column.name$.value}</div>
         </div>
       </div>
       <div @click="${this._click}" class="${contentClass}">

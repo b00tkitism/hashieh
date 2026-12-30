@@ -12,6 +12,7 @@ import {
 } from '@blocksuite/icons/lit';
 import { html } from 'lit';
 
+import { dataViewMenuGroups } from '../../../core/action-menu.js';
 import { TableViewRowSelection } from '../selection';
 import type { TableSelectionController } from './controller/selection.js';
 import type { TableViewUILogic } from './table-view-ui-logic.js';
@@ -35,15 +36,26 @@ export const openDetail = (
 export const popRowMenu = (
   tableViewLogic: TableViewUILogic,
   ele: PopupTarget,
-  selectionController: TableSelectionController
+  selectionController: TableSelectionController,
+  target?: { rowId: string; columnId?: string }
 ) => {
   const selection = selectionController.selection;
   if (!TableViewRowSelection.is(selection)) {
     return;
   }
+  const rows = TableViewRowSelection.rowsIds(selection);
+  const primary = target?.rowId ?? rows[0];
+  if (!primary) return;
+  const actions = dataViewMenuGroups({
+    view: tableViewLogic.view,
+    rowId: primary,
+    columnId: target?.columnId,
+    selectedRowIds: rows,
+    current: () => selectionController.selection === selection,
+  });
   if (selection.rows.length > 1) {
-    const rows = TableViewRowSelection.rowsIds(selection);
     popFilterableSimpleMenu(ele, [
+      ...actions,
       menu.group({
         name: '',
         items: [
@@ -82,6 +94,7 @@ export const popRowMenu = (
   const row = selection.rows[0];
   if (!row) return;
   popFilterableSimpleMenu(ele, [
+    ...actions,
     menu.action({
       name: 'Expand Row',
       prefix: ExpandFullIcon(),

@@ -1,9 +1,10 @@
 import { SignalWatcher, WithDisposable } from '@blocksuite/global/lit';
 import { ShadowlessElement } from '@blocksuite/std';
 import { computed, signal } from '@preact/signals-core';
-import { css } from 'lit';
+import { css, html } from 'lit';
 import { property } from 'lit/decorators.js';
 
+import { dataViewMenuButton } from '../../../core/action-menu.js';
 import { renderUniLit } from '../../../core/index.js';
 import type {
   CellRenderProps,
@@ -68,28 +69,14 @@ export class TableViewCellContainer extends SignalWatcher(
     }
     const selectionView = this.selectionController;
     if (selectionView) {
-      const selection = selectionView.selection;
-      const shouldEnterEditMode =
-        editing && this.cell?.beforeEnterEditMode() !== false;
-      if (selection && this.isSelected(selection) && shouldEnterEditMode) {
-        selectionView.selection = TableViewAreaSelection.create({
-          groupKey: this.groupKey,
-          focus: {
-            rowIndex: this.rowIndex,
-            columnIndex: this.columnIndex,
-          },
-          isEditing: true,
-        });
-      } else {
-        selectionView.selection = TableViewAreaSelection.create({
-          groupKey: this.groupKey,
-          focus: {
-            rowIndex: this.rowIndex,
-            columnIndex: this.columnIndex,
-          },
-          isEditing: false,
-        });
-      }
+      selectionView.selection = TableViewAreaSelection.create({
+        groupKey: this.groupKey,
+        focus: {
+          rowIndex: this.rowIndex,
+          columnIndex: this.columnIndex,
+        },
+        isEditing: editing,
+      });
     }
   };
 
@@ -109,7 +96,15 @@ export class TableViewCellContainer extends SignalWatcher(
     super.connectedCallback();
     this._disposables.addFromEvent(this, 'click', () => {
       if (!this.isEditing$.value) {
-        this.selectCurrentCell(!this.column.readonly$.value);
+        // The first click selects the cell, the second one edits it.
+        const selection = this.selectionController?.selection;
+        const isSelected = !!selection && this.isSelected(selection);
+        const isEditing =
+          !this.view.readonly$.value &&
+          !this.column.readonly$.value &&
+          // A checkbox changes here, with the first click.
+          this.cell?.beforeEnterEditMode() !== false;
+        this.selectCurrentCell(isSelected && isEditing);
       }
     });
   }
@@ -119,10 +114,10 @@ export class TableViewCellContainer extends SignalWatcher(
       return false;
     }
     if (selection.groupKey !== this.groupKey) {
-      return;
+      return false;
     }
     if (selection.focus.columnIndex !== this.columnIndex) {
-      return;
+      return false;
     }
     return selection.focus.rowIndex === this.rowIndex;
   }
@@ -141,12 +136,13 @@ export class TableViewCellContainer extends SignalWatcher(
       selectCurrentCell: this.selectCurrentCell,
     };
 
-    return renderUniLit(view, props, {
+    const rendererContent = renderUniLit(view, props, {
       ref: this._cell$,
       style: {
         display: 'contents',
       },
     });
+    return html`${rendererContent}${this.view.readonly$.value ? dataViewMenuButton(this.view, this.rowId, this.columnId, this.isEditing$.value) : undefined}`;
   }
 
   @property({ attribute: false })

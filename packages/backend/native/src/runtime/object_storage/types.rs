@@ -201,6 +201,14 @@ fn validate_blob_key(key: &str) -> bool {
     [workspace_id, blob_id] => {
       is_id_segment(workspace_id) && validate_single_segment(blob_id, "workspace blob id").is_ok()
     }
+    // Private record parts are owned by the workspace but are not ordinary
+    // document blob IDs. Only the extension service issues the file UUID.
+    [workspace_id, ".record-files", file_id, part] => {
+      *workspace_id != "comment-attachments"
+        && is_id_segment(workspace_id)
+        && uuid::Uuid::try_parse(file_id).is_ok_and(|id| id.to_string() == *file_id)
+        && part.parse::<u8>().is_ok_and(|n| n < 32 && n.to_string() == *part)
+    }
     [workspace_id, ".reservations", reservation_id, blob_id] => {
       is_id_segment(workspace_id)
         && is_id_segment(reservation_id)

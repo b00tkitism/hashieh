@@ -1,5 +1,4 @@
 import type { DomRenderer } from '@blocksuite/affine-block-surface';
-import { isRTL } from '@blocksuite/affine-gfx-text';
 import type { ShapeElementModel } from '@blocksuite/affine-model';
 import { DefaultTheme } from '@blocksuite/affine-model';
 import { SVGShapeBuilder } from '@blocksuite/global/gfx';
@@ -250,11 +249,7 @@ export const shapeDomRenderer = (
   if (model.textDisplay && model.text) {
     const str = model.text.toString();
     const textElement = getOrCreateText(retained, element);
-    if (isRTL(str)) {
-      textElement.dir = 'rtl';
-    } else {
-      textElement.removeAttribute('dir');
-    }
+    textElement.dir = 'auto';
     textElement.style.position = 'absolute';
     textElement.style.inset = '0';
     textElement.style.display = 'flex';

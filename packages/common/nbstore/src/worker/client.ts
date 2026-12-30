@@ -40,7 +40,7 @@ import {
 } from '../storage';
 import type { AwarenessSync } from '../sync/awareness';
 import type { BlobSync } from '../sync/blob';
-import type { DocSync } from '../sync/doc';
+import type { DocSync, WaitForSyncedOptions } from '../sync/doc';
 import type { IndexerPreferOptions, IndexerSync } from '../sync/indexer';
 import type {
   TelemetryAck,
@@ -49,8 +49,10 @@ import type {
   TelemetryQueueState,
 } from '../telemetry/types';
 import type { StoreInitOptions, WorkerManagerOps, WorkerOps } from './ops';
+import { RemovedDataClient } from './removed-data';
 
 export type { StoreInitOptions as WorkerInitOptions } from './ops';
+export { RemovedDataClient, type RemovedDataState } from './removed-data';
 
 type RealtimeWorkerClient = {
   call<Op extends RealtimeRequestName>(
@@ -60,12 +62,14 @@ type RealtimeWorkerClient = {
       op: Op;
       input: RealtimeRequestInputOf<Op>;
       timeoutMs?: number;
-    }
+    },
+    signal?: AbortSignal
   ): Promise<RealtimeRequestOutputOf<Op>>;
   ob$<Topic extends RealtimeTopicName>(
     name: 'realtime.subscribe',
     payload: {
       endpoint?: string;
+      endOnDisconnect?: boolean;
       topic: Topic;
       input: RealtimeTopicInputOf<Topic>;
     }
@@ -97,10 +101,14 @@ export class StoreManagerClient {
   ) {
     this.telemetry = new TelemetryClient(this.client);
     this.realtime = new RealtimeClient(this.client);
+    this.removedData = new RemovedDataClient(this.client, () =>
+      [...this.connections.values()].map(({ store }) => store.docFrontend)
+    );
   }
 
   readonly telemetry: TelemetryClient;
   readonly realtime: RealtimeClient;
+  readonly removedData: RemovedDataClient;
 
   open(key: string, options: StoreInitOptions) {
     const { port1, port2 } = new MessageChannel();
@@ -143,6 +151,18 @@ export class StoreManagerClient {
   dispose() {
     this.connections.forEach(connection => {
       connection.dispose();
+    });
+  }
+
+  /**
+   * Dispose when the page goes away for good. `beforeunload` is too early for
+   * that: the user can still answer "Stay" to a warning about unsaved work, and
+   * nothing they write after that would be stored.
+   */
+  disposeWithPage(page: EventTarget = window) {
+    page.addEventListener('pagehide', event => {
+      // The browser may show a page again that it only keeps in its cache.
+      if (!(event as PageTransitionEvent).persisted) this.dispose();
     });
   }
 
@@ -199,6 +219,8 @@ export class RealtimeClient {
     input: RealtimeRequestInputOf<Op>,
     options?: { endpoint?: string; timeoutMs?: number; signal?: AbortSignal }
   ): Promise<RealtimeRequestOutputOf<Op>> {
+    if (options?.signal?.aborted) return Promise.reject(realtimeAbortError(op));
+    const cancellation = options?.signal && new AbortController();
     const request = (this.client as unknown as RealtimeWorkerClient).call(
       'realtime.request',
       {
@@ -206,17 +228,19 @@ export class RealtimeClient {
         op,
         input,
         timeoutMs: options?.timeoutMs,
-      }
+      },
+      cancellation?.signal
     );
     if (!options?.signal) {
       return request;
     }
-    if (options.signal.aborted) {
-      return Promise.reject(realtimeAbortError(op));
-    }
     let abortHandler: (() => void) | undefined;
     const aborted = new Promise<never>((_resolve, reject) => {
-      abortHandler = () => reject(realtimeAbortError(op));
+      abortHandler = () => {
+        const error = realtimeAbortError(op);
+        reject(error);
+        cancellation?.abort(error);
+      };
       options.signal?.addEventListener('abort', abortHandler, { once: true });
     });
     return Promise.race([request, aborted]).finally(() => {
@@ -229,12 +253,13 @@ export class RealtimeClient {
   subscribe<Topic extends RealtimeTopicName>(
     topic: Topic,
     input: RealtimeTopicInputOf<Topic>,
-    options?: { endpoint?: string }
+    options?: { endpoint?: string; endOnDisconnect?: boolean }
   ): Observable<RealtimeTopicEventOf<Topic> | RealtimeSubscriptionReady> {
     return (this.client as unknown as RealtimeWorkerClient).ob$(
       'realtime.subscribe',
       {
         endpoint: options?.endpoint,
+        ...(options?.endOnDisconnect ? { endOnDisconnect: true } : {}),
         topic,
         input,
       }
@@ -285,6 +310,31 @@ export class StoreClient {
   readonly blobFrontend: BlobFrontend;
   readonly awarenessFrontend: AwarenessFrontend;
   readonly indexerFrontend: IndexerFrontend;
+
+  refusedDelivery(
+    request: {
+      workspaceId: string;
+      accountId: string;
+      docId: string;
+      reason: string;
+      ticket?: string;
+    },
+    signal: AbortSignal
+  ) {
+    return this.client.call('docSync.refusedDelivery', request, signal);
+  }
+
+  retryWorkspaceInventory(
+    workspaceId: string,
+    accountId: string,
+    signal: AbortSignal
+  ) {
+    return this.client.call(
+      'docSync.retryWorkspaceInventory',
+      { workspaceId, accountId },
+      signal
+    );
+  }
 
   enableBatterySaveMode(): Promise<void> {
     return this.client.call('sync.enableBatterySaveMode');
@@ -448,8 +498,16 @@ class WorkerDocSync implements DocSync {
     return this.client.ob$('docSync.docState', docId);
   }
 
-  async waitForSynced(docId?: string, abort?: AbortSignal): Promise<void> {
-    await this.client.call('docSync.waitForSynced', docId ?? null, abort);
+  async waitForSynced(
+    docId?: string,
+    abort?: AbortSignal,
+    options?: WaitForSyncedOptions
+  ): Promise<void> {
+    if (docId !== undefined && options?.delivered) {
+      await this.client.call('docSync.waitForDelivered', docId, abort);
+    } else {
+      await this.client.call('docSync.waitForSynced', docId ?? null, abort);
+    }
   }
 
   addPriority(docId: string, priority: number) {

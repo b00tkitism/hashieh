@@ -17,6 +17,8 @@ export type Variable = {
 export type Literal = {
   type: 'literal';
   value: unknown;
+  /** Date filters may track local midnight. The literal is a snapshot for older clients. */
+  relativeDays?: number;
 };
 // TODO support VariableRef
 export type Value = Literal;

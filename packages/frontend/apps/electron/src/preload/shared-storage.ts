@@ -1,10 +1,8 @@
 import { MemoryMemento } from '@toeverything/infra';
 import { ipcRenderer } from 'electron';
 
-import {
-  AFFINE_API_CHANNEL_NAME,
-  AFFINE_EVENT_CHANNEL_NAME,
-} from '../shared/type';
+import { AFFINE_API_CHANNEL_NAME } from '../shared/type';
+import { events } from './electron-api';
 
 // Unique id for this renderer instance, used to ignore self-originated broadcasts
 const CLIENT_ID: string = Math.random().toString(36).slice(2);
@@ -17,7 +15,7 @@ function invokeWithCatch(key: string, ...args: any[]) {
 
 function createSharedStorageApi(
   init: Record<string, any>,
-  event: string,
+  event: 'onGlobalStateChanged' | 'onGlobalCacheChanged',
   api: {
     del: string;
     clear: string;
@@ -28,12 +26,16 @@ function createSharedStorageApi(
   const revisions = new Map<string, number>();
   const updateQueue: Record<string, any>[] = [];
   let loaded = false;
+  // Keep the LiveData objects to which the renderer is subscribed.
+  const clearValues = () => {
+    for (const key of memory.keys()) memory.set(key, undefined);
+  };
 
   const applyUpdates = (updates: Record<string, any>) => {
     for (const [key, raw] of Object.entries(updates)) {
       // '*' means "reset everything" coming from a clear operation
       if (key === '*') {
-        memory.clear();
+        clearValues();
         revisions.clear();
         continue;
       }
@@ -64,22 +66,15 @@ function createSharedStorageApi(
         revisions.set(key, rev);
       }
 
-      if (value === undefined) {
-        memory.del(key);
-      } else {
-        memory.set(key, value);
-      }
+      memory.set(key, value);
     }
   };
 
-  ipcRenderer.on(AFFINE_EVENT_CHANNEL_NAME, (_event, channel, updates) => {
-    if (channel === `sharedStorage:${event}`) {
-      if (loaded) {
-        applyUpdates(updates);
-      } else {
-        updateQueue.push(updates);
-      }
-    }
+  // The main process broadcasts only to registered views. Subscribe before
+  // taking the initial snapshot so changes made during setup are retained.
+  events.sharedStorage[event]((updates: Record<string, unknown>) => {
+    if (loaded) applyUpdates(updates);
+    else updateQueue.push(updates);
   });
 
   // Load initial state synchronously so consumers can read values during early
@@ -110,14 +105,50 @@ function createSharedStorageApi(
 
   const initPromise = Promise.resolve();
 
+  const editorKey = 'editor-setting';
+  type EditorSnapshot = {
+    v?: Record<string, string>;
+    r: number;
+    applied?: boolean;
+  };
+  const acceptSnapshot = (snapshot: EditorSnapshot) => {
+    if (!Number.isSafeInteger(snapshot?.r))
+      throw new Error('Editor settings unavailable');
+    applyUpdates({ [editorKey]: snapshot });
+    return revisions.get(editorKey) ?? snapshot.r;
+  };
+  const editorSettings = {
+    async refresh(): Promise<number> {
+      const latest = await ipcRenderer.invoke(
+        AFFINE_API_CHANNEL_NAME,
+        'sharedStorage:readEditorSettings'
+      );
+      return acceptSnapshot(latest);
+    },
+    async set(key: string, value: string, expected?: number): Promise<boolean> {
+      const patch = { key, value, expected };
+      // Native controls require a synchronous read after a write. Their
+      // main-process handler only updates memory. Reviewed writes wait
+      // asynchronously for the storage acknowledgement.
+      const channel = 'sharedStorage:patchEditorSetting';
+      const result: EditorSnapshot =
+        expected === undefined
+          ? ipcRenderer.sendSync(AFFINE_API_CHANNEL_NAME, channel, patch)
+          : await ipcRenderer.invoke(AFFINE_API_CHANNEL_NAME, channel, patch);
+      acceptSnapshot(result);
+      return result.applied === true && revisions.get(editorKey) === result.r;
+    },
+  };
   return {
+    editorSettings:
+      event === 'onGlobalStateChanged' ? editorSettings : undefined,
     ready: initPromise,
     del(key: string) {
-      memory.del(key);
+      memory.set(key, undefined);
       invokeWithCatch(`sharedStorage:${api.del}`, key, CLIENT_ID);
     },
     clear() {
-      memory.clear();
+      clearValues();
       revisions.clear();
       invokeWithCatch(`sharedStorage:${api.clear}`, CLIENT_ID);
     },

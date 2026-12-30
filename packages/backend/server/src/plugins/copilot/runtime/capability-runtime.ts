@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 
+import { Config } from '../../../base/config';
 import { CopilotPromptInvalid } from '../../../base/error/errors.gen';
 import { BackendRuntimeProvider } from '../../../core/backend-runtime';
 import { DocReader } from '../../../core/doc';
@@ -11,6 +12,7 @@ import {
   buildLlmImageRequestFromMessages,
   buildLlmRerankRequest,
   type LlmImageResponse,
+  type LlmRequest,
   type LlmToolCallbackRequest,
   type LlmToolLoopStreamEvent,
   llmValidateJsonSchema,
@@ -22,6 +24,7 @@ import {
 import { assertCopilotEnabled } from '../availability';
 import { ByokEntitlementPolicy } from '../byok/policy';
 import type { ByokFeatureKind } from '../byok/types';
+import { CopilotGenerationLimitsSchema } from '../config';
 import { ConversationPolicy } from '../conversation/policy';
 import { ValidatedStructuredValueSchema } from '../core/types';
 import {
@@ -33,9 +36,12 @@ import {
   type CopilotStructuredOptions,
   type ModelAttachmentCapability,
   type ModelConditions,
+  type PromptAttachment,
   type PromptMessage,
   type StreamObject,
 } from '../providers/types';
+import { promptAttachmentMimeType } from '../providers/utils';
+import type { CopilotToolSet } from '../tools';
 import type { DocSource } from '../tools/types';
 import {
   buildToolContracts,
@@ -47,15 +53,29 @@ import {
   CopilotRuntimeEventConsumer,
 } from './copilot-runtime-event-consumer';
 import { AttachmentAdmissionHost } from './hosts/attachment-admission';
-import { mapNativeSemanticError } from './native-errors';
+import {
+  isRouteUnavailable,
+  mapAnswerError,
+  mapNativeSemanticError,
+  picturesUnsupported,
+} from './native-errors';
 import {
   buildCanonicalNativeRequest,
   buildCanonicalNativeStructuredRequest,
   preparePromptMessagesForNativeRequest,
 } from './native-request-runtime';
+import {
+  type PluginChatChunk,
+  type PluginChatEnd,
+  type PreparedPluginChat,
+  projectPluginChat,
+} from './plugin-chat';
 import { executeToolCall } from './tool/bridge';
 import { formatDocumentFootnotes } from './tool/footnotes';
-import { NativeProviderAdapter } from './tool/native-adapter';
+import {
+  type GenerationFinish,
+  NativeProviderAdapter,
+} from './tool/native-adapter';
 import { ToolRuntime } from './tool-runtime';
 
 type ProviderFilter = { prefer?: CopilotProviderType };
@@ -75,6 +95,48 @@ const attachmentCapability = {
   allowRemoteUrls: true,
 } satisfies ModelAttachmentCapability;
 
+const isPicture = (attachment: PromptAttachment) =>
+  (promptAttachmentMimeType(attachment) ?? 'image/').startsWith('image/');
+
+const hasPicture = ({ attachments }: PromptMessage) =>
+  !!attachments?.some(isPicture);
+
+/** A title or a document consists of the answer, not of the way to it. */
+async function* withoutThoughts<Event extends { type: string }>(
+  stream: AsyncIterable<Event>
+) {
+  for await (const event of stream) {
+    if (event.type !== 'reasoning_delta') yield event;
+  }
+}
+
+/**
+ * Undefined if the last question is about its picture. The model has to know
+ * that there was one, and a message must not become empty.
+ */
+function withoutPictures(
+  messages: PromptMessage[],
+  isSelectionInText: boolean
+) {
+  const question = messages.findLastIndex(({ role }) => role === 'user');
+  const isQuestionChanged = question >= 0 && hasPicture(messages[question]);
+  if (isQuestionChanged && !isSelectionInText) return;
+  return {
+    isQuestionChanged,
+    messages: messages.map(message =>
+      hasPicture(message)
+        ? {
+            ...message,
+            content: `${message.content}\n\n(A picture was here. You cannot see it.)`,
+            attachments: message.attachments?.filter(
+              attachment => !isPicture(attachment)
+            ),
+          }
+        : message
+    ),
+  };
+}
+
 @Injectable()
 export class CapabilityRuntime {
   constructor(
@@ -84,8 +146,24 @@ export class CapabilityRuntime {
     private readonly tools: ToolRuntime,
     private readonly events: CopilotRuntimeEventConsumer,
     private readonly attachments: AttachmentAdmissionHost,
-    private readonly docReader: DocReader
+    private readonly docReader: DocReader,
+    private readonly config: Config
   ) {}
+
+  private get generationLimits() {
+    return CopilotGenerationLimitsSchema.parse(
+      this.config.copilot.generationLimits
+    );
+  }
+
+  private generationOptions<T extends RuntimeOptions>(options: T): T {
+    const limit = this.generationLimits.maxOutputTokens;
+    if (limit === null) return options;
+    return {
+      ...options,
+      maxOutputTokens: Math.min(options.maxOutputTokens ?? limit, limit),
+    };
+  }
 
   private async documentFootnotes(documents: DocSource[]) {
     const aliases = new Map(
@@ -177,7 +255,7 @@ export class CapabilityRuntime {
     options: CopilotChatOptions = {}
   ) {
     try {
-      await this.backend.assertCopilotRoute({
+      return await this.backend.assertCopilotRoute({
         slot,
         builtInRouteId: options.builtInRouteId,
         workspaceId: options.workspace,
@@ -192,12 +270,23 @@ export class CapabilityRuntime {
     }
   }
 
+  /**
+   * Whether `streamObject` would use the user's own key now. It rejects if there
+   * is no route, for example because the quota is used up.
+   */
+  async usesOwnKey(cond: ModelConditions, options: CopilotChatOptions) {
+    const route = await this.assertRoute('chat.default', cond, options);
+    // A native build from before this check does not say who pays.
+    return !!route && route.source !== 'affine_cloud';
+  }
+
   private async execute(
     slot: string,
     request: unknown,
     cond: ModelConditions,
     options: RuntimeOptions
   ) {
+    await this.tools.assertAccess(options);
     try {
       const output = await this.backend.executeCopilot({
         slot,
@@ -228,7 +317,7 @@ export class CapabilityRuntime {
     const { request } = await buildCanonicalNativeRequest({
       model: 'route-selected',
       messages: await this.prepareMessages(messages, options),
-      options,
+      options: this.generationOptions(options),
       toolContracts: buildToolContracts(toolSet),
       attachmentCapability,
       include: options.reasoning ? ['reasoning'] : undefined,
@@ -243,8 +332,83 @@ export class CapabilityRuntime {
     messages: PromptMessage[],
     options: RuntimeOptions
   ) {
-    const { request, toolSet } = await this.prepareChat(messages, options);
+    const start = async (messages: PromptMessage[]) => {
+      const { request, toolSet } = await this.prepareChat(messages, options);
+      const stream = await this.dispatch(slot, cond, request, options, {
+        maxSteps: this.generationLimits.maxToolSteps,
+        messages,
+        toolSet,
+      });
+      return { request, stream };
+    };
+    const { request, stream } = await start(messages);
+    return {
+      request,
+      stream: messages.some(hasPicture)
+        ? this.retryWithoutPictures(stream, async error => {
+            // Nothing was sent if there is no route. Is it because of them?
+            if (!isRouteUnavailable(error)) return;
+            await this.assertRoute(slot, cond, options);
+            const text = withoutPictures(messages, !!options.selectionInText);
+            if (!text) throw picturesUnsupported(error);
+            if (text.isQuestionChanged) options.onPicturesLeftOut?.();
+            return (await start(text.messages)).stream;
+          })
+        : stream,
+    };
+  }
+
+  /**
+   * Without this, a model that takes only text could not answer any question of
+   * a chat in which there was a picture once.
+   */
+  private async *retryWithoutPictures<Event>(
+    stream: AsyncGenerator<Event>,
+    retry: (error: unknown) => Promise<AsyncGenerator<Event> | undefined>
+  ): AsyncGenerator<Event> {
+    let events = stream;
+    let first: IteratorResult<Event>;
+    try {
+      first = await events.next();
+    } catch (error) {
+      const next = await retry(error);
+      if (!next) throw error;
+      events = next;
+      first = await events.next();
+    }
+    try {
+      if (first.done) return;
+      yield first.value;
+      yield* events;
+    } finally {
+      await events.return(undefined);
+    }
+  }
+
+  private async dispatch(
+    slot: string,
+    cond: ModelConditions,
+    request: LlmRequest,
+    options: RuntimeOptions,
+    {
+      maxSteps,
+      messages = [],
+      toolSet = {},
+    }: {
+      /** 0 for one round, whose tool calls are left to the client. */
+      maxSteps: number;
+      messages?: PromptMessage[];
+      toolSet?: CopilotToolSet;
+    }
+  ) {
     const runId = randomUUID();
+    let refusal: unknown;
+    const checkAccess = await this.tools.assertAccess(options);
+    const assertAccess = () =>
+      checkAccess().catch(error => {
+        refusal = error;
+        throw error;
+      });
     const rawStream = this.backend.streamCopilot<
       LlmToolLoopStreamEvent | CopilotRuntimeEvent
     >(
@@ -260,38 +424,88 @@ export class CapabilityRuntime {
         request,
       },
       async requestJson => {
+        options.signal?.throwIfAborted();
         const toolRequest = JSON.parse(requestJson) as LlmToolCallbackRequest;
-        return JSON.stringify(
-          await executeToolCall(toolSet, toolRequest, {
-            signal: options.signal,
-            messages,
-            runId,
-            toolCallId: toolRequest.callId,
-          })
-        );
+        // A tool can ask the model itself.
+        await assertAccess();
+        const result = await executeToolCall(toolSet, toolRequest, {
+          signal: options.signal,
+          messages,
+          runId,
+          toolCallId: toolRequest.callId,
+        });
+        // The result would go to the model with another paid request.
+        await assertAccess();
+        return JSON.stringify(result);
       },
-      { maxSteps: 20, signal: options.signal }
+      {
+        maxSteps,
+        signal: options.signal,
+      }
     );
     const runtimeEvents = this.events;
     const eventContext = this.eventContext(options);
     async function* productEvents() {
+      let source: string | undefined;
       for await (const event of rawStream) {
         if ('route' in event) {
+          source = event.route.source;
           await runtimeEvents.consume([event], eventContext);
         } else if (event.type === 'error') {
-          throw mapNativeSemanticError(
+          if (refusal) throw refusal;
+          throw mapAnswerError(
             new Error(
               typeof event.message === 'string'
                 ? event.message
                 : 'native runtime stream error'
-            )
+            ),
+            source
           );
         } else {
           yield event;
         }
       }
     }
-    return { request, stream: productEvents() };
+    return productEvents();
+  }
+
+  /** One round of a plugin's chat. The plugin runs the tools itself. */
+  async *streamPluginChat(
+    chat: PreparedPluginChat,
+    options: CopilotChatOptions
+  ): AsyncGenerator<PluginChatChunk, PluginChatEnd> {
+    const build = async (messages: PromptMessage[]) =>
+      await buildCanonicalNativeRequest({
+        model: 'route-selected',
+        messages: await this.prepareMessages(messages, options ?? {}),
+        options: this.generationOptions(options ?? {}),
+        toolContracts: chat.tools,
+        attachmentCapability,
+        responseContract: { responseSchemaJson: chat.responseSchema },
+      });
+    const { request } = await build([chat.system]);
+    for (const message of chat.messages) {
+      if (typeof message.content === 'string') {
+        // The builder knows how each kind of file is sent.
+        const built = await build([message as PromptMessage]);
+        request.messages.push(...built.request.messages);
+      } else {
+        request.messages.push(message as LlmRequest['messages'][number]);
+      }
+    }
+    // The runtime reads these names and ignores those of the builder.
+    const limits = {
+      max_tokens: request.maxTokens,
+      response_schema: request.responseSchema,
+    };
+    const events = await this.dispatch(
+      'chat.default',
+      {},
+      { ...request, ...limits, stream: true },
+      options ?? {},
+      { maxSteps: 0 }
+    );
+    return yield* projectPluginChat(events, chat.parse);
   }
 
   async text(
@@ -301,9 +515,12 @@ export class CapabilityRuntime {
     _filter?: ProviderFilter
   ) {
     const prepared = await this.stream('prompt.text', cond, messages, options);
-    return await new NativeProviderAdapter(() => prepared.stream, {
-      formatDocumentFootnotes: documents => this.documentFootnotes(documents),
-    }).text(prepared.request, options.signal, messages);
+    return await new NativeProviderAdapter(
+      () => withoutThoughts(prepared.stream),
+      {
+        formatDocumentFootnotes: documents => this.documentFootnotes(documents),
+      }
+    ).text(prepared.request, options.signal, messages);
   }
 
   async *streamText(
@@ -323,9 +540,9 @@ export class CapabilityRuntime {
     messages: PromptMessage[],
     options: CopilotChatOptions = {},
     _filter?: ProviderFilter
-  ): AsyncIterableIterator<StreamObject> {
+  ): AsyncGenerator<StreamObject, GenerationFinish> {
     const prepared = await this.stream('chat.default', cond, messages, options);
-    yield* new NativeProviderAdapter(() => prepared.stream, {
+    return yield* new NativeProviderAdapter(() => prepared.stream, {
       formatDocumentFootnotes: documents => this.documentFootnotes(documents),
     }).streamObject(prepared.request, options.signal, messages);
   }
@@ -345,11 +562,19 @@ export class CapabilityRuntime {
     const { request } = await buildCanonicalNativeStructuredRequest({
       model: 'route-selected',
       messages: await this.prepareMessages(messages, options),
-      options,
+      options: this.generationOptions(options),
       responseContract: contract,
       attachmentCapability,
     });
-    const result = (await this.execute(slot, request, cond, options)) as {
+    const result = (await this.execute(slot, request, cond, options).catch(
+      async error => {
+        if (messages.some(hasPicture) && isRouteUnavailable(error)) {
+          await this.assertRoute(slot, cond, options);
+          throw picturesUnsupported(error);
+        }
+        throw error;
+      }
+    )) as {
       output_json?: unknown;
       output_text: string;
     };

@@ -1,3 +1,4 @@
+import type { WorkspacePeopleQuery, WorkspacePerson } from '@affine/realtime';
 import { Injectable } from '@nestjs/common';
 import { Transactional } from '@nestjs-cls/transactional';
 import {
@@ -444,6 +445,54 @@ export class WorkspaceUserModel extends BaseModel {
 
   async hasSharedWorkspace(userId: string, otherUserId: string) {
     return await hasSharedWorkspace(this.db, userId, otherUserId);
+  }
+
+  /** Search the displayed name only, after hiding addresses. The membership
+   * index supports both an exact lookup and a stable cursor even after removal. */
+  async activePeople(workspaceId: string, input: WorkspacePeopleQuery) {
+    const byId = 'memberId' in input;
+    const where = byId
+      ? Prisma.sql`AND wm.user_id = ${input.memberId}`
+      : input.after
+        ? Prisma.sql`AND wm.user_id > ${input.after}`
+        : Prisma.empty;
+    const match =
+      byId || !input.query
+        ? Prisma.empty
+        : Prisma.sql`WHERE strpos(lower(name), lower(${input.query})) > 0`;
+    const limit = byId ? 1 : input.take + 1;
+    // Match String.trim even on servers with a minimal database locale.
+    const whitespace =
+      ' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+    return this.db.$queryRaw<WorkspacePerson[]>`
+      WITH visible AS (
+        SELECT wm.user_id AS id,
+          COALESCE(NULLIF(btrim(regexp_replace(u.name, '@[^[:space:]]*', '', 'g'), ${whitespace}), ''), wm.user_id) AS name,
+          u.avatar_url AS "avatarUrl"
+        FROM workspace_members wm
+        INNER JOIN users u ON u.id = wm.user_id
+        WHERE wm.workspace_id = ${workspaceId} AND wm.state = 'active'
+          AND u.registered AND NOT u.disabled
+          ${where}
+      )
+      SELECT id, name, "avatarUrl" FROM visible
+      ${match}
+      ORDER BY id ASC LIMIT ${limit}
+    `;
+  }
+
+  /** Joined users only. Invitation rows must never affect these page boundaries. */
+  async memberRoles(workspaceId: string, skip: number, take: number) {
+    return this.db.workspaceMember.findMany({
+      where: { workspaceId, state: 'active' },
+      select: {
+        role: true,
+        user: { select: { id: true, name: true, avatarUrl: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { userId: 'asc' }],
+      skip,
+      take,
+    });
   }
 
   async paginate(workspaceId: string, pagination: PaginationInput) {

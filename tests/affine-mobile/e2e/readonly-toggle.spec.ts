@@ -3,7 +3,7 @@ import { expect } from '@playwright/test';
 
 import { openTab, pageBack } from './utils';
 
-test('toggle read-only mode disables editing, re-enables it, resets on navigation, and hides in non-editable edgeless mode', async ({
+test('toggle read-only mode disables editing, re-enables it, resets on navigation, and is also there for a whiteboard', async ({
   page,
 }) => {
   await openTab(page, 'New Page');
@@ -44,10 +44,10 @@ test('toggle read-only mode disables editing, re-enables it, resets on navigatio
   await page.keyboard.type('doc b content');
   await expect(paragraphB).toContainText('doc b content');
 
-  // switching to edgeless mode (where mobile edgeless editing is disabled by default) hides the toggle
+  // a whiteboard can be edited on a phone, so it has the toggle too
   await page.click('[data-testid="detail-page-header-more-button"]');
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.getByRole('button', { name: 'Default to Edgeless mode' }).click();
   await expect(page.locator('.affine-edgeless-viewport')).toBeVisible();
-  await expect(toggleButton).toHaveCount(0);
+  await expect(toggleButton).toBeVisible();
 });

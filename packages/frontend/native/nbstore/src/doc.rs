@@ -131,7 +131,7 @@ impl SqliteDocStorage {
       {
         Ok(true) => return Ok(timestamp),
         Ok(false) => {}
-        Err(err) if attempt == 11 => return Err(err.into()),
+        Err(err) if attempt == 11 || matches!(err, Error::DocumentDeleted) => return Err(err),
         Err(_) => {}
       }
       let clock = self.get_doc_clock(doc_id.clone()).await?.map(|clock| clock.timestamp);
@@ -150,12 +150,12 @@ impl SqliteDocStorage {
     update: &[u8],
     timestamp: NaiveDateTime,
     create_for_peer: Option<&str>,
-  ) -> sqlx::Result<bool> {
+  ) -> Result<bool> {
     let mut tx = self.pool.begin().await?;
 
     let inserted = sqlx::query(
       "INSERT INTO updates (doc_id, data, created_at) SELECT $1, $2, $3 WHERE NOT EXISTS (SELECT 1 FROM clocks WHERE \
-       doc_id = $1 AND timestamp >= $3)",
+       doc_id = $1 AND timestamp >= $3) AND NOT EXISTS (SELECT 1 FROM local_deletions WHERE doc_id = $1)",
     )
     .bind(doc_id)
     .bind(update)
@@ -164,6 +164,14 @@ impl SqliteDocStorage {
     .await?
     .rows_affected();
     if inserted == 0 {
+      if sqlx::query("SELECT 1 FROM local_deletions WHERE doc_id = $1")
+        .bind(doc_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some()
+      {
+        return Err(Error::DocumentDeleted);
+      }
       return Ok(false);
     }
 
@@ -413,25 +421,84 @@ impl SqliteDocStorage {
 
   pub async fn delete_doc(&self, doc_id: String) -> Result<()> {
     let mut tx = self.pool.begin().await?;
+    Self::remove_doc(&mut tx, &doc_id).await?;
+    tx.commit().await?;
+    Ok(())
+  }
 
-    sqlx::query("DELETE FROM updates WHERE doc_id = ?;")
+  /// Atomically unlink the reviewed page and delete only that revision of
+  /// its data. A failed clock comparison must leave both documents intact.
+  pub async fn delete_local_trash(
+    &self,
+    doc_id: String,
+    root_id: String,
+    updated_at: NaiveDateTime,
+    root_updated_at: NaiveDateTime,
+    root_update: &[u8],
+  ) -> Result<Option<NaiveDateTime>> {
+    if doc_id == root_id || is_empty_update(root_update) {
+      return Ok(None);
+    }
+    validate_update_v1(root_update).map_err(|_| Error::InvalidBinary)?;
+    let Some(next) = root_updated_at.checked_add_signed(chrono::Duration::milliseconds(1)) else {
+      return Ok(None);
+    };
+    let now = DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis())
+      .unwrap()
+      .naive_utc();
+    let timestamp = now.max(next);
+    let mut tx = self.pool.begin().await?;
+    // Take the SQLite write lock at the same time as checking the two clocks.
+    let matched = sqlx::query(
+      "UPDATE clocks SET timestamp=$1 WHERE doc_id=$2 AND timestamp=$3 AND EXISTS (SELECT 1 FROM clocks WHERE \
+       doc_id=$4 AND timestamp=$5) AND NOT EXISTS (SELECT 1 FROM meta WHERE space_id <> $2)",
+    )
+    .bind(timestamp)
+    .bind(&root_id)
+    .bind(root_updated_at)
+    .bind(&doc_id)
+    .bind(updated_at)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if matched != 1 {
+      tx.rollback().await?;
+      return Ok(None);
+    }
+    sqlx::query("INSERT INTO updates (doc_id, data, created_at) VALUES ($1,$2,$3)")
+      .bind(&root_id)
+      .bind(root_update)
+      .bind(timestamp)
+      .execute(&mut *tx)
+      .await?;
+    Self::remove_doc(&mut tx, &doc_id).await?;
+    sqlx::query("INSERT INTO local_deletions (doc_id) VALUES ($1)")
       .bind(&doc_id)
       .execute(&mut *tx)
+      .await?;
+    tx.commit().await?;
+    Ok(Some(timestamp))
+  }
+
+  async fn remove_doc(connection: &mut sqlx::SqliteConnection, doc_id: &str) -> Result<()> {
+    sqlx::query("DELETE FROM updates WHERE doc_id = ?;")
+      .bind(doc_id)
+      .execute(&mut *connection)
       .await?;
 
     sqlx::query("DELETE FROM snapshots WHERE doc_id = ?;")
-      .bind(&doc_id)
-      .execute(&mut *tx)
+      .bind(doc_id)
+      .execute(&mut *connection)
       .await?;
 
     sqlx::query("DELETE FROM clocks WHERE doc_id = ?;")
-      .bind(&doc_id)
-      .execute(&mut *tx)
+      .bind(doc_id)
+      .execute(&mut *connection)
       .await?;
 
     sqlx::query("DELETE FROM indexer_sync WHERE doc_id = ?;")
-      .bind(&doc_id)
-      .execute(&mut *tx)
+      .bind(doc_id)
+      .execute(&mut *connection)
       .await?;
 
     sqlx::query(
@@ -439,15 +506,13 @@ impl SqliteDocStorage {
        meta WHERE doc_id = $1 AND pending_create = TRUE ON CONFLICT(peer,doc_id) DO UPDATE SET cache_token = \
        cache_token + 1",
     )
-    .bind(&doc_id)
-    .execute(&mut *tx)
+    .bind(doc_id)
+    .execute(&mut *connection)
     .await?;
     sqlx::query("UPDATE peer_clocks SET pending_create = FALSE WHERE doc_id = $1 AND pending_create = TRUE")
-      .bind(&doc_id)
-      .execute(&mut *tx)
+      .bind(doc_id)
+      .execute(&mut *connection)
       .await?;
-
-    tx.commit().await?;
 
     Ok(())
   }
@@ -754,6 +819,53 @@ mod tests {
     let snapshot = storage.get_doc_snapshot("new_id".to_string()).await.unwrap();
 
     assert!(snapshot.is_some());
+  }
+
+  #[tokio::test]
+  async fn reviewed_deletion_checks_both_clocks_and_keeps_the_list_atomic() {
+    let storage = get_storage().await;
+    storage.set_space_id("root".into()).await.unwrap();
+    let (page, remove) = text_updates();
+    let root = storage.push_update("root".into(), &page).await.unwrap();
+    let old = storage.push_update("note".into(), &page).await.unwrap();
+    let current = storage.push_update("note".into(), &remove).await.unwrap();
+    let delete = |body, list| storage.delete_local_trash("note".into(), "root".into(), body, list, &remove);
+    assert!(delete(old, root).await.unwrap().is_none());
+    let latest = storage.push_update("root".into(), &page).await.unwrap();
+    assert!(delete(current, root).await.unwrap().is_none());
+    assert_eq!(
+      storage.get_doc_clock("note".into()).await.unwrap().unwrap().timestamp,
+      current
+    );
+    // A failure halfway through the transaction must also roll back the root clock
+    // and list edit.
+    sqlx::query("CREATE TRIGGER stop_delete BEFORE DELETE ON clocks BEGIN SELECT RAISE(FAIL,'interrupted'); END")
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    assert!(delete(current, latest).await.is_err());
+    assert_eq!(
+      storage.get_doc_clock("root".into()).await.unwrap().unwrap().timestamp,
+      latest
+    );
+    assert_eq!(storage.get_doc_updates("root".into()).await.unwrap().len(), 2);
+    assert_eq!(storage.get_doc_updates("note".into()).await.unwrap().len(), 2);
+    sqlx::query("DROP TRIGGER stop_delete")
+      .execute(&storage.pool)
+      .await
+      .unwrap();
+    let saved = delete(current, latest).await.unwrap().unwrap();
+    assert!(saved > latest);
+    assert!(storage.get_doc_clock("note".into()).await.unwrap().is_none());
+    assert!(storage.get_doc_updates("note".into()).await.unwrap().is_empty());
+    assert_eq!(storage.get_doc_updates("root".into()).await.unwrap().len(), 3);
+    assert!(delete(current, latest).await.unwrap().is_none());
+    assert!(matches!(
+      storage.push_update("note".into(), &page).await,
+      Err(Error::DocumentDeleted)
+    ));
+    assert!(storage.get_doc_clock("note".into()).await.unwrap().is_none());
+    assert!(storage.get_doc_updates("note".into()).await.unwrap().is_empty());
   }
 
   #[tokio::test]

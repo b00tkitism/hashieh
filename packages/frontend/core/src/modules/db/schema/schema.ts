@@ -32,7 +32,9 @@ export const AFFiNE_WORKSPACE_DB_SCHEMA = {
     createdBy: f.string().optional(),
     updatedBy: f.string().optional(),
   }),
-  docCustomPropertyInfo: {
+  // Choice label overrides use individual option-label:<id> fields so two
+  // people can rename different options without replacing the whole list.
+  docCustomPropertyInfo: t.document({
     id: f.string().primaryKey().optional().default(nanoid),
     name: f.string().optional(),
     type: f.string() as FieldSchemaBuilder<WorkspacePropertyType, false, false>,
@@ -42,7 +44,7 @@ export const AFFiNE_WORKSPACE_DB_SCHEMA = {
     additionalData: f.json().optional(),
     isDeleted: f.boolean().optional(),
     // we will keep deleted properties in the database, for override legacy data
-  },
+  }),
   pinnedCollections: {
     collectionId: f.string().primaryKey(),
     index: f.string(),
@@ -59,8 +61,8 @@ export type AFFiNEWorkspaceDbSchema = typeof AFFiNE_WORKSPACE_DB_SCHEMA;
 
 export type DocProperties = ORMEntity<AFFiNEWorkspaceDbSchema['docProperties']>;
 export type DocCustomPropertyInfo = ORMEntity<
-  AFFiNEWorkspaceDbSchema['docCustomPropertyInfo']
->;
+  Omit<AFFiNEWorkspaceDbSchema['docCustomPropertyInfo'], '__document'>
+> & { [key: `option-label:${string}`]: string | undefined };
 
 export const AFFiNE_WORKSPACE_USERDATA_DB_SCHEMA = {
   favorite: {

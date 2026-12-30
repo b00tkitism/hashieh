@@ -17,6 +17,18 @@ export function getBuildConfig(
     throw new Error(`Distribution for ${pkg.name} is not found`);
   }
 
+  const enablePlugins =
+    distribution !== 'admin' && process.env.AFFINE_ENABLE_PLUGINS !== 'false';
+  const development = process.env.AFFINE_DEVELOPMENT_PLUGINS === 'true';
+  if (
+    enablePlugins &&
+    development &&
+    process.env.AFFINE_DEPLOYMENT_PLUGINS !== undefined
+  ) {
+    throw new Error(
+      'Unset AFFINE_DEPLOYMENT_PLUGINS to use AFFINE_DEVELOPMENT_PLUGINS=true'
+    );
+  }
   const buildPreset: Record<BuildFlags['channel'], BUILD_CONFIG_TYPE> = {
     get stable() {
       return {
@@ -38,6 +50,8 @@ export function getBuildConfig(
           distribution === 'ios' ||
           distribution === 'android',
         isAdmin: distribution === 'admin',
+        enablePlugins,
+        deploymentPlugins: enablePlugins && !development,
 
         appBuildType: 'stable' as const,
         appVersion: pkg.version,

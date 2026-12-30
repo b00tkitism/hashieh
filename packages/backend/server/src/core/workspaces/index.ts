@@ -16,6 +16,7 @@ import {
 } from './abuse';
 import { WorkspacesController } from './controller';
 import { WorkspaceEvents } from './event';
+import { MembershipController } from './membership';
 import { WorkspaceRealtimeModule } from './realtime.module';
 import {
   DocHistoryResolver,
@@ -50,7 +51,7 @@ class WorkspaceAbuseModule {}
     WorkspaceRealtimeModule,
     WorkspaceAbuseModule,
   ],
-  controllers: [WorkspacesController],
+  controllers: [WorkspacesController, MembershipController],
   providers: [
     WorkspaceResolver,
     WorkspaceMemberResolver,

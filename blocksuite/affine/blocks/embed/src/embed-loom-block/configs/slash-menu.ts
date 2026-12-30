@@ -3,6 +3,7 @@ import { toggleEmbedCardCreateModal } from '@blocksuite/affine-components/embed-
 import type { SlashMenuConfig } from '@blocksuite/affine-widget-slash-menu';
 import { LoomLogoDuotoneIcon } from '@blocksuite/icons/lit';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
+import { deleteBlankLine } from '@blocksuite/store';
 
 import { LoomTooltip } from './tooltips';
 
@@ -27,7 +28,7 @@ export const embedLoomSlashMenuConfig: SlashMenuConfig = {
             return;
           }
           const index = parentModel.children.indexOf(model) + 1;
-          await toggleEmbedCardCreateModal(
+          const id = await toggleEmbedCardCreateModal(
             host,
             'Loom',
             'The added Loom video link will be displayed as an embed view.',
@@ -39,7 +40,7 @@ export const embedLoomSlashMenuConfig: SlashMenuConfig = {
               }
             }
           );
-          if (model.text?.length === 0) std.store.deleteBlock(model);
+          deleteBlankLine(model, id);
         })().catch(console.error);
       },
     },
