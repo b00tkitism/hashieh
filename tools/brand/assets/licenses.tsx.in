@@ -1,0 +1,49 @@
+import { Modal, notify } from '@affine/component';
+import { type ReactNode, useCallback, useState } from 'react';
+
+/**
+ * The licences and copyright notices of the software Hashieh is built on.
+ * brand.py writes /licenses.txt from the licence files of the repository.
+ */
+export const Licenses = ({
+  children,
+}: {
+  children: (open: () => void) => ReactNode;
+}) => {
+  const [text, setText] = useState<string>();
+  const open = useCallback(() => {
+    fetch('/licenses.txt')
+      .then(response => {
+        if (!response.ok) throw new Error(`licenses.txt: ${response.status}`);
+        return response.text();
+      })
+      .then(setText)
+      .catch(error => notify.error({ title: String(error) }));
+  }, []);
+  return (
+    <>
+      {children(open)}
+      <Modal
+        open={text !== undefined}
+        onOpenChange={() => setText(undefined)}
+        title="Licences"
+        width={720}
+        contentOptions={{ style: { maxHeight: '85vh' } }}
+      >
+        <pre
+          dir="ltr"
+          data-testid="licenses"
+          style={{
+            whiteSpace: 'pre-wrap',
+            unicodeBidi: 'plaintext',
+            overflowY: 'auto',
+            font: 'inherit',
+            fontSize: 13,
+          }}
+        >
+          {text}
+        </pre>
+      </Modal>
+    </>
+  );
+};

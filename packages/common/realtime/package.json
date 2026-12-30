@@ -5,9 +5,31 @@
   "private": true,
   "sideEffects": false,
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./extension-policy": "./src/extension-policy.ts",
+    "./inbox": "./src/inbox.ts",
+    "./record-files": "./src/record-files.ts",
+    "./record-query": "./src/record-query.ts",
+    "./record-quota": "./src/record-quota.ts",
+    "./record-policy-rules": "./src/record-policy-rules.ts",
+    "./record-commit": "./src/record-commit.ts",
+    "./record-history": "./src/record-history.ts",
+    "./record-views": "./src/record-views.ts",
+    "./record-migration": "./src/record-migration.ts",
+    "./record-hierarchy": "./src/record-hierarchy.ts",
+    "./record-remove": "./src/record-remove.ts",
+    "./record-sync": "./src/record-sync.ts",
+    "./record-edges": "./src/record-edges.ts",
+    "./record-approval": "./src/record-approval.ts",
+    "./record-jobs": "./src/record-jobs.ts",
+    "./record-connection": "./src/record-connection.ts",
+    "./record-notices": "./src/record-notices.ts",
+    "./record-submissions": "./src/record-submissions.ts",
+    "./record-delivery": "./src/record-delivery.ts",
+    "./records": "./src/records.ts"
   },
   "dependencies": {
-    "@affine/graphql": "workspace:*"
+    "@affine/graphql": "workspace:*",
+    "zod": "^3.25.76"
   }
 }

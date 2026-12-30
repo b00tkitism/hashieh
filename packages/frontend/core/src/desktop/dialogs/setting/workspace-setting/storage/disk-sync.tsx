@@ -1,6 +1,7 @@
 import { notify, Switch } from '@affine/component';
 import { SettingRow } from '@affine/component/setting-components';
 import { Button } from '@affine/component/ui/button';
+import { reloadApp } from '@affine/core/bootstrap/app-leave';
 import { useAsyncCallback } from '@affine/core/components/hooks/affine-async-hooks';
 import { DesktopApiService } from '@affine/core/modules/desktop-api';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
@@ -51,7 +52,7 @@ export const DiskSyncPanel = ({ workspaceId }: { workspaceId: string }) => {
     setDiskSyncFolderPath(workspaceId, result.filePath);
     setFolder(result.filePath);
     if (enabled) {
-      window.location.reload();
+      reloadApp();
       return;
     }
     notify.success({
@@ -66,7 +67,7 @@ export const DiskSyncPanel = ({ workspaceId }: { workspaceId: string }) => {
     setDiskSyncFolderPath(workspaceId, null);
     setFolder(null);
     if (enabled) {
-      window.location.reload();
+      reloadApp();
     }
   }, [enabled, folder, workspaceId]);
 

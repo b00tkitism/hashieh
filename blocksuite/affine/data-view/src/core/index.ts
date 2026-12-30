@@ -1,3 +1,4 @@
+export * from './action-menu.js';
 export * from './common/index.js';
 export * from './component/index.js';
 export { DataSourceBase } from './data-source/base.js';

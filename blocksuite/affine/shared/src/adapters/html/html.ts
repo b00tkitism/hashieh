@@ -26,6 +26,7 @@ import rehypeParse from 'rehype-parse';
 import rehypeStringify from 'rehype-stringify';
 import { unified } from 'unified';
 
+import { getTextDirection } from '../../utils/text-direction';
 import {
   type AdapterContext,
   AdapterFactoryIdentifier,
@@ -41,6 +42,7 @@ import {
   HtmlDeltaConverter,
   InlineDeltaToHtmlAdapterMatcherIdentifier,
 } from './delta-converter';
+import { addTextDirection } from './direction';
 import {
   rehypeInlineToBlock,
   rehypeWrapInlineElements,
@@ -57,6 +59,7 @@ type HtmlToSliceSnapshotPayload = {
 
 export class HtmlAdapter extends BaseAdapter<Html> {
   private readonly _astToHtml = (ast: Root) => {
+    addTextDirection(ast);
     return unified().use(rehypeStringify).stringify(ast);
   };
 
@@ -237,10 +240,11 @@ export class HtmlAdapter extends BaseAdapter<Html> {
       snapshot: payload.snapshot.blocks,
       assets: payload.assets,
     });
+    const { title } = payload.snapshot.meta;
     return {
       file: file.replace(
         '<!--BlockSuiteDocTitlePlaceholder-->',
-        `<h1>${payload.snapshot.meta.title}</h1>`
+        `<h1${getTextDirection(title) === 'rtl' ? ' dir="rtl"' : ''}>${title}</h1>`
       ),
       assetsIds,
     };

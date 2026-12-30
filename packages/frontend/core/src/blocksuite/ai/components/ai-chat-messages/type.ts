@@ -22,6 +22,11 @@ export const StreamObjectSchema = z.discriminatedUnion('type', [
     args: z.record(z.any()),
     result: z.any(),
   }),
+  /** Something a person has to know about the answer. */
+  z.object({
+    type: z.literal('notice'),
+    notice: z.string(),
+  }),
 ]);
 
 export type StreamObject = z.infer<typeof StreamObjectSchema>;

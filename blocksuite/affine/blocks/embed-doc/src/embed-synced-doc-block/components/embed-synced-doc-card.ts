@@ -191,7 +191,7 @@ export class EmbedSyncedDocCard extends WithDisposable(ShadowlessElement) {
         class="affine-embed-synced-doc-card ${cardClassMap}"
         @click=${this._handleClick}
       >
-        <div class="affine-embed-synced-doc-card-content">
+        <div dir="auto" class="affine-embed-synced-doc-card-content">
           <div class="affine-embed-synced-doc-card-content-title">
             <div class="affine-embed-synced-doc-card-content-title-icon">
               ${icon}
@@ -227,7 +227,7 @@ export class EmbedSyncedDocCard extends WithDisposable(ShadowlessElement) {
                   <div class="affine-embed-synced-doc-card-content-date">
                     <span>Updated</span>
 
-                    <span>${dateText}</span>
+                    <span dir="auto">${dateText}</span>
                   </div>
                 `
           }

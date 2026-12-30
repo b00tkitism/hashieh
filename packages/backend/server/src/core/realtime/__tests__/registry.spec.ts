@@ -16,6 +16,18 @@ import type { CopilotTranscriptionRetryService } from '../../../plugins/copilot/
 import type { CurrentUser } from '../../auth';
 import { CommentRealtimeProvider } from '../../comment/realtime';
 import type { DocReader } from '../../doc/reader';
+import { RecordConnections } from '../../extensions/record-connections';
+import { WorkspaceRecordDelivery } from '../../extensions/record-delivery';
+import { WorkspaceRecordEdges } from '../../extensions/record-edges';
+import { WorkspaceRecordHierarchy } from '../../extensions/record-hierarchy';
+import { WorkspaceRecordJobs } from '../../extensions/record-jobs';
+import { RecordNotices } from '../../extensions/record-notices';
+import { WorkspaceRecordSubmissions } from '../../extensions/record-submissions';
+import { WorkspaceRecordViews } from '../../extensions/record-views';
+import { ExtensionRecords } from '../../extensions/records';
+import { WorkspaceExtensionPolicy } from '../../extensions/workspace-policy-realtime';
+import { InboxRealtimeProvider } from '../../notification/inbox';
+import { MentionRealtimeProvider } from '../../notification/mentions';
 import { NotificationRealtimeProvider } from '../../notification/realtime';
 import {
   DocRole,
@@ -27,7 +39,12 @@ import { UserRealtimeProvider } from '../../user/realtime';
 import {
   DocGrantsRealtimeProvider,
   DocShareRealtimeProvider,
+  DocTrashRealtimeProvider,
 } from '../../workspaces/doc-realtime';
+import { DocumentAccessRealtimeProvider } from '../../workspaces/document-access-realtime';
+import { PageHistoryRealtimeProvider } from '../../workspaces/history-realtime';
+import { WorkspaceInvitationLinks } from '../../workspaces/invitation-links';
+import { DocPublicLinkRealtimeProvider } from '../../workspaces/public-link-realtime';
 import {
   WorkspaceAccessRealtimeProvider,
   WorkspaceConfigRealtimeProvider,
@@ -427,6 +444,39 @@ test('front and sync realtime gateway required handlers are registered by lightw
     {} as never,
     registry
   ).onModuleInit();
+  new WorkspaceInvitationLinks(
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
+  new DocumentAccessRealtimeProvider(
+    {} as never,
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
+  new PageHistoryRealtimeProvider(
+    {} as never,
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
+  new DocPublicLinkRealtimeProvider(
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
+  new DocTrashRealtimeProvider(
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
   new DocShareRealtimeProvider(
     {} as never,
     {} as never,
@@ -442,6 +492,27 @@ test('front and sync realtime gateway required handlers are registered by lightw
   ).onModuleInit();
   new UserRealtimeProvider({} as never, registry).onModuleInit();
   new NotificationRealtimeProvider({} as never, registry).onModuleInit();
+  new RecordNotices(
+    {} as never,
+    {} as never,
+    { register: () => () => {} } as never,
+    registry
+  ).onModuleInit();
+  new MentionRealtimeProvider(
+    {} as never,
+    {} as never,
+    {} as never,
+    registry,
+    {} as never,
+    docReader,
+    {} as never
+  ).onModuleInit();
+  new InboxRealtimeProvider(
+    {} as never,
+    {} as never,
+    registry,
+    {} as never
+  ).onModuleInit();
   new CommentRealtimeProvider(
     {} as never,
     {} as never,
@@ -462,6 +533,36 @@ test('front and sync realtime gateway required handlers are registered by lightw
     {} as never
   ).onModuleInit();
   new QuotaStateRealtimeProvider({} as never, registry).onModuleInit();
+  new ExtensionRecords({} as never, registry).onModuleInit();
+  new RecordConnections({} as never, {} as never, registry).onModuleInit();
+  new WorkspaceRecordDelivery(
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
+  new WorkspaceRecordJobs(
+    {} as never,
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
+  new WorkspaceRecordEdges(
+    {} as never,
+    {} as never,
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
+  new WorkspaceRecordHierarchy({} as never, registry).onModuleInit();
+  new WorkspaceRecordViews({} as never, registry).onModuleInit();
+  new WorkspaceRecordSubmissions({} as never, registry).onModuleInit();
+  new WorkspaceExtensionPolicy(
+    {} as never,
+    {} as never,
+    registry
+  ).onModuleInit();
 
   t.deepEqual(
     REALTIME_GATEWAY_REQUIRED_REQUESTS.filter(
@@ -508,6 +609,19 @@ test('workspace realtime providers register access, config, members and invite l
     },
     workspaceUser: {
       search: async () => [],
+      memberRoles: async (_id: string, skip: number, take: number) => {
+        t.is(skip, 4);
+        t.is(take, 2);
+        return ['owner', 'member'].map(role => ({
+          role,
+          user: {
+            id: 'u1',
+            name: 'User',
+            avatarUrl: null,
+            email: 'private@example.test',
+          },
+        }));
+      },
       paginate: async () => [
         [
           {
@@ -533,9 +647,11 @@ test('workspace realtime providers register access, config, members and invite l
       throw new Error('workspace.access.get should not reconcile quota state');
     },
   };
-  const cache = {
-    get: async () => ({ inviteId: 'invite-link' }),
-    ttl: async () => 10,
+  const links = {
+    current: async () => ({
+      inviteId: 'invite-link',
+      expiresAtMs: Date.now() + 10000,
+    }),
   };
   const url = {
     link: (path: string) => `https://app.affine.pro${path}`,
@@ -552,7 +668,7 @@ test('workspace realtime providers register access, config, members and invite l
     registry
   ).onModuleInit();
   new WorkspaceMembersRealtimeProvider(
-    cache as never,
+    links as never,
     url as never,
     ac,
     models as never,
@@ -564,6 +680,10 @@ test('workspace realtime providers register access, config, members and invite l
       workspaceId: 'space',
     }),
     {
+      accountId: user.id,
+      workspaceId: 'space',
+      extensionPolicy: 1,
+      personalAccessEvents: 1,
       access: {
         role: 'Admin',
         permissions: { Workspace_Read: true },
@@ -576,12 +696,25 @@ test('workspace realtime providers register access, config, members and invite l
       workspaceId: 'space',
     }),
     {
+      accountId: user.id,
+      workspaceId: 'space',
       config: {
         enableAi: true,
         enableSharing: false,
         enableUrlPreview: true,
         enableDocEmbedding: false,
       },
+    }
+  );
+  t.deepEqual(
+    await registry
+      .getRequest('workspace.member-roles.get')
+      .handle(user, { workspaceId: 'space', skip: 4, take: 1 }),
+    {
+      accountId: 'u1',
+      workspaceId: 'space',
+      members: [{ id: 'u1', name: 'User', avatarUrl: null, role: 'Owner' }],
+      hasMore: true,
     }
   );
   t.like(
@@ -1043,7 +1176,14 @@ test('quota realtime provider exposes canonical quota state snapshots', async t 
     .getRequest('workspace.quota-state.get')
     .handle(user, { workspaceId: 'space' });
 
-  t.snapshot({ userQuotaState, workspaceQuotaState });
+  t.like(userQuotaState, { accountId: user.id });
+  t.like(workspaceQuotaState, { accountId: user.id, workspaceId: 'space' });
+  if (!('state' in userQuotaState) || !('state' in workspaceQuotaState))
+    throw new Error('Missing quota state');
+  t.snapshot({
+    userQuotaState: { state: userQuotaState.state },
+    workspaceQuotaState: { state: workspaceQuotaState.state },
+  });
   t.deepEqual(authorizations, [
     {
       version: 1,
@@ -1334,6 +1474,10 @@ test('workspace access reuses requested permissions and authorizes subscriptions
   const request = () =>
     registry.getRequest('workspace.access.get').handle(user, input);
   t.deepEqual(await request(), {
+    accountId: user.id,
+    workspaceId: input.workspaceId,
+    extensionPolicy: 1,
+    personalAccessEvents: 1,
     access: {
       role: 'Admin',
       permissions: { Workspace_Read: true },

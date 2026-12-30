@@ -1,9 +1,13 @@
 import type { ReferenceParams } from '@blocksuite/affine-model';
 import { createIdentifier } from '@blocksuite/global/di';
+import type { EditorHost } from '@blocksuite/std';
 import type { ExtensionType } from '@blocksuite/store';
 
 export interface QuickSearchService {
-  openQuickSearch: () => Promise<QuickSearchResult>;
+  openQuickSearch: (
+    editor?: EditorHost,
+    insertNow?: (id: string) => void
+  ) => Promise<QuickSearchResult>;
 }
 
 export type QuickSearchResult =

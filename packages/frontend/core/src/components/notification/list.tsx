@@ -15,6 +15,7 @@ import {
   type Notification,
   NotificationListService,
   NotificationType,
+  RecordNoticeService,
 } from '@affine/core/modules/notification';
 import { WorkspacesService } from '@affine/core/modules/workspace';
 import { extractEmojiIcon } from '@affine/core/utils';
@@ -51,6 +52,7 @@ import {
 
 import { useNavigateHelper } from '../hooks/use-navigate-helper';
 import * as styles from './list.style.css';
+import { RecordNotices } from './record-notices';
 
 export const NotificationList = () => {
   const t = useI18n();
@@ -59,6 +61,9 @@ export const NotificationList = () => {
   const globalDialogService = useService(GlobalDialogService);
   const authStatus = useLiveData(authService.session.status$);
   const notifications = useLiveData(notificationListService.notifications$);
+  const recordService = useService(RecordNoticeService);
+  const records = useLiveData(recordService.page$);
+  const recordError = useLiveData(recordService.error$);
   const isLoading = useLiveData(notificationListService.isLoading$);
   const error = useLiveData(notificationListService.error$);
   const hasMore = useLiveData(notificationListService.hasMore$);
@@ -117,7 +122,11 @@ export const NotificationList = () => {
           <Menu
             items={
               <MenuItem prefixIcon={<DeleteIcon />} onClick={handleDeleteAll}>
-                <span>{t['com.affine.notification.delete-all']()}</span>
+                <span>
+                  {records.items.length
+                    ? t['com.affine.plugins.record-notice.delete-other']()
+                    : t['com.affine.notification.delete-all']()}
+                </span>
               </MenuItem>
             }
           >
@@ -127,6 +136,7 @@ export const NotificationList = () => {
       </div>
       <Scrollable.Root className={styles.scrollRoot}>
         <Scrollable.Viewport className={styles.scrollViewport}>
+          {authStatus === 'authenticated' && <RecordNotices />}
           {authStatus === 'unauthenticated' ? (
             <NotificationSignIn onSignIn={handleSignIn} />
           ) : notifications.length > 0 ? (
@@ -152,7 +162,7 @@ export const NotificationList = () => {
               message={userFriendlyError.message}
               onRetry={() => notificationListService.retry()}
             />
-          ) : (
+          ) : records.items.length || recordError ? null : (
             <NotificationListEmpty />
           )}
 

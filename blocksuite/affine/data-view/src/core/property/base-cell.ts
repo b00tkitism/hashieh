@@ -50,6 +50,13 @@ export abstract class BaseCellRenderer<
     return this.cell.view;
   }
 
+  /** Edit this cell, whatever is selected. Returns whether it was not edited. */
+  readonly startEditing = () => {
+    if (this.isEditing$.value) return false;
+    this.selectCurrentCell(true);
+    return true;
+  };
+
   beforeEnterEditMode(): boolean {
     return true;
   }

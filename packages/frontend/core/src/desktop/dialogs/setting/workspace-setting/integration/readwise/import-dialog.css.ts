@@ -195,3 +195,21 @@ export const importingFooter = style({
   alignItems: 'center',
   justifyContent: 'end',
 });
+
+export const reviewText = style([
+  tableCell,
+  {
+    width: 0,
+    flexGrow: 32,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    color: cssVarV2.text.primary,
+  },
+]);
+
+export const reviewChoice = style({
+  width: 20,
+  height: 20,
+  margin: 0,
+  cursor: 'pointer',
+});

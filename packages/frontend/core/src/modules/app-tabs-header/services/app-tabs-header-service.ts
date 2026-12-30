@@ -32,7 +32,8 @@ export class AppTabsHeaderService extends Service {
     []
   );
 
-  showContextMenu = this.desktopApi.handler.ui.showTabContextMenu;
+  showContextMenu: DesktopApiService['handler']['ui']['showTabContextMenu'] =
+    this.desktopApi.handler.ui.showTabContextMenu;
 
   activateView = this.desktopApi.handler.ui.activateView;
 

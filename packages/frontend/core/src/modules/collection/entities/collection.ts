@@ -48,24 +48,7 @@ export class Collection extends Entity<{ id: string }> {
     return this.info$.pipe(
       switchMap(info => {
         return this.rulesService
-          .watch({
-            filters: info.rules.filters,
-            extraAllowList: info.allowList,
-            extraFilters: [
-              {
-                type: 'system',
-                key: 'trash',
-                method: 'is',
-                value: 'false',
-              },
-              {
-                type: 'system',
-                key: 'empty-journal',
-                method: 'is',
-                value: 'false',
-              },
-            ],
-          })
+          .watchCollection(info.rules.filters, info.allowList)
           .pipe(map(result => result.groups.flatMap(group => group.items)));
       })
     );

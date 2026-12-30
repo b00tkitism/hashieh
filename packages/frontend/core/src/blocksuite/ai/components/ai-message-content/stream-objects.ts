@@ -1,6 +1,7 @@
 import type { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import type { PeekViewService } from '@affine/core/modules/peek-view';
 import { I18n } from '@affine/i18n';
+import { getPluginAI } from '@affine-ext/host/ai';
 import { SignalWatcher, WithDisposable } from '@blocksuite/affine/global/lit';
 import type { ColorScheme } from '@blocksuite/affine/model';
 import { ImageProxyService } from '@blocksuite/affine/shared/adapters';
@@ -26,12 +27,17 @@ import { classMap } from 'lit/directives/class-map.js';
 import type { AffineAIPanelState } from '../../widgets/ai-panel/type';
 import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { StreamObject } from '../ai-chat-messages';
+import { readPluginDisplay } from './plugin-display';
 
 const frontendReadTools = new Set([
   'frontend_get_editor_state',
   'frontend_read_selection',
   'frontend_read_nodes',
   'frontend_snapshot_document',
+]);
+const pluginTools = new Set([
+  'frontend_list_plugin_tools',
+  'frontend_invoke_plugin_tool',
 ]);
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -124,6 +130,18 @@ function toolFailed(value: StreamObject) {
   return !result || !!result.error || result.type === 'error';
 }
 
+function isProposal(value: StreamObject) {
+  if (
+    value.type !== 'tool-result' ||
+    value.toolName !== 'frontend_invoke_plugin_tool'
+  )
+    return false;
+  const proposal = object(object(value.result)?.result);
+  return (
+    proposal?.type === 'proposal' && typeof proposal.proposalId === 'string'
+  );
+}
+
 type StreamGroup =
   | { type: 'item'; item: StreamObject }
   | { type: 'tools'; items: ToolStreamObject[]; key: string };
@@ -156,12 +174,62 @@ function groupStreamObjects(answer: StreamObject[]): StreamGroup[] {
 export class ChatContentStreamObjects extends SignalWatcher(
   WithDisposable(ShadowlessElement)
 ) {
+  override connectedCallback() {
+    super.connectedCallback();
+    const unsubscribe = getPluginAI().subscribe(() => this.requestUpdate());
+    this._disposables.add(unsubscribe);
+  }
   static override styles = css`
     .reasoning-wrapper {
       padding: 16px 20px;
       margin: 8px 0;
       border-radius: 8px;
       background-color: rgba(0, 0, 0, 0.05);
+    }
+
+    .answer-notice {
+      margin: 0 0 8px;
+      color: var(--affine-text-secondary-color);
+      font-size: var(--affine-font-sm);
+    }
+
+    .plugin-proposal {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+      margin: 8px 0;
+      padding: 12px;
+      border: 0.5px solid var(--affine-border-color);
+      border-radius: 8px;
+    }
+
+    .plugin-proposal p {
+      margin: 0;
+    }
+
+    .plugin-proposal button {
+      min-height: 32px;
+      padding: 4px 12px;
+      border: none;
+      border-radius: 8px;
+      background: var(--affine-primary-color);
+      color: var(--affine-pure-white);
+      font: inherit;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .plugin-proposal button:focus-visible {
+      outline: 2px solid var(--affine-primary-color);
+      outline-offset: 2px;
+    }
+
+    @media (pointer: coarse) {
+      .plugin-proposal button {
+        min-height: 44px;
+      }
     }
 
     .tool-group {
@@ -432,9 +500,118 @@ export class ChatContentStreamObjects extends SignalWatcher(
     ></tool-result-card>`;
   }
 
+  private renderPluginTool(streamObject: ToolStreamObject) {
+    const discovering = streamObject.toolName === 'frontend_list_plugin_tools';
+    if (streamObject.type === 'tool-call') {
+      const label = discovering
+        ? I18n['com.affine.ai.chat-panel.tool.plugin.discovering']()
+        : I18n['com.affine.ai.chat-panel.tool.plugin.running']();
+      return html`<div role="status" aria-live="polite">
+        <tool-call-card
+          .name=${label}
+          .icon=${ToolIcon()}
+          .width=${this.width}
+        ></tool-call-card>
+      </div>`;
+    }
+    const result = object(streamObject.result);
+    if (!result || result.error || result.type === 'error') {
+      return html`<div role="status" aria-live="polite">
+        <tool-call-failed
+          .name=${I18n['com.affine.ai.chat-panel.tool.plugin.failed']()}
+          .icon=${ToolIcon()}
+        ></tool-call-failed>
+      </div>`;
+    }
+    const tools = Array.isArray(result.tools) ? result.tools.slice(0, 64) : [];
+    const proposal = object(result.result);
+    const bridge = getPluginAI();
+    if (
+      !discovering &&
+      proposal?.type === 'proposal' &&
+      typeof proposal.proposalId === 'string'
+    ) {
+      const state = bridge.proposal(proposal.proposalId);
+      const status = state.status;
+      const isAction =
+        status !== 'unknown' && 'isAction' in state && state.isAction;
+      const label = isAction
+        ? I18n[`com.affine.plugins.ai.action.${status}`]()
+        : I18n[`com.affine.plugins.ai.status.${status}`]();
+      return html`<div class="plugin-proposal" role="status" aria-live="polite">
+        <p>${label}</p>
+        ${
+          state.status === 'pending'
+            ? html`<button
+                type="button"
+                @click=${() => bridge.review(state.id)}
+              >
+                ${
+                  isAction
+                    ? I18n['com.affine.plugins.ai.review-action']()
+                    : I18n['com.affine.plugins.ai.review']()
+                }
+              </button>`
+            : nothing
+        }
+      </div>`;
+    }
+    const display = discovering ? undefined : readPluginDisplay(result.display);
+    if (display) {
+      return html`<div role="status" aria-live="polite">
+        <plugin-tool-display .display=${display}></plugin-tool-display>
+      </div>`;
+    }
+    if (result.tool_id === 'affine:plugins') {
+      // The model puts this into words.
+      return html`<tool-result-card
+        .name=${I18n['com.affine.ai.chat-panel.tool.plugin.listed']()}
+        .icon=${ToolIcon()}
+        .width=${this.width}
+        .results=${[]}
+      ></tool-result-card>`;
+    }
+    const label = discovering
+      ? I18n['com.affine.ai.chat-panel.tool.plugin.discovered']({
+          count: String(tools.length),
+        })
+      : I18n['com.affine.ai.chat-panel.tool.plugin.returned']();
+    const results = discovering
+      ? tools.slice(0, 4).map(value => {
+          const descriptor = object(value);
+          return {
+            title:
+              typeof descriptor?.description === 'string'
+                ? descriptor.description.slice(0, 400)
+                : label,
+          };
+        })
+      : [
+          {
+            title: label,
+            content: JSON.stringify(result.result ?? null, null, 2).slice(
+              0,
+              2000
+            ),
+          },
+        ];
+    return html`<div role="status" aria-live="polite">
+      <tool-result-card
+        .name=${label}
+        .icon=${ToolIcon()}
+        .width=${this.width}
+        .results=${results}
+      ></tool-result-card>
+    </div>`;
+  }
+
   private renderToolCall(streamObject: StreamObject) {
     if (streamObject.type !== 'tool-call') {
       return nothing;
+    }
+
+    if (pluginTools.has(streamObject.toolName)) {
+      return this.renderPluginTool(streamObject);
     }
 
     if (frontendReadTools.has(streamObject.toolName)) {
@@ -539,6 +716,10 @@ export class ChatContentStreamObjects extends SignalWatcher(
   private renderToolResult(streamObject: StreamObject) {
     if (streamObject.type !== 'tool-result') {
       return nothing;
+    }
+
+    if (pluginTools.has(streamObject.toolName)) {
+      return this.renderPluginTool(streamObject);
     }
 
     if (frontendReadTools.has(streamObject.toolName)) {
@@ -675,6 +856,17 @@ export class ChatContentStreamObjects extends SignalWatcher(
         return this.renderToolCall(data);
       case 'tool-result':
         return this.renderToolResult(data);
+      case 'notice': {
+        const text =
+          data.notice === 'pictures-left-out'
+            ? I18n['com.affine.ai.chat-panel.pictures-left-out']()
+            : data.notice === 'stop-unheard'
+              ? I18n['com.affine.ai.chat-panel.stop-unheard']()
+              : undefined;
+        return text
+          ? html`<p class="answer-notice" role="note" dir="auto">${text}</p>`
+          : nothing;
+      }
     }
   }
 
@@ -721,12 +913,16 @@ export class ChatContentStreamObjects extends SignalWatcher(
   }
 
   protected override render() {
+    // Nothing happens before someone decides, so that is what they see last.
+    const proposals = this.answer.filter(isProposal);
+    const rest = this.answer.filter(item => !proposals.includes(item));
     return html`<div>
-      ${groupStreamObjects(this.answer).map(group =>
+      ${groupStreamObjects(rest).map(group =>
         group.type === 'tools'
           ? this.renderToolGroup(group)
           : this.renderStreamObject(group.item)
       )}
+      ${proposals.map(item => this.renderStreamObject(item))}
     </div>`;
   }
 }

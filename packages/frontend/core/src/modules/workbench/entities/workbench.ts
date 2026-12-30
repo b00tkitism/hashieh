@@ -22,6 +22,7 @@ export type WorkbenchOpenOptions = {
 const sidebarOpenKey = 'workbenchSidebarOpen';
 const sidebarWidthKey = 'workbenchSidebarWidth';
 const workspaceSelectorOpenKey = 'workspaceSelectorOpen';
+const defaultSidebarWidth = 320;
 
 export class Workbench extends Entity {
   constructor(
@@ -34,6 +35,8 @@ export class Workbench extends Entity {
 
   readonly activeViewIndex$ = new LiveData(this.defaultState.activeViewIndex);
   readonly basename$ = new LiveData(this.defaultState.basename);
+  // Initial route synchronization overwrites earlier view history changes.
+  readonly routerReady$ = new LiveData(false);
 
   readonly views$: LiveData<View[]> = new LiveData(
     this.defaultState.views.map(meta => {
@@ -63,11 +66,17 @@ export class Workbench extends Entity {
   setSidebarOpen(open: boolean) {
     this.globalState.set(sidebarOpenKey, open);
   }
-  sidebarWidth$ = LiveData.from(
+  private readonly chosenSidebarWidth$ = LiveData.from(
     this.globalState.watch<number>(sidebarWidthKey),
-    this.globalState.get<number>(sidebarWidthKey) ?? 320
+    this.globalState.get<number>(sidebarWidthKey)
   );
+  sidebarWidth$ = LiveData.computed(get => {
+    const chosen = get(this.chosenSidebarWidth$) ?? defaultSidebarWidth;
+    const view: View | undefined = get(this.activeView$);
+    return view ? Math.max(chosen, get(view.neededSidebarWidth$)) : chosen;
+  });
   setSidebarWidth(width: number) {
+    this.activeView$.value?.neededSidebarWidth$.next(0);
     this.globalState.set(sidebarWidthKey, width);
   }
 

@@ -2,8 +2,13 @@ import { DebugLogger } from '@affine/debug';
 import { Unreachable } from '@affine/env/constant';
 import { replaceIdMiddleware } from '@blocksuite/affine/shared/adapters';
 import type { AffineTextAttributes } from '@blocksuite/affine/shared/types';
-import type { DeltaInsert } from '@blocksuite/affine/store';
-import { Slice, Text, Transformer } from '@blocksuite/affine/store';
+import type { DeltaInsert, Store } from '@blocksuite/affine/store';
+import {
+  Slice,
+  Text,
+  transferHooks,
+  Transformer,
+} from '@blocksuite/affine/store';
 import { ObjectPool, Service } from '@toeverything/infra';
 import { combineLatest, map } from 'rxjs';
 
@@ -267,7 +272,10 @@ export class DocsService extends Service {
           get: (id: string) => collection.getDoc(id)?.getStore({ id }) ?? null,
           delete: (id: string) => collection.removeDoc(id),
         },
-        middlewares: [replaceIdMiddleware(collection.idGenerator)],
+        middlewares: [
+          ...transferHooks.snapshots,
+          replaceIdMiddleware(collection.idGenerator),
+        ],
       });
       const slice = Slice.fromModels(sourceBsDoc, [
         ...(sourceBsDoc.root?.children ?? []),
@@ -331,50 +339,11 @@ export class DocsService extends Service {
 
     const { release: sourceRelease, doc: sourceDoc } = this.open(sourceDocId);
     const { release: targetRelease, doc: targetDoc } = this.open(targetDocId);
-    await sourceDoc.waitForSyncReady();
-
-    // duplicate doc content
     try {
-      const sourceBsDoc = this.store.getBlockSuiteDoc(sourceDocId);
-      const targetBsDoc = this.store.getBlockSuiteDoc(targetDocId);
-      if (!sourceBsDoc) throw new Error('Source doc not found');
-      if (!targetBsDoc) throw new Error('Target doc not found');
-
-      // clear the target doc (both surface and note)
-      targetBsDoc.root?.children.forEach(child =>
-        targetBsDoc.deleteBlock(child)
-      );
-
-      const collection = this.store.getBlocksuiteCollection();
-      const transformer = new Transformer({
-        schema: getAFFiNEWorkspaceSchema(),
-        blobCRUD: collection.blobSync,
-        docCRUD: {
-          create: (id: string) => {
-            this.createDoc({ id });
-            const store = collection.getDoc(id)?.getStore({ id });
-            if (!store) {
-              throw new Error('Failed to create doc');
-            }
-            return store;
-          },
-          get: (id: string) => collection.getDoc(id)?.getStore({ id }) ?? null,
-          delete: (id: string) => collection.removeDoc(id),
-        },
-        middlewares: [replaceIdMiddleware(collection.idGenerator)],
-      });
-      const slice = Slice.fromModels(sourceBsDoc, [
-        ...(sourceBsDoc.root?.children ?? []),
-      ]);
-      const snapshot = transformer.sliceToSnapshot(slice);
-      if (!snapshot) {
-        throw new Error('Failed to create snapshot');
-      }
-      await transformer.snapshotToSlice(
-        snapshot,
-        targetBsDoc,
-        targetBsDoc.root?.id
-      );
+      await sourceDoc.waitForSyncReady();
+      const target = this.store.getBlockSuiteDoc(targetDocId);
+      if (!target) throw new Error('Target doc not found');
+      await this.copyTemplateContent(sourceDocId, target);
     } catch (e) {
       logger.error('Failed to duplicate doc', {
         sourceDocId,
@@ -387,14 +356,94 @@ export class DocsService extends Service {
       targetRelease();
     }
 
-    // duplicate doc properties
-    const properties = sourceDoc.getProperties();
-    const removedProperties = ['id', 'isTemplate', 'journal'];
-    removedProperties.forEach(key => {
-      delete properties[key];
-    });
-    targetDoc.updateProperties(properties);
-
+    targetDoc.updateProperties(this.templateProperties(sourceDocId));
     return targetDocId;
+  }
+
+  templateProperties(sourceDocId: string) {
+    const properties = this.docPropertiesStore.getDocProperties(sourceDocId);
+    // The new note belongs to its current author. The template's editor
+    // and creator aren't the people who created this note.
+    for (const key of ['id', 'isTemplate', 'journal', 'createdBy', 'updatedBy'])
+      delete properties[key];
+    return properties;
+  }
+
+  /** Copy into an existing store. A staged copy is isolated, has no
+   * permission to create other notes and can be abandoned before saving. */
+  async copyTemplateContent(
+    sourceDocId: string,
+    targetBsDoc: Store,
+    staging?: { signal: AbortSignal }
+  ) {
+    const signal = staging?.signal;
+    signal?.throwIfAborted();
+    const sourceBsDoc = this.store.getBlockSuiteDoc(sourceDocId);
+    if (!sourceBsDoc) throw new Error('Source doc not found');
+
+    // clear the target doc (both surface and note)
+    targetBsDoc.root?.children.forEach(child => targetBsDoc.deleteBlock(child));
+
+    const collection = this.store.getBlocksuiteCollection();
+    const transformer = new Transformer({
+      schema: getAFFiNEWorkspaceSchema(),
+      blobCRUD: collection.blobSync,
+      docCRUD: {
+        create: (id: string) => {
+          if (staging) throw new Error('A template cannot create other notes');
+          this.createDoc({ id });
+          const store = collection.getDoc(id)?.getStore({ id });
+          if (!store) {
+            throw new Error('Failed to create doc');
+          }
+          return store;
+        },
+        get: (id: string) => {
+          if (staging && id !== sourceDocId) return null;
+          return collection.getDoc(id)?.getStore({ id }) ?? null;
+        },
+        delete: (id: string) => {
+          if (staging) throw new Error('A template cannot remove other notes');
+          collection.removeDoc(id);
+        },
+      },
+      middlewares: [
+        ...transferHooks.snapshots,
+        replaceIdMiddleware(collection.idGenerator),
+      ],
+    });
+    let disposed = false;
+    const dispose = () => {
+      if (!disposed) {
+        disposed = true;
+        transformer[Symbol.dispose]();
+      }
+    };
+    signal?.addEventListener('abort', dispose, { once: true });
+    try {
+      const slice = Slice.fromModels(sourceBsDoc, [
+        ...(sourceBsDoc.root?.children ?? []),
+      ]);
+      const snapshot = transformer.sliceToSnapshot(slice);
+      if (!snapshot) {
+        throw new Error('Failed to create snapshot');
+      }
+      signal?.throwIfAborted();
+      const copy = await transformer.snapshotToSlice(
+        snapshot,
+        targetBsDoc,
+        targetBsDoc.root?.id
+      );
+      signal?.throwIfAborted();
+      if (
+        !copy ||
+        transformer.skipped.size ||
+        copy.data.content.length !== snapshot.content.length
+      )
+        throw new Error('Could not copy the whole template');
+    } finally {
+      signal?.removeEventListener('abort', dispose);
+      dispose();
+    }
   }
 }

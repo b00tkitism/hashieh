@@ -1,11 +1,18 @@
 import {
   type FootNoteReferenceParams,
   FootNoteReferenceParamsSchema,
+  FootNoteSchema,
 } from '@blocksuite/affine-model';
 import {
   type MarkdownAdapterPreprocessor,
   MarkdownPreprocessorExtension,
 } from '@blocksuite/affine-shared/adapters';
+
+// The Markdown identifier may have been disambiguated on export. Preserve
+// the optional display label until the inline adapter reconstructs the mark.
+const definition = FootNoteReferenceParamsSchema.extend({
+  displayLabel: FootNoteSchema.shape.label.optional(),
+});
 
 // Types for footnote parser tokens
 type Token = {
@@ -174,7 +181,7 @@ class FootnoteParser {
         case 'JSON_CONTENT':
           if (isParsingFootnote) {
             try {
-              currentFootnote.content = FootNoteReferenceParamsSchema.parse(
+              currentFootnote.content = definition.parse(
                 JSON.parse(token.value)
               );
               footnotes.push(currentFootnote as FootnoteDefinition);

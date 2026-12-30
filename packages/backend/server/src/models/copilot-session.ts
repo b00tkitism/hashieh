@@ -20,6 +20,19 @@ import {
 } from '../plugins/copilot/types';
 import { BaseModel } from './base';
 
+/**
+ * Stored as the prompt action of a session that answers one request and is
+ * then deleted, such as a plugin's. Recent chats, chat reuse and titles skip
+ * every session with an action, also on servers that do not know this one.
+ */
+export const EPHEMERAL_SESSION_ACTION = 'ephemeral';
+/** The same session from the moment that its one request has claimed it. */
+const CLAIMED_SESSION_ACTION = 'ephemeral-claimed';
+export const EPHEMERAL_SESSION_ACTIONS = [
+  EPHEMERAL_SESSION_ACTION,
+  CLAIMED_SESSION_ACTION,
+];
+
 export enum SessionType {
   Workspace = 'workspace', // docId is null and pinned is false
   Pinned = 'pinned', // pinned is true
@@ -574,7 +587,7 @@ export class CopilotSessionModel extends BaseModel {
   async getOwnedScope(sessionId: string, userId: string) {
     return await this.getExists(
       sessionId,
-      { workspaceId: true, docId: true },
+      { workspaceId: true, docId: true, promptAction: true },
       { userId }
     );
   }
@@ -595,6 +608,7 @@ export class CopilotSessionModel extends BaseModel {
     options: ListSessionOptions
   ): Prisma.AiSessionWhereInput {
     const { userId, sessionId, workspaceId, docId, action, fork } = options;
+    const chats = this.noActionPromptCondition();
 
     function getEqCond<T>(maybeValue: T | undefined): T | undefined {
       return maybeValue !== undefined ? maybeValue : undefined;
@@ -607,8 +621,16 @@ export class CopilotSessionModel extends BaseModel {
       id: getEqCond(sessionId),
       deletedAt: null,
       pinned: getEqCond(options.pinned),
-      ...(action === false ? this.noActionPromptCondition() : {}),
-      ...(action === true ? { NOT: this.noActionPromptCondition() } : {}),
+      AND: [
+        action === true ? { NOT: chats } : action === false ? chats : {},
+        // `not` alone would drop the rows without an action.
+        {
+          OR: [
+            { promptAction: null },
+            { promptAction: { notIn: EPHEMERAL_SESSION_ACTIONS } },
+          ],
+        },
+      ],
       ...(fork === true
         ? { parentSessionId: { not: null } }
         : fork === false
@@ -817,6 +839,95 @@ export class CopilotSessionModel extends BaseModel {
     return sessionIds;
   }
 
+  /** Makes calls for one session wait for each other's transactions. */
+  private async lockSession(sessionId: string) {
+    await this.db
+      .$queryRaw`SELECT 1 FROM "ai_sessions_metadata" WHERE "id" = ${sessionId} FOR UPDATE`;
+  }
+
+  /**
+   * Reserves a session for one request whose text must not be kept. Only an
+   * unused session qualifies, so that no real chat is ever deleted, and only
+   * the first of several requests gets it.
+   */
+  @Transactional()
+  async claimEphemeral(sessionId: string, userId: string): Promise<boolean> {
+    await this.lockSession(sessionId);
+    const { count } = await this.db.aiSession.updateMany({
+      where: {
+        id: sessionId,
+        userId,
+        deletedAt: null,
+        pinned: false,
+        parentSessionId: null,
+        messageCost: 0,
+        messages: { none: {} },
+        OR: [
+          { promptAction: null },
+          { promptAction: { in: ['', EPHEMERAL_SESSION_ACTION] } },
+        ],
+      },
+      data: { promptAction: CLAIMED_SESSION_ACTION },
+    });
+    return count > 0;
+  }
+
+  /**
+   * Counts the request of a claimed session against the quota, at most once.
+   * Its message does not count by itself: only a request that is about to be
+   * sent, and not with the user's own key, may cost anything.
+   */
+  @Transactional()
+  async chargeEphemeral(sessionId: string, userId: string): Promise<boolean> {
+    await this.lockSession(sessionId);
+    const { count } = await this.db.aiSession.updateMany({
+      where: {
+        id: sessionId,
+        userId,
+        deletedAt: null,
+        messageCost: 0,
+        promptAction: CLAIMED_SESSION_ACTION,
+      },
+      data: { messageCost: 1 },
+    });
+    return count > 0;
+  }
+
+  /**
+   * Deletes the messages of ephemeral sessions. The empty session stays, marked
+   * as deleted, because its cost counts against the user's quota.
+   */
+  @Transactional()
+  async discardEphemeral(
+    target: { sessionId: string; userId: string } | { before: Date },
+    limit = 100
+  ): Promise<number> {
+    const sessions = await this.db.aiSession.findMany({
+      where: {
+        ...('before' in target
+          ? {
+              updatedAt: { lt: target.before },
+              // A message can arrive while its session is being deleted.
+              OR: [{ deletedAt: null }, { messages: { some: {} } }],
+            }
+          : { id: target.sessionId, userId: target.userId }),
+        promptAction: { in: EPHEMERAL_SESSION_ACTIONS },
+      },
+      select: { id: true },
+      orderBy: { updatedAt: 'asc' },
+      take: limit,
+    });
+    const ids = sessions.map(({ id }) => id);
+    await this.db.aiSessionMessage.deleteMany({
+      where: { sessionId: { in: ids } },
+    });
+    await this.db.aiSession.updateMany({
+      where: { id: { in: ids } },
+      data: { title: null, deletedAt: new Date() },
+    });
+    return sessions.length;
+  }
+
   @Transactional()
   async getMessages(
     sessionId: string,
@@ -861,6 +972,16 @@ export class CopilotSessionModel extends BaseModel {
     return message ? this.toPublicMessage(message) : null;
   }
 
+  /**
+   * Orders accepting and withdrawing one submission. The lock lasts until the
+   * surrounding transaction ends, so callers need to be `@Transactional()`.
+   */
+  @Transactional()
+  async lockSubmission(compatSubmissionId: string) {
+    await this.db
+      .$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`copilot-submission:${compatSubmissionId}`}, 0))`;
+  }
+
   @Transactional()
   async findMessageByCompatSubmissionId(
     sessionId: string,
@@ -889,6 +1010,24 @@ export class CopilotSessionModel extends BaseModel {
     });
 
     return message ? this.toPublicMessage(message) : null;
+  }
+
+  @Transactional()
+  async isLatestMessage(
+    sessionId: string,
+    userId: string,
+    workspaceId: string,
+    messageId: string
+  ) {
+    const latest = await this.db.aiSessionMessage.findFirst({
+      where: {
+        sessionId,
+        session: { userId, workspaceId },
+      },
+      select: { id: true },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    });
+    return latest?.id === messageId;
   }
 
   @Transactional()
@@ -933,6 +1072,8 @@ export class CopilotSessionModel extends BaseModel {
     workspaceId: string;
     personal?: boolean;
     message: ChatMessage;
+    /** For a session that `chargeEphemeral` counts instead. */
+    uncharged?: boolean;
     focus?: SessionFocus;
     artifacts?: Array<{
       artifactId: string;
@@ -1016,7 +1157,7 @@ export class CopilotSessionModel extends BaseModel {
       },
       data: {
         messageCost:
-          message.role === AiSessionMessageRole.user
+          message.role === AiSessionMessageRole.user && !state.uncharged
             ? { increment: 1 }
             : undefined,
         focus: state.focus,
@@ -1152,7 +1293,10 @@ export class CopilotSessionModel extends BaseModel {
       this.db.aiSession.aggregate({
         where: {
           userId,
-          OR: [{ promptAction: null }, { promptAction: '' }],
+          OR: [
+            { promptAction: null },
+            { promptAction: { in: ['', ...EPHEMERAL_SESSION_ACTIONS] } },
+          ],
         },
         _sum: {
           messageCost: true,

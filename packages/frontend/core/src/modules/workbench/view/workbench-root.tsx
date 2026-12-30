@@ -20,6 +20,7 @@ import { SidebarContainer } from './sidebar/sidebar-container';
 import { SplitView } from './split-view/split-view';
 import { ViewIslandRegistryProvider } from './view-islands';
 import { ViewRoot } from './view-root';
+import { watchUse } from './watch-use';
 import * as styles from './workbench-root.css';
 
 const useAdapter = BUILD_CONFIG.isElectron
@@ -60,6 +61,8 @@ export const WorkbenchRoot = memo(() => {
 
   useEffect(() => {
     workbench.updateBasename(basename);
+    workbench.routerReady$.next(true);
+    return () => workbench.routerReady$.next(false);
   }, [basename, workbench]);
 
   return (
@@ -81,22 +84,16 @@ const WorkbenchView = ({ view }: { view: View }) => {
   const workbench = useService(WorkbenchService).workbench;
 
   const handleOnFocus = useCallback(() => {
-    workbench.active(view);
+    if (workbench.activeView$.value !== view) {
+      workbench.active(view);
+    }
   }, [workbench, view]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (containerRef.current) {
-      const element = containerRef.current;
-      element.addEventListener('pointerdown', handleOnFocus, {
-        capture: true,
-      });
-      return () => {
-        element.removeEventListener('pointerdown', handleOnFocus, {
-          capture: true,
-        });
-      };
+      return watchUse(containerRef.current, handleOnFocus);
     }
     return;
   }, [handleOnFocus]);

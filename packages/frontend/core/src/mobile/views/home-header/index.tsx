@@ -6,7 +6,10 @@ import {
 } from '@affine/component';
 import { NotificationList } from '@affine/core/components/notification/list';
 import { WorkspaceDialogService } from '@affine/core/modules/dialogs';
-import { NotificationCountService } from '@affine/core/modules/notification';
+import {
+  NotificationCountService,
+  RecordNoticeService,
+} from '@affine/core/modules/notification';
 import { WorkbenchService } from '@affine/core/modules/workbench';
 import { useI18n } from '@affine/i18n';
 import { NotificationIcon, SettingsIcon } from '@blocksuite/icons/rc';
@@ -32,7 +35,9 @@ export const HomeHeader = () => {
   const t = useI18n();
   const workbench = useService(WorkbenchService).workbench;
   const notificationCountService = useService(NotificationCountService);
-  const notificationCount = useLiveData(notificationCountService.count$);
+  const records = useLiveData(useService(RecordNoticeService).page$);
+  const notificationCount =
+    useLiveData(notificationCountService.count$) + records.unread;
   const loggedIn = useLiveData(notificationCountService.loggedIn$);
 
   const navSearch = useCallback(() => {

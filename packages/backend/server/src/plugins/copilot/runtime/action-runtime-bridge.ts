@@ -47,6 +47,8 @@ export type ActionRuntimeBridgeInput = {
 
 export type ActionRuntimeBridgeEvent = NativeActionEvent & {
   runId: string;
+  /** What failed. It can hold the provider's text and is not for the app. */
+  cause?: unknown;
 };
 
 export type ActionRuntimeBridgeOutput = {
@@ -253,7 +255,7 @@ export class ActionRuntimeBridge {
         errorMessage:
           error instanceof Error ? error.message : 'action stream failed',
       };
-      yield { ...finalEvent, runId: run.id };
+      yield { ...finalEvent, runId: run.id, cause: error };
     } finally {
       let status = resolveFinalStatus(finalEvent, input.signal);
       const result = finalEvent?.result;

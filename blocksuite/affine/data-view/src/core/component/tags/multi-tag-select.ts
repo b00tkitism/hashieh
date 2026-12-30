@@ -362,7 +362,7 @@ export class MultiTagSelect extends SignalWatcher(
       backgroundColor: color,
     });
     return html` <div class="${tagContainerStyle}" style=${style}>
-      <div data-testid="tag-name" class="${tagTextStyle}">
+      <div data-testid="tag-name" dir="auto" class="${tagTextStyle}">
         ${name?.trim() ? name : 'Untitled'}
       </div>
       ${
@@ -559,7 +559,7 @@ const popMobileTagSelect = (target: PopupTarget, ops: TagSelectOptions) => {
                   width: 'max-content',
                 });
                 return html` <div class="${tagContainerStyle}" style=${style}>
-                  <div class="${tagTextStyle}">
+                  <div dir="auto" class="${tagTextStyle}">
                     ${option.value?.trim() ? option.value : 'Untitled'}
                   </div>
                   <div
@@ -606,7 +606,7 @@ const popMobileTagSelect = (target: PopupTarget, ops: TagSelectOptions) => {
                             : ''
                         }
                         <div class="${tagContainerStyle}" style=${style}>
-                          <div class="${tagTextStyle}">
+                          <div dir="auto" class="${tagTextStyle}">
                             ${option.value?.trim() ? option.value : 'Untitled'}
                           </div>
                         </div>
