@@ -1,10 +1,6 @@
-import type { ChatMessage, ChatStatus } from '../components/ai-chat-messages';
-import type { AIError } from '../provider';
+import type { ChatContextValue } from '../components/ai-chat-content';
+import type { ChatMessage } from '../components/ai-chat-messages';
 
-export type ChatContext = {
+export type ChatContext = Omit<ChatContextValue, 'messages'> & {
   messages: ChatMessage[];
-  status: ChatStatus;
-  error: AIError | null;
-  images: File[];
-  abortController: AbortController | null;
 };

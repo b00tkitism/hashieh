@@ -14,6 +14,7 @@ import {
   UnlinkIcon,
 } from '@blocksuite/icons/lit';
 import { BlockSelection } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 import { signal } from '@preact/signals-core';
 import { html } from 'lit-html';
 import { keyed } from 'lit-html/directives/keyed.js';
@@ -143,23 +144,22 @@ export const builtinInlineLinkToolbarConfig = {
               options?.viewType === 'card'
                 ? options.flavour
                 : 'affine:bookmark';
-            const index = parent.children.indexOf(model);
+            // The new block takes the place of a line that holds nothing else.
+            const isWholeLine =
+              inlineEditor.yTextLength === selfInlineRange.length;
+            const index =
+              parent.children.indexOf(model) + (isWholeLine ? 0 : 1);
             const props = {
               url,
               title: title === url ? '' : title,
             };
 
-            const blockId = ctx.store.addBlock(
-              flavour,
-              props,
-              parent,
-              index + 1
-            );
+            const blockId = ctx.store.addBlock(flavour, props, parent, index);
 
-            const totalTextLength = inlineEditor.yTextLength;
-            const inlineTextLength = selfInlineRange.length;
-            if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+            if (isWholeLine) {
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.formatText(selfInlineRange, { link: null });
             }
@@ -224,7 +224,11 @@ export const builtinInlineLinkToolbarConfig = {
             // Clears
             ctx.reset();
 
-            const index = parent.children.indexOf(model);
+            // The new block takes the place of a line that holds nothing else.
+            const isWholeLine =
+              inlineEditor.yTextLength === selfInlineRange.length;
+            const index =
+              parent.children.indexOf(model) + (isWholeLine ? 0 : 1);
             const props = { url };
             let blockId: string | undefined;
 
@@ -235,21 +239,21 @@ export const builtinInlineLinkToolbarConfig = {
 
             if (embedOptions?.viewType === 'embed') {
               const flavour = embedOptions.flavour;
-              blockId = ctx.store.addBlock(flavour, props, parent, index + 1);
+              blockId = ctx.store.addBlock(flavour, props, parent, index);
             } else if (embedIframeService.canEmbed(url)) {
               blockId = embedIframeService.addEmbedIframeBlock(
                 props,
                 parent.id,
-                index + 1
+                index
               );
             }
 
             if (!blockId) return;
 
-            const totalTextLength = inlineEditor.yTextLength;
-            const inlineTextLength = selfInlineRange.length;
-            if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+            if (isWholeLine) {
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.formatText(selfInlineRange, { link: null });
             }

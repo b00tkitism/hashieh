@@ -4,6 +4,7 @@ import {
   deserializeXYWH,
   getBoundWithRotation,
   getPointsFromBoundWithRotation,
+  isUnplacedBound,
   type IVec,
   linePolygonIntersects,
   PointLocation,
@@ -34,8 +35,7 @@ import type {
   GfxGroupCompatibleInterface,
   PointTestOptions,
 } from '../base.js';
-import { gfxGroupCompatibleSymbol } from '../base.js';
-import type { GfxBlockElementModel } from '../gfx-block-model.js';
+import { getGfxBlockById, gfxGroupCompatibleSymbol } from '../base.js';
 import type { GfxGroupModel, GfxModel } from '../model.js';
 import {
   convertProps,
@@ -105,7 +105,8 @@ export abstract class GfxPrimitiveElementModel<
   get deserializedXYWH() {
     const xywh = this.xywh;
 
-    if (!this._lastXYWH || xywh !== this._lastXYWH) {
+    // A group also forgets the parsed value while its box stays the same.
+    if (!this._local.has('deserializedXYWH') || xywh !== this._lastXYWH) {
       this._local.set('deserializedXYWH', deserializeXYWH(xywh));
       this._lastXYWH = xywh;
     }
@@ -268,7 +269,8 @@ export abstract class GfxPrimitiveElementModel<
     this.propsUpdated.complete();
   }
 
-  pop(prop: keyof Props | string) {
+  /** @param write Whether to keep the value, instead of the one in the note. */
+  pop(prop: keyof Props | string, write = true) {
     if (!this._stashed.has(prop)) {
       return;
     }
@@ -278,6 +280,7 @@ export abstract class GfxPrimitiveElementModel<
     // @ts-expect-error ignore
     delete this[prop];
 
+    if (!write) return;
     if (getFieldPropsSet(this).has(prop as string)) {
       if (!isEqual(value, this.yMap.get(prop as string))) {
         this.yMap.set(prop as string, value);
@@ -291,6 +294,11 @@ export abstract class GfxPrimitiveElementModel<
     const result = this.yMap.toJSON();
     result.xywh = this.xywh;
     return result as SerializedElement;
+  }
+
+  /** Whether changes of `prop` stay on this device until `pop`. */
+  isStashed(prop: keyof Props | string) {
+    return this._stashed.has(prop);
   }
 
   stash(prop: keyof Props | string) {
@@ -401,7 +409,7 @@ export abstract class GfxGroupLikeElementModel<
     for (const key of this.childIds) {
       const element =
         this.surface.getElementById(key) ||
-        (this.surface.store.getModelById(key) as GfxBlockElementModel);
+        getGfxBlockById(this.surface.store, key);
 
       element && elements.push(element);
     }
@@ -442,7 +450,10 @@ export abstract class GfxGroupLikeElementModel<
         return;
       }
 
-      bound = bound ? bound.unite(child.elementBound) : child.elementBound;
+      const { elementBound } = child;
+      if (isUnplacedBound(elementBound)) return;
+
+      bound = bound ? bound.unite(elementBound) : elementBound;
     });
 
     return bound ?? new Bound(0, 0, 0, 0);

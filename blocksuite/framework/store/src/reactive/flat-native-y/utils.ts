@@ -8,6 +8,10 @@ export const keyWithoutPrefix = (key: string) => key.replace(/(prop|sys):/, '');
 export const keyWithPrefix = (key: string) =>
   SYS_KEYS.has(key) ? `sys:${key}` : `prop:${key}`;
 
+/** Whether `path` is `parent` or a field in it: `a.b` is in `a`, `ab` is not. */
+export const isPathIn = (path: string, parent: string) =>
+  `${path}.`.startsWith(`${parent}.`);
+
 const proxySymbol = Symbol('proxy');
 
 export function isProxy(value: unknown): boolean {

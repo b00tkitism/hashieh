@@ -254,3 +254,62 @@ test('deleted-workspace reads leave SQLite files unchanged', async t => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a reviewed Trash transaction checks both clocks through the native bridge', async t => {
+  const pool = new DocStoragePool();
+  const workspace = 'reviewed';
+  await pool.connect(workspace, ':memory:');
+  try {
+    await pool.setSpaceId(workspace, workspace);
+    const root = new Y.Doc();
+    const list = root.getArray('pages');
+    list.insert(0, ['note', 'keep']);
+    const rootTime = await pool.pushUpdate(
+      workspace,
+      workspace,
+      Y.encodeStateAsUpdate(root)
+    );
+    const note = new Y.Doc();
+    note.getText('text').insert(0, 'plan');
+    const before = await pool.pushUpdate(
+      workspace,
+      'note',
+      Y.encodeStateAsUpdate(note)
+    );
+    note.getText('text').insert(4, ' edited');
+    const after = await pool.pushUpdate(
+      workspace,
+      'note',
+      Y.encodeStateAsUpdate(note)
+    );
+    const state = Y.encodeStateVector(root);
+    list.delete(0, 1);
+    const edit = Y.encodeStateAsUpdate(root, state);
+    const remove = (clock: Date) =>
+      pool.deleteLocalTrash(
+        workspace,
+        'note',
+        workspace,
+        clock,
+        rootTime,
+        edit
+      );
+    t.is(await remove(before), null);
+    t.true(!!(await pool.getDoc(workspace, 'note')));
+    t.true((await remove(after)) instanceof Date);
+    t.is(await pool.getDoc(workspace, 'note'), null);
+    await t.throwsAsync(
+      pool.pushUpdate(workspace, 'note', Y.encodeStateAsUpdate(note)),
+      { message: /DOC_DELETED/ }
+    );
+    t.is(await remove(after), null);
+    const saved = new Y.Doc();
+    Y.applyUpdate(saved, (await pool.getDoc(workspace, workspace))!.bin);
+    t.deepEqual(saved.getArray('pages').toJSON(), ['keep']);
+    saved.destroy();
+    root.destroy();
+    note.destroy();
+  } finally {
+    await pool.disconnect(workspace);
+  }
+});

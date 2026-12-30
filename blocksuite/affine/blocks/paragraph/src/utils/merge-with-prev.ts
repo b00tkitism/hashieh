@@ -26,7 +26,12 @@ import {
 } from '@blocksuite/affine-shared/utils';
 import { IS_ANDROID, IS_MOBILE } from '@blocksuite/global/env';
 import { BlockSelection, type EditorHost } from '@blocksuite/std';
-import type { BlockModel, Text } from '@blocksuite/store';
+import {
+  type BlockModel,
+  canKeepChildren,
+  deleteJoinedBlock,
+  type Text,
+} from '@blocksuite/store';
 
 /**
  * Merge the paragraph with prev block
@@ -52,7 +57,6 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
     return handleNoPreviousSibling(editorHost, model);
   }
 
-  const modelIndex = parent.children.indexOf(model);
   const prevSibling = doc.getPrev(model);
   if (matchModels(prevSibling, [CalloutBlockModel])) {
     editorHost.selection.setGroup('note', [
@@ -64,15 +68,13 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
   }
 
   if (matchModels(prevBlock, [ParagraphBlockModel, ListBlockModel])) {
-    if (
-      (modelIndex === -1 || modelIndex === parent.children.length - 1) &&
-      parent.role === 'content'
-    )
-      return false;
+    if (!doc.getNext(model) && parent.role === 'content') return false;
+    // The deletion below would be refused after the text had been copied.
+    if (!canKeepChildren(model, prevBlock, parent)) return false;
 
     const lengthBeforeJoin = prevBlock.props.text?.length ?? 0;
     prevBlock.props.text.join(model.text as Text);
-    doc.deleteBlock(model, {
+    deleteJoinedBlock(model, prevBlock.id, {
       bringChildrenTo: parent,
     });
     asyncSetInlineRange(editorHost.std, prevBlock, {
@@ -112,7 +114,9 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
       ImageBlockModel,
       DividerBlockModel,
       ...EMBED_BLOCK_MODEL_LIST,
-    ])
+    ]) ||
+    // The text of such a block is a fallback that its view does not show.
+    prevBlock.schema.model.mirror
   ) {
     // due to create a block selection will clear text selection, which lead
     // the virtual keyboard to be auto closed on mobile. This behavior breaks
@@ -129,6 +133,7 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
     if (model.text?.length === 0) {
       doc.deleteBlock(model, {
         bringChildrenTo: parent,
+        bringRejectedTo: getNextLine(model) ?? parent,
       });
     }
 
@@ -142,6 +147,17 @@ export function mergeWithPrev(editorHost: EditorHost, model: BlockModel) {
   }
 
   return false;
+}
+
+/**
+ * A note or a canvas text block does not accept every block that a line in it
+ * can own. If the line goes, the next one takes them. An image would not show
+ * them, and the hidden line of a custom block belongs to that block.
+ */
+function getNextLine(model: BlockModel) {
+  const { store } = model;
+  const next = store.getNext(model);
+  return next?.text && !store.getMirrored(next) ? next : null;
 }
 
 function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
@@ -172,9 +188,10 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
         textLength = text.length;
         title.join(text);
       }
-      if (model.children.length > 0 || doc.getNext(model)) {
+      if (model.firstChild() || doc.getNext(model)) {
         doc.deleteBlock(model, {
           bringChildrenTo: parent,
+          bringRejectedTo: getNextLine(model) ?? parent,
         });
       }
       // no other blocks, preserve a empty line
@@ -186,12 +203,10 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
     }
 
     // Preserve at least one block to be able to focus on container click
-    if (
-      text?.length === 0 &&
-      (model.children.length > 0 || doc.getNext(model))
-    ) {
+    if (text?.length === 0 && (model.firstChild() || doc.getNext(model))) {
       doc.deleteBlock(model, {
         bringChildrenTo: parent,
+        bringRejectedTo: getNextLine(model) ?? parent,
       });
       focusFirstBlockStart();
       return true;
@@ -201,10 +216,11 @@ function handleNoPreviousSibling(editorHost: EditorHost, model: ExtendedModel) {
   if (
     matchModels(parent, [EdgelessTextBlockModel]) &&
     text?.length === 0 &&
-    (model.children.length > 0 || doc.getNext(model))
+    (model.firstChild() || doc.getNext(model))
   ) {
     doc.deleteBlock(model, {
       bringChildrenTo: parent,
+      bringRejectedTo: getNextLine(model) ?? parent,
     });
     focusFirstBlockStart();
     return true;

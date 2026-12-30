@@ -151,7 +151,7 @@ export class GroupTrait {
   });
 
   groupPropertiesMap$ = computed(() => {
-    const map: Record<string, GroupProperty> = {};
+    const map: Record<string, GroupProperty> = Object.create(null);
     this.groupProperties$.value.forEach(g => {
       map[g.key] = g;
     });
@@ -232,7 +232,7 @@ export class GroupTrait {
     if (!si) return;
     const { staticMap, groupInfo } = si;
     // Create fresh Group instances with empty rows arrays
-    const map: Record<string, Group> = {};
+    const map: Record<string, Group> = Object.create(null);
     Object.entries(staticMap).forEach(([key, group]) => {
       map[key] = new Group(key, group.value, groupInfo, this);
     });

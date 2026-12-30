@@ -907,6 +907,8 @@ export interface CreateChatMessageInput {
 
 export interface CreateChatSessionInput {
   docId?: InputMaybe<Scalars['String']['input']>;
+  /** Answers a single request, is never listed and is deleted afterwards */
+  ephemeral?: InputMaybe<Scalars['Boolean']['input']>;
   pinned?: InputMaybe<Scalars['Boolean']['input']>;
   /** The prompt name to use for the session */
   promptName: Scalars['String']['input'];
@@ -1987,6 +1989,8 @@ export interface Mutation {
   /** Upload a comment attachment and return the access url */
   uploadCommentAttachment: Scalars['String']['output'];
   verifyEmail: Scalars['Boolean']['output'];
+  /** Withdraw a created chat message so that it can be sent again. Returns false when it is already part of the chat */
+  withdrawCopilotMessage: Scalars['Boolean']['output'];
 }
 
 export interface MutationAbortBlobUploadArgs {
@@ -2463,6 +2467,11 @@ export interface MutationUploadCommentAttachmentArgs {
 
 export interface MutationVerifyEmailArgs {
   token: Scalars['String']['input'];
+}
+
+export interface MutationWithdrawCopilotMessageArgs {
+  messageId: Scalars['String']['input'];
+  sessionId: Scalars['String']['input'];
 }
 
 export interface NoCopilotProviderAvailableDataType {
@@ -4894,6 +4903,82 @@ export type UpdateWorkspaceCalendarsMutation = {
   };
 };
 
+export type WorkspaceCalendarAvailabilityQueryVariables = Exact<{
+  workspaceId: Scalars['String']['input'];
+  from: Scalars['DateTime']['input'];
+  to: Scalars['DateTime']['input'];
+}>;
+
+export type WorkspaceCalendarAvailabilityQuery = {
+  __typename?: 'Query';
+  currentUser: { __typename?: 'UserType'; id: string } | null;
+  workspace: {
+    __typename?: 'WorkspaceType';
+    id: string;
+    calendars: Array<{
+      __typename?: 'WorkspaceCalendarObjectType';
+      id: string;
+      workspaceId: string;
+      enabled: boolean;
+      items: Array<{
+        __typename?: 'WorkspaceCalendarItemObjectType';
+        subscriptionId: string;
+        enabled: boolean;
+      }>;
+      events: Array<{
+        __typename?: 'CalendarEventObjectType';
+        id: string;
+        subscriptionId: string;
+        status: string | null;
+        startAtUtc: string;
+        endAtUtc: string;
+        originalTimezone: string | null;
+        allDay: boolean;
+      }>;
+    }>;
+  };
+};
+
+export type WorkspaceCalendarSubscriptionsQueryVariables = Exact<{
+  workspaceId: Scalars['String']['input'];
+}>;
+
+export type WorkspaceCalendarSubscriptionsQuery = {
+  __typename?: 'Query';
+  currentUser: {
+    __typename?: 'UserType';
+    id: string;
+    calendarAccounts: Array<{
+      __typename?: 'CalendarAccountObjectType';
+      id: string;
+      status: string;
+      calendars: Array<{
+        __typename?: 'CalendarSubscriptionObjectType';
+        id: string;
+        accountId: string;
+        displayName: string | null;
+        timezone: string | null;
+        enabled: boolean;
+      }>;
+    }>;
+  } | null;
+  workspace: {
+    __typename?: 'WorkspaceType';
+    id: string;
+    calendars: Array<{
+      __typename?: 'WorkspaceCalendarObjectType';
+      id: string;
+      workspaceId: string;
+      enabled: boolean;
+      items: Array<{
+        __typename?: 'WorkspaceCalendarItemObjectType';
+        subscriptionId: string;
+        enabled: boolean;
+      }>;
+    }>;
+  };
+};
+
 export type WorkspaceCalendarsQueryVariables = Exact<{
   workspaceId: Scalars['String']['input'];
 }>;
@@ -5469,6 +5554,16 @@ export type CreateCopilotMessageMutationVariables = Exact<{
 export type CreateCopilotMessageMutation = {
   __typename?: 'Mutation';
   createCopilotMessage: string;
+};
+
+export type WithdrawCopilotMessageMutationVariables = Exact<{
+  sessionId: Scalars['String']['input'];
+  messageId: Scalars['String']['input'];
+}>;
+
+export type WithdrawCopilotMessageMutation = {
+  __typename?: 'Mutation';
+  withdrawCopilotMessage: boolean;
 };
 
 export type CopilotQuotaQueryVariables = Exact<{ [key: string]: never }>;
@@ -8099,6 +8194,16 @@ export type Queries =
       response: CalendarProvidersQuery;
     }
   | {
+      name: 'workspaceCalendarAvailabilityQuery';
+      variables: WorkspaceCalendarAvailabilityQueryVariables;
+      response: WorkspaceCalendarAvailabilityQuery;
+    }
+  | {
+      name: 'workspaceCalendarSubscriptionsQuery';
+      variables: WorkspaceCalendarSubscriptionsQueryVariables;
+      response: WorkspaceCalendarSubscriptionsQuery;
+    }
+  | {
       name: 'workspaceCalendarsQuery';
       variables: WorkspaceCalendarsQueryVariables;
       response: WorkspaceCalendarsQuery;
@@ -8579,6 +8684,11 @@ export type Mutations =
       name: 'createCopilotMessageMutation';
       variables: CreateCopilotMessageMutationVariables;
       response: CreateCopilotMessageMutation;
+    }
+  | {
+      name: 'withdrawCopilotMessageMutation';
+      variables: WithdrawCopilotMessageMutationVariables;
+      response: WithdrawCopilotMessageMutation;
     }
   | {
       name: 'cleanupCopilotSessionMutation';

@@ -46,7 +46,11 @@ export function updateXYWH(
 ) {
   if (ele instanceof ConnectorElementModel) {
     ele.moveTo(bound);
-  } else if (ele instanceof NoteBlockModel) {
+  } else if (
+    ele instanceof NoteBlockModel &&
+    // Moving a note, or what holds it, does not give it another size.
+    (bound.w !== ele.w || bound.h !== ele.h)
+  ) {
     const scale = ele.props.edgeless.scale ?? 1;
     bound.w = clamp(bound.w, NOTE_MIN_WIDTH * scale, Infinity);
     bound.h = clamp(bound.h, NOTE_MIN_HEIGHT * scale, Infinity);

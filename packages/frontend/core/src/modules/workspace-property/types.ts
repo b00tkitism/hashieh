@@ -11,7 +11,21 @@ type DateFilters =
   | 'this-quarter'
   | 'this-year';
 
+type OptionalFilter = 'is-not-empty' | 'is-empty';
 export type WorkspacePropertyTypes = {
+  person: { filter: 'include' | OptionalFilter };
+  select: { filter: 'is' | 'is-not' | OptionalFilter };
+  multiSelect: {
+    filter:
+      | 'include-all'
+      | 'include-any-of'
+      | 'not-include-all'
+      | 'not-include-any-of'
+      | OptionalFilter;
+  };
+  duration: { filter: '=' | '≠' | '>' | '<' | '≥' | '≤' | OptionalFilter };
+  url: { filter: 'is' | 'is-not' | OptionalFilter };
+  dateRange: { filter: 'before' | 'after' | 'between' | OptionalFilter };
   tags: {
     filter:
       | 'include-all'

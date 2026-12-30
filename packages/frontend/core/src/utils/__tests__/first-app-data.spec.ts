@@ -228,4 +228,34 @@ describe('createFirstAppData', () => {
     expect(createMock).toHaveBeenCalledTimes(2);
     expect(localStorage.getItem('is-first-open')).toBeNull();
   });
+
+  test('loads the welcome notes once more, and then says that they are lost', async () => {
+    vi.stubGlobal('BUILD_CONFIG', {
+      ...originalBuildConfig,
+      isMobileEdition: true,
+    });
+    const { createFirstAppData } = await import('../first-app-data');
+    const failed = vi.fn();
+    window.addEventListener('app-start-failed', failed);
+    const lost = async () => {
+      throw new TypeError('Failed to fetch');
+    };
+
+    vi.stubGlobal('fetch', vi.fn(lost));
+    const { service } = createWorkspacesService();
+    await expect(createFirstAppData(service as never)).rejects.toThrow(
+      'The welcome notes did not load'
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(failed).toHaveBeenCalledOnce();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Blob())).mockImplementationOnce(lost)
+    );
+    await createFirstAppData(createWorkspacesService().service as never);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(failed).toHaveBeenCalledOnce();
+    window.removeEventListener('app-start-failed', failed);
+  });
 });

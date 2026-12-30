@@ -1,5 +1,6 @@
 import { Service } from '@toeverything/infra';
 
+import { navigateApp } from '../../../bootstrap/app-leave';
 import type { ClientSchemeProvider } from '../providers/client-schema';
 import type { PopupWindowProvider } from '../providers/popup-window';
 
@@ -50,7 +51,9 @@ export class UrlService extends Service {
       throw new Error('only http/https URLs are supported');
     }
     if (BUILD_CONFIG.isWeb || BUILD_CONFIG.isMobileWeb) {
-      location.href = url;
+      navigateApp(() => {
+        location.href = url;
+      });
     } else {
       this.popupWindowProvider?.open(url);
     }

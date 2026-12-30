@@ -26,6 +26,20 @@ export const header = style({
 
 export const headerContent = style({
   maxWidth: `calc(100% - 200px)`,
+  // Extra controls can make the side groups asymmetric. Keep long titles
+  // inside the available space between them, including in RTL.
+  selectors: {
+    'header:has([data-header-open], [data-mobile-actions="selection"], [data-mobile-plugin-share]) &.center':
+      {
+        position: 'static',
+        transform: 'none',
+        width: 0,
+        maxWidth: 'none',
+        minWidth: 0,
+        flex: 1,
+        overflow: 'hidden',
+      },
+  },
 });
 export const headerTitle = style([
   bodyEmphasized,

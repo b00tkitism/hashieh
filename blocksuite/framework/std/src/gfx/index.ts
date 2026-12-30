@@ -43,6 +43,7 @@ export type {
 export {
   GfxViewEventManager,
   GfxViewInteractionExtension,
+  GfxViewInteractionIdentifier,
   InteractivityExtension,
   InteractivityIdentifier,
   InteractivityManager,
@@ -55,6 +56,7 @@ export type {
   PointTestOptions,
 } from './model/base.js';
 export {
+  getGfxBlockById,
   gfxGroupCompatibleSymbol,
   isGfxGroupCompatibleModel,
 } from './model/base.js';

@@ -305,6 +305,20 @@ test('backend-runtime provider aborts a stream handle that resolves after iterat
   t.true(abort.calledOnce);
 });
 
+test('backend-runtime provider asks no model for an answer that is already stopped', async t => {
+  const provider = new BackendRuntimeProvider(serverConfig);
+  const runtime = { executeCopilotStream: Sinon.stub() };
+  (provider as unknown as { runtime: typeof runtime }).runtime = runtime;
+
+  const stream = provider.streamCopilot({} as never, async () => '', {
+    maxSteps: 1,
+    signal: AbortSignal.abort(),
+  });
+
+  t.true((await stream.next()).done);
+  t.false(runtime.executeCopilotStream.called);
+});
+
 test('workspace lifecycle sweep reports failures and continues beyond a failed page', async t => {
   const ids = Array.from(
     { length: 101 },

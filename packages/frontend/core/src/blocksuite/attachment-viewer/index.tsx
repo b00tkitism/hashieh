@@ -11,12 +11,15 @@ import { Titlebar } from './viewer';
 import * as styles from './viewer.css';
 
 // Peek view
-export const AttachmentViewer = ({ model }: AttachmentViewerProps) => {
+export const AttachmentViewer = ({
+  model,
+  previewRequestId,
+}: AttachmentViewerProps & { previewRequestId?: string }) => {
   const props = buildAttachmentProps(model);
 
   return (
     <div className={styles.viewerContainer}>
-      <Titlebar {...props} />
+      <Titlebar {...props} previewRequestId={previewRequestId} />
       <AttachmentViewerInner {...props} />
     </div>
   );

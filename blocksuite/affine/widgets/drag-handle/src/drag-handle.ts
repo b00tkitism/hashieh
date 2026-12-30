@@ -12,7 +12,13 @@ import { DisposableGroup } from '@blocksuite/global/disposable';
 import type { IVec, Point, Rect } from '@blocksuite/global/gfx';
 import { type BlockComponent, WidgetComponent } from '@blocksuite/std';
 import type { GfxModel } from '@blocksuite/std/gfx';
-import { computed, type ReadonlySignal, signal } from '@preact/signals-core';
+import type { BlockModel } from '@blocksuite/store';
+import {
+  computed,
+  effect,
+  type ReadonlySignal,
+  signal,
+} from '@preact/signals-core';
 import { html, nothing } from 'lit';
 import { query, state } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
@@ -67,10 +73,11 @@ export class AffineDragHandleWidget extends WidgetComponent<RootBlockModel> {
     if (!block) return;
 
     const { store } = this;
-    const parent = store.getParent(block.model);
+    const model = store.getAnchor(block.model);
+    const parent = store.getParent(model);
     if (!parent) return;
 
-    const index = parent.children.indexOf(block.model);
+    const index = parent.children.indexOf(model);
     if (index < 0) return;
     store.captureSync();
     const newBlockId = store.addBlock(
@@ -144,6 +151,30 @@ export class AffineDragHandleWidget extends WidgetComponent<RootBlockModel> {
     this._anchorModelDisposables.add(
       blockModel.deleted.subscribe(() => this.hide())
     );
+
+    const initialAncestors = new Map<BlockModel, BlockModel>();
+    let current: BlockModel | null = blockModel;
+    while (current) {
+      const parent: BlockModel | null = current.parent;
+      if (!parent) break;
+      initialAncestors.set(current, parent);
+      current = parent;
+    }
+
+    if (initialAncestors.size) {
+      this._anchorModelDisposables.add(
+        effect(() => {
+          if (this.anchorBlockId.peek() !== blockModel.id) return;
+          for (const [child, parent] of initialAncestors) {
+            void parent.childMap.value;
+            if (child.parent !== parent) {
+              this.hide();
+              return;
+            }
+          }
+        })
+      );
+    }
   };
 
   /**

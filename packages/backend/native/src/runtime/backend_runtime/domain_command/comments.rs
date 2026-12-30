@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
 use affine_core::access_control::{DocAction, DomainCommand};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction, types::Json};
 
@@ -33,9 +35,34 @@ pub(super) async fn create_comment(
     &command,
   )
   .await?;
+  insert_comment(
+    authorizer,
+    transaction,
+    actor_user_id,
+    workspace_id,
+    doc_id,
+    content,
+    notification,
+    uuid::Uuid::new_v4().to_string(),
+  )
+  .await
+}
+
+/// Called with the domain authorization and workspace locks already held.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn insert_comment(
+  authorizer: &PermissionAuthorizer,
+  transaction: &mut Transaction<'_, Postgres>,
+  actor_user_id: String,
+  workspace_id: String,
+  doc_id: String,
+  content: Value,
+  notification: CommentNotification,
+  id: String,
+) -> RuntimeResult<Value> {
   let row = sqlx::query(
     r#"INSERT INTO comments (id, workspace_id, doc_id, user_id, content)
-       VALUES (gen_random_uuid()::text, $1, $2, $3, $4)
+       VALUES ($5, $1, $2, $3, $4) ON CONFLICT(id) DO NOTHING
        RETURNING jsonb_build_object(
          'sid', sid, 'id', id, 'workspaceId', workspace_id, 'docId', doc_id, 'userId', user_id,
          'content', content, 'resolved', resolved, 'createdAt', created_at, 'updatedAt', updated_at,
@@ -46,9 +73,11 @@ pub(super) async fn create_comment(
   .bind(&doc_id)
   .bind(&actor_user_id)
   .bind(Json(content))
-  .fetch_one(&mut **transaction)
+  .bind(id)
+  .fetch_optional(&mut **transaction)
   .await
-  .map_err(|error| RuntimeError::database("create comment", error))?;
+  .map_err(|error| RuntimeError::database("create comment", error))?
+  .ok_or_else(super::reviewed_note::stale)?;
   let mut value = value(row, "decode created comment")?;
   let comment_id = value
     .get("id")
@@ -69,32 +98,36 @@ pub(super) async fn create_comment(
   Ok(value)
 }
 
-pub(super) async fn create_comment_notifications(
+/// Use exactly the same audience when reviewing and delivering a comment.
+pub(super) async fn notification_recipients(
   authorizer: &PermissionAuthorizer,
   transaction: &mut Transaction<'_, Postgres>,
   sender_user_id: &str,
   comment: &Target,
-  reply_id: Option<&str>,
-  notification: CommentNotification,
-) -> RuntimeResult<Vec<String>> {
-  let mention_user_ids = notification.mentions.into_iter().collect::<BTreeSet<_>>();
+  replying: bool,
+  mentions: &[String],
+  max: Option<usize>,
+) -> RuntimeResult<Vec<(String, &'static str)>> {
+  let mention_user_ids = mentions.iter().cloned().collect::<BTreeSet<_>>();
   let mut notify_user_ids = sqlx::query_scalar::<_, String>(
     "SELECT principal_id FROM doc_grants WHERE workspace_id=$1 AND doc_id=$2 AND principal_type='user' AND \
-     role='owner'",
+     role='owner' LIMIT $3",
   )
   .bind(&comment.workspace_id)
   .bind(&comment.doc_id)
+  .bind(max.map(|v| v as i64 + 1))
   .fetch_all(&mut **transaction)
   .await
   .map_err(|error| RuntimeError::database("load comment notification owners", error))?
   .into_iter()
   .collect::<BTreeSet<_>>();
-  if reply_id.is_some() {
+  if replying {
     notify_user_ids.insert(comment.user_id.clone());
     let repliers = sqlx::query_scalar::<_, String>(
-      "SELECT DISTINCT user_id FROM replies WHERE comment_id=$1 AND deleted_at IS NULL",
+      "SELECT DISTINCT user_id FROM replies WHERE comment_id=$1 AND deleted_at IS NULL LIMIT $2",
     )
     .bind(&comment.id)
+    .bind(max.map(|v| v as i64 + 2))
     .fetch_all(&mut **transaction)
     .await
     .map_err(|error| RuntimeError::database("load comment notification repliers", error))?;
@@ -103,7 +136,10 @@ pub(super) async fn create_comment_notifications(
 
   notify_user_ids.extend(mention_user_ids.iter().cloned());
   notify_user_ids.remove(sender_user_id);
-  let mut created = Vec::new();
+  if max.is_some_and(|max| notify_user_ids.len() > max) {
+    return Err(RuntimeError::CurrentDocLimit);
+  }
+  let mut recipients = Vec::new();
   for user_id in notify_user_ids {
     if !authorizer
       .authorize_doc_action_in(
@@ -123,6 +159,31 @@ pub(super) async fn create_comment_notifications(
     } else {
       "Comment"
     };
+    recipients.push((user_id, notification_type));
+  }
+  Ok(recipients)
+}
+
+pub(super) async fn create_comment_notifications(
+  authorizer: &PermissionAuthorizer,
+  transaction: &mut Transaction<'_, Postgres>,
+  sender_user_id: &str,
+  comment: &Target,
+  reply_id: Option<&str>,
+  notification: CommentNotification,
+) -> RuntimeResult<Vec<String>> {
+  let recipients = notification_recipients(
+    authorizer,
+    transaction,
+    sender_user_id,
+    comment,
+    reply_id.is_some(),
+    &notification.mentions,
+    None,
+  )
+  .await?;
+  let mut created = Vec::new();
+  for (user_id, notification_type) in recipients {
     let body = serde_json::json!({
       "workspaceId": comment.workspace_id,
       "createdByUserId": sender_user_id,
@@ -144,6 +205,138 @@ pub(super) async fn create_comment_notifications(
     created.push(id);
   }
   Ok(created)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+  Comment,
+  Reply,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(in super::super) struct SnapshotEdit {
+  workspace_id: String,
+  doc_id: String,
+  actor_user_id: String,
+  id: String,
+  kind: Kind,
+  #[serde(deserialize_with = "super::reviewed_note::timestamp")]
+  expected_updated_at: i64,
+  snapshot: Value,
+}
+
+/// Preserve attachment references, mode, selection preview and any fields added
+/// by a newer client. A concurrent edit or removal invalidates this exact text.
+pub(super) async fn replace_snapshot(
+  authorizer: &PermissionAuthorizer,
+  tx: &mut Transaction<'_, Postgres>,
+  input: SnapshotEdit,
+) -> RuntimeResult<Value> {
+  let SnapshotEdit {
+    workspace_id,
+    doc_id,
+    actor_user_id,
+    id,
+    kind,
+    expected_updated_at,
+    snapshot,
+  } = input;
+  if !snapshot.get("blocks").is_some_and(Value::is_object) {
+    return Err(RuntimeError::invalid_input("invalid_comment_snapshot"));
+  }
+  let stale = || serde_json::json!({"status":"stale"});
+  let select = match kind {
+    Kind::Comment => {
+      "SELECT user_id, id FROM comments WHERE workspace_id=$1 AND doc_id=$2 AND id=$3 AND deleted_at IS NULL"
+    }
+    Kind::Reply => {
+      "SELECT user_id, comment_id FROM replies WHERE workspace_id=$1 AND doc_id=$2 AND id=$3 AND deleted_at IS NULL"
+    }
+  };
+  let target: Option<(String, String)> = sqlx::query_as(select)
+    .bind(&workspace_id)
+    .bind(&doc_id)
+    .bind(&id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| RuntimeError::database("locate comment entry", error))?;
+  let Some((user, thread)) = target else {
+    return Ok(stale());
+  };
+  let own = user == actor_user_id;
+  let command = match kind {
+    Kind::Comment => DomainCommand::MutateComment {
+      doc_id: doc_id.clone(),
+      authored_by_actor: own,
+      delete: false,
+    },
+    Kind::Reply => DomainCommand::MutateReply {
+      doc_id: doc_id.clone(),
+      authored_by_actor: own,
+      delete: false,
+    },
+  };
+  authorize_domain(authorizer, tx, &actor_user_id, &workspace_id, Some(&doc_id), &command).await?;
+  if !authorizer
+    .authorize_doc_action_in(
+      tx,
+      &workspace_id,
+      Some(&actor_user_id),
+      &doc_id,
+      DocAction::CommentsRead,
+    )
+    .await?
+    .allowed
+  {
+    return Err(RuntimeError::invalid_input("domain_permission_denied"));
+  }
+  if matches!(kind, Kind::Reply) {
+    let parent = sqlx::query_scalar::<_, String>(
+      "SELECT id FROM comments WHERE workspace_id=$1 AND doc_id=$2 AND id=$3 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(&workspace_id)
+    .bind(&doc_id)
+    .bind(&thread)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| RuntimeError::database("lock reply thread", error))?;
+    if parent.is_none() {
+      return Ok(stale());
+    }
+  }
+  let statement = match kind {
+    Kind::Comment => {
+      r#"UPDATE comments SET content=jsonb_set(content,'{snapshot}',$1::jsonb,false),
+      updated_at=greatest(clock_timestamp(), updated_at + interval '1 millisecond')
+      WHERE workspace_id=$2 AND doc_id=$3 AND id=$4 AND deleted_at IS NULL
+      AND user_id=$5 AND updated_at=$6 AND jsonb_typeof(content->'snapshot')='object' AND id=$7
+      RETURNING updated_at"#
+    }
+    Kind::Reply => {
+      r#"UPDATE replies SET content=jsonb_set(content,'{snapshot}',$1::jsonb,false),
+      updated_at=greatest(clock_timestamp(), updated_at + interval '1 millisecond')
+      WHERE workspace_id=$2 AND doc_id=$3 AND id=$4 AND deleted_at IS NULL
+      AND user_id=$5 AND updated_at=$6 AND jsonb_typeof(content->'snapshot')='object' AND comment_id=$7
+      RETURNING updated_at"#
+    }
+  };
+  let updated = sqlx::query_scalar::<_, DateTime<Utc>>(statement)
+    .bind(Json(snapshot))
+    .bind(&workspace_id)
+    .bind(&doc_id)
+    .bind(&id)
+    .bind(&user)
+    .bind(DateTime::<Utc>::from_timestamp_millis(expected_updated_at))
+    .bind(&thread)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| RuntimeError::database("compare and update comment snapshot", error))?;
+  Ok(match updated {
+    Some(time) => serde_json::json!({"status":"updated","updatedAt":time.timestamp_millis()}),
+    None => stale(),
+  })
 }
 
 pub(super) async fn update_comment(
@@ -190,7 +383,7 @@ async fn mutate_comment(
   let row = sqlx::query(
     r#"UPDATE comments SET
          content=coalesce($2, content), resolved=coalesce($3, resolved),
-         deleted_at=CASE WHEN $4 THEN now() ELSE deleted_at END, updated_at=now()
+         deleted_at=CASE WHEN $4 THEN now() ELSE deleted_at END, updated_at=greatest(clock_timestamp(), updated_at + interval '1 millisecond')
        WHERE id=$1 AND deleted_at IS NULL
        RETURNING jsonb_build_object(
          'sid', sid, 'id', id, 'workspaceId', workspace_id, 'docId', doc_id, 'userId', user_id,

@@ -11,7 +11,12 @@ async function flushDB(client: PrismaClient) {
                            WHERE schemaname != 'pg_catalog'
                              AND schemaname != 'information_schema'`;
   const query = `TRUNCATE TABLE ${result
-    .filter(({ tablename }) => !tablename.includes('migrations'))
+    // Record upgrade progress belongs to the test workspace, not the database migration ledger.
+    .filter(
+      ({ tablename }) =>
+        tablename === 'extension_record_migrations' ||
+        !tablename.includes('migrations')
+    )
     .map(({ schemaname, tablename }) =>
       [schemaname, tablename]
         .map(identifier => `"${identifier.replaceAll('"', '""')}"`)

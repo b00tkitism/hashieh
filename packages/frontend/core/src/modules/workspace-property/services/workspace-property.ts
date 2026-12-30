@@ -21,7 +21,12 @@ export class WorkspacePropertyService extends Service {
 
   sortedProperties$ = this.properties$.map(list =>
     // default index key is '', so always before any others
-    list.toSorted((a, b) => ((a.index ?? '') > (b.index ?? '') ? 1 : -1))
+    list.toSorted((a, b) => {
+      const left = a.index ?? '',
+        right = b.index ?? '';
+      if (left !== right) return left < right ? -1 : 1;
+      return a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
+    })
   );
 
   propertyInfo$(id: string) {

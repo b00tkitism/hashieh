@@ -60,7 +60,9 @@ export class FootNotePopupChip extends LitElement {
             ? html`<div class="prefix-icon">${this.prefixIcon}</div>`
             : nothing
         }
-        <div class="popup-chip-label" title=${this.tooltip}>${this.label}</div>
+        <div dir="auto" class="popup-chip-label" title=${this.tooltip}>
+          ${this.label}
+        </div>
       </div>
     `;
   }

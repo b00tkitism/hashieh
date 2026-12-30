@@ -62,6 +62,7 @@ export class MultiTagView extends WithDisposable(ShadowlessElement) {
           });
           return html`<span
             data-testid="tag-selected"
+            dir="auto"
             class="select-selected"
             style=${style}
             >${option.value?.trim() ? option.value : 'Untitled'}</span

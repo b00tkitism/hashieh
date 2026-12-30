@@ -192,6 +192,27 @@ class NbStorePlugin : Plugin() {
   }
 
   @PluginMethod
+  fun deleteLocalTrash(call: PluginCall) {
+    launch(Dispatchers.IO) {
+      try {
+        val timestamp = docStoragePool.deleteLocalTrash(
+          universalId = call.getStringEnsure("id"),
+          docId = call.getStringEnsure("docId"),
+          rootId = call.getStringEnsure("rootId"),
+          updatedAt = call.getLongEnsure("updatedAt"),
+          rootUpdatedAt = call.getLongEnsure("rootUpdatedAt"),
+          rootUpdate = call.getStringEnsure("rootUpdate")
+        )
+        val result = JSObject()
+        if (timestamp != null) result.put("timestamp", timestamp)
+        call.resolve(result)
+      } catch (e: Exception) {
+        call.reject("Failed to delete the reviewed note", e)
+      }
+    }
+  }
+
+  @PluginMethod
   fun getDocClocks(call: PluginCall) {
     launch(Dispatchers.IO) {
       try {

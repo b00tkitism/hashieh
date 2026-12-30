@@ -49,7 +49,12 @@ export class FolderNode extends Entity<{
   sortedChildren$ = LiveData.computed(get => {
     return get(this.children$)
       .map(node => [node, get(node.index$)] as const)
-      .sort((a, b) => (a[1] > b[1] ? 1 : -1))
+      .sort(([a, x], [b, y]) => {
+        if (x !== y) return x < y ? -1 : 1;
+        const left = a.id ?? '',
+          right = b.id ?? '';
+        return left < right ? -1 : left > right ? 1 : 0;
+      })
       .map(([node]) => node);
   });
   index$ = this.info$.map(info => info?.index ?? '');

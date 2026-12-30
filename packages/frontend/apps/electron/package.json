@@ -35,6 +35,7 @@
     "sign-windows": "r ./scripts/sign-windows.ts"
   },
   "devDependencies": {
+    "@affine-ext/host": "workspace:*",
     "@affine-tools/cli": "workspace:*",
     "@affine-tools/utils": "workspace:*",
     "@affine/auth": "workspace:*",

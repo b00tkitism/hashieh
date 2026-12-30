@@ -19,7 +19,11 @@ import { repeat } from 'lit/directives/repeat.js';
 import { GroupTitle } from '../../../core/group-by/group-title.js';
 import type { Group } from '../../../core/group-by/trait.js';
 import type { Row } from '../../../core/index.js';
-import { getCollapsedState, setCollapsedState } from '../collapsed-state.js';
+import {
+  collapseKey,
+  getCollapsedState,
+  setCollapsedState,
+} from '../collapsed-state.js';
 import { LEFT_TOOL_BAR_WIDTH } from '../consts.js';
 import type { MobileTableViewUILogic } from './table-view-ui-logic.js';
 
@@ -79,25 +83,29 @@ export class MobileTableGroup extends SignalWatcher(
 
   collapsed$ = signal(false);
 
-  private storageLoaded = false;
+  private loadedKey?: string;
 
   private _loadCollapsedState() {
-    if (this.storageLoaded) return;
-    this.storageLoaded = true;
     const view = this.tableViewLogic?.view;
     if (!view) return;
-    const value = getCollapsedState(view.id, this.group?.key ?? 'all');
-    this.collapsed$.value = value;
+    const key = collapseKey(view, this.group?.key);
+    if (this.loadedKey === key) return;
+    this.loadedKey = key;
+    this.collapsed$.value = getCollapsedState(key);
+  }
+
+  setCollapsed(next: boolean) {
+    this.collapsed$.value = next;
+    const view = this.tableViewLogic?.view;
+    if (view) {
+      this.loadedKey = collapseKey(view, this.group?.key);
+      setCollapsedState(this.loadedKey, next);
+    }
   }
 
   private readonly _toggleCollapse = (e?: MouseEvent) => {
     e?.stopPropagation();
-    const next = !this.collapsed$.value;
-    this.collapsed$.value = next;
-    const view = this.tableViewLogic?.view;
-    if (view) {
-      setCollapsedState(view.id, this.group?.key ?? 'all', next);
-    }
+    this.setCollapsed(!this.collapsed$.value);
   };
 
   private readonly clickAddRow = () => {
@@ -183,6 +191,7 @@ export class MobileTableGroup extends SignalWatcher(
   private renderRows(rows: Row[]) {
     return html`
       <mobile-table-header
+        .renderGroupHeader=${this.renderGroupHeader}
         .tableViewManager="${this.view}"
       ></mobile-table-header>
       <div class="mobile-affine-table-body">
@@ -221,12 +230,9 @@ export class MobileTableGroup extends SignalWatcher(
 
   override willUpdate(changed: Map<PropertyKey, unknown>): void {
     super.willUpdate(changed);
-    if (
-      !this.storageLoaded &&
-      (changed.has('group') || changed.has('tableViewLogic'))
-    ) {
-      this._loadCollapsedState();
-    }
+    // SignalWatcher tracks the current account and grouping on every render,
+    // including switches that reuse the same group element.
+    this._loadCollapsedState();
   }
 
   override connectedCallback(): void {

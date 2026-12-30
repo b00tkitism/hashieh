@@ -346,6 +346,8 @@ export class InteractivityManager extends GfxExtension {
    * Note: Call this when mouse is already down.
    */
   handleElementMove(options: DragInitializationOption) {
+    if (this.std.store.readonly) return;
+
     let cancelledByExt = false;
 
     const context: DragExtensionInitializeContext = {
@@ -572,6 +574,8 @@ export class InteractivityManager extends GfxExtension {
       onRotateEnd?: () => void;
     }
   ) {
+    if (this.std.store.readonly) return;
+
     const { rotatable, viewConfigMap, initialRotate } =
       this._getViewRotateConfig(options.elements);
 
@@ -960,6 +964,8 @@ export class InteractivityManager extends GfxExtension {
       }) => void;
     }
   ) {
+    if (this.std.store.readonly) return;
+
     const { viewConfigMap, allowedHandlers } = this._getViewResizeConfig(
       options.elements
     );
@@ -1151,6 +1157,8 @@ export class InteractivityManager extends GfxExtension {
   }
 
   requestElementClone(options: RequestElementsCloneContext) {
+    if (this.std.store.readonly) return Promise.resolve(undefined);
+
     const extensions = this.interactExtensions;
 
     for (let ext of extensions.values()) {
