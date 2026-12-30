@@ -100,6 +100,12 @@ import {
   TextGroupHeader,
   TextValue,
 } from './text';
+import {
+  ChoiceFilterValue,
+  PersonFilterValue,
+  TypedListProperty,
+  TypedPropertyValue,
+} from './typed';
 
 export const DateFilterMethod = {
   after: 'com.affine.filter.after',
@@ -115,7 +121,83 @@ export const DateFilterMethod = {
   'this-year': 'com.affine.filter.this year',
 } as const;
 
+const typedField = {
+  value: TypedPropertyValue,
+  showInDocList: 'stack',
+  docListProperty: TypedListProperty,
+  defaultFilter: { method: 'is-not-empty' },
+} as const;
+const present = {
+  'is-not-empty': 'com.affine.filter.is not empty',
+  'is-empty': 'com.affine.filter.is empty',
+} as const;
+const equality = {
+  is: 'com.affine.editCollection.rules.include.is',
+  'is-not': 'com.affine.editCollection.rules.include.is-not',
+  ...present,
+} as const;
 export const WorkspacePropertyTypes = {
+  person: {
+    ...typedField,
+    icon: MemberIcon,
+    name: 'com.affine.page-properties.property.person',
+    filterMethod: { include: 'com.affine.filter.contains one of', ...present },
+    filterValue: PersonFilterValue,
+  },
+  select: {
+    ...typedField,
+    icon: TagIcon,
+    name: 'com.affine.page-properties.property.select',
+    filterMethod: equality,
+    filterValue: ChoiceFilterValue,
+  },
+  multiSelect: {
+    ...typedField,
+    icon: TagIcon,
+    name: 'com.affine.page-properties.property.multiSelect',
+    filterMethod: {
+      'include-all': 'com.affine.filter.contains all',
+      'include-any-of': 'com.affine.filter.contains one of',
+      'not-include-all': 'com.affine.filter.does not contains all',
+      'not-include-any-of': 'com.affine.filter.does not contains one of',
+      ...present,
+    },
+    filterValue: ChoiceFilterValue,
+  },
+  dateRange: {
+    ...typedField,
+    icon: DateTimeIcon,
+    name: 'com.affine.page-properties.property.dateRange',
+    filterMethod: {
+      before: 'com.affine.filter.before',
+      after: 'com.affine.filter.after',
+      between: 'com.affine.page-properties.property.overlap',
+      ...present,
+    },
+    filterValue: DateFilterValue,
+  },
+  duration: {
+    ...typedField,
+    icon: HistoryIcon,
+    name: 'com.affine.page-properties.property.duration',
+    filterMethod: {
+      '=': '=',
+      '≠': '≠',
+      '>': '>',
+      '<': '<',
+      '≥': '≥',
+      '≤': '≤',
+      ...present,
+    },
+    filterValue: NumberFilterValue,
+  },
+  url: {
+    ...typedField,
+    icon: TextIcon,
+    name: 'com.affine.page-properties.property.url',
+    filterMethod: equality,
+    filterValue: TextFilterValue,
+  },
   tags: {
     icon: TagIcon,
     value: TagsValue,

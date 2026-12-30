@@ -16,7 +16,7 @@ import {
   ExpandFullIcon,
 } from '@blocksuite/icons/lit';
 import { BlockFlavourIdentifier } from '@blocksuite/std';
-import { type ExtensionType, Slice } from '@blocksuite/store';
+import { addBlockCopy, type ExtensionType, Slice } from '@blocksuite/store';
 import { html } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 
@@ -133,11 +133,7 @@ const builtinToolbarConfig = {
             const model = ctx.getCurrentModelByType(EmbedHtmlModel);
             if (!model) return;
 
-            const { flavour, parent } = model;
-            const props = getBlockProps(model);
-            const index = parent?.children.indexOf(model);
-
-            ctx.store.addBlock(flavour, props, parent, index);
+            addBlockCopy(model, getBlockProps(model), 'before');
           },
         },
       ],

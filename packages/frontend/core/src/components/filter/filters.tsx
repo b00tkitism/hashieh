@@ -40,6 +40,7 @@ export const Filters = ({
   const handleDraftCompleted = useCallback(() => {
     if (draftFilterRef.current) {
       onChange?.(filters.concat(draftFilterRef.current));
+      draftFilterRef.current = null;
       setDraftFilter(null);
     }
   }, [onChange, filters]);
@@ -73,9 +74,11 @@ export const Filters = ({
           filter={draftFilter}
           isDraft
           onDelete={() => {
+            draftFilterRef.current = null;
             setDraftFilter(null);
           }}
           onChange={filter => {
+            draftFilterRef.current = filter;
             setDraftFilter(filter);
           }}
           onDraftCompleted={handleDraftCompleted}

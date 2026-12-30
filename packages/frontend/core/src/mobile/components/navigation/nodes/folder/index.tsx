@@ -6,6 +6,7 @@ import {
   notify,
 } from '@affine/component';
 import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/utils';
+import { NavigationMenuItems } from '@affine/core/components/plugin-menu/navigation';
 import type {
   NavigationPanelTreeNodeIcon,
   NodeOperation,
@@ -216,6 +217,10 @@ const NavigationPanelFolderMenu = ({
       {
         index: 200,
         view: nodeId ? <FavoriteFolderOperation id={nodeId} /> : null,
+      },
+      {
+        index: 214,
+        view: nodeId ? <NavigationMenuItems menu="folder" id={nodeId} /> : null,
       },
       { index: 9999, view: <MenuSeparator /> },
       {

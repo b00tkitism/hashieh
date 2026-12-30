@@ -78,8 +78,11 @@ export class EmbedIframeService
 
   constructor(store: Store) {
     super(store);
+    // The generic config matches every site, so it comes after the others.
     this._configs = Array.from(
       store.provider.getAll(EmbedIframeConfigIdentifier).values()
+    ).sort(
+      (a, b) => Number(a.name === 'generic') - Number(b.name === 'generic')
     );
   }
 

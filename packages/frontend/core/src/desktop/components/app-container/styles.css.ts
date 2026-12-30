@@ -78,6 +78,7 @@ export const mainContainerStyle = style({
   width: '100%',
   display: 'flex',
   flex: 1,
+  minWidth: 0,
   maxWidth: '100%',
 
   selectors: {

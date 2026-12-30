@@ -1,3 +1,4 @@
+import { CursorInView } from '@affine/core/blocksuite/view-extensions/mobile/cursor-in-view';
 import { KeyboardToolbarExtension } from '@affine/core/blocksuite/view-extensions/mobile/keyboard-toolbar-extension';
 import { MobileFeatureFlagControl } from '@affine/core/blocksuite/view-extensions/mobile/mobile-feature-flag-control';
 import {
@@ -26,6 +27,9 @@ export class MobileViewExtension extends ViewExtensionProvider<MobileViewOptions
     const framework = options?.framework;
     if (framework) {
       context.register(KeyboardToolbarExtension(framework));
+      if (context.scope === 'mobile-edgeless') {
+        context.register(CursorInView);
+      }
     }
 
     context.register(MobileFeatureFlagControl);

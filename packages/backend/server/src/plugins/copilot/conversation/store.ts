@@ -227,6 +227,7 @@ export class ConversationStore {
     personal?: boolean;
     turn: Turn;
     compatSubmissionId?: string;
+    uncharged?: boolean;
     focus?: SessionFocus;
     artifacts?: Array<{
       artifactId: string;
@@ -242,6 +243,7 @@ export class ConversationStore {
       personal: input.personal,
       focus: input.focus,
       artifacts: input.artifacts,
+      uncharged: input.uncharged,
       message: (() => {
         const { id: _id, ...message } = chatMessageFromTurn(input.turn);
         return { ...message, compatSubmissionId: input.compatSubmissionId };
@@ -249,6 +251,10 @@ export class ConversationStore {
     });
 
     return turnFromChatMessage(message, input.sessionId);
+  }
+
+  async lockSubmission(compatSubmissionId: string) {
+    await this.models.copilotSession.lockSubmission(compatSubmissionId);
   }
 
   async findTurnByCompatSubmissionId(
@@ -267,6 +273,20 @@ export class ConversationStore {
     if (!message) return;
 
     return turnFromChatMessage(message, sessionId);
+  }
+
+  async isLatestTurn(
+    sessionId: string,
+    userId: string,
+    workspaceId: string,
+    turnId: string
+  ) {
+    return await this.models.copilotSession.isLatestMessage(
+      sessionId,
+      userId,
+      workspaceId,
+      turnId
+    );
   }
 
   async update(options: UpdateChatSessionOptions): Promise<string> {

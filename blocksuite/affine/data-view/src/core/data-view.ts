@@ -22,6 +22,7 @@ import { html } from 'lit/static-html.js';
 
 import { dataViewCommonStyle } from './common/css-variable.js';
 import type { DataSource } from './data-source/index.js';
+import { watchFilterDates } from './filter/date.js';
 import type { DataViewSelection } from './types.js';
 import { renderUniLit } from './utils/uni-component/index.js';
 import type { DataViewUILogicBase } from './view/data-view-base.js';
@@ -186,6 +187,35 @@ export class DataViewRootUI extends SignalWatcher(
       background-color: var(--affine-background-primary-color);
       display: contents;
     }
+
+    /* The native row controls overlay the physical right side of the
+       title. Reserve space on the left even in right-to-left layouts. */
+    affine-data-view-renderer .data-view-more-actions {
+      order: -1;
+      flex: 0 0 32px;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 0;
+      border-radius: 6px;
+      background: none;
+      color: var(--affine-icon-color);
+      font-size: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    affine-data-view-renderer .data-view-more-actions:dir(rtl) {
+      order: 1;
+    }
+    affine-data-view-renderer .data-view-more-actions:hover {
+      background: var(--affine-hover-color);
+    }
+    affine-data-view-renderer .data-view-more-actions:focus-visible {
+      outline: 2px solid var(--affine-primary-color);
+      outline-offset: -2px;
+    }
   `;
 
   @property({ attribute: false })
@@ -208,6 +238,7 @@ export class DataViewRootUI extends SignalWatcher(
 
   override connectedCallback() {
     super.connectedCallback();
+    this.disposables.add(watchFilterDates());
     this.disposables.add(this.logic.setupViewChangeListener());
   }
 

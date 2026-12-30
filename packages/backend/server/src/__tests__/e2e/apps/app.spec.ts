@@ -1,5 +1,5 @@
 import { getCurrentUserQuery } from '@affine/graphql';
-import type { RawBodyRequest } from '@nestjs/common';
+import { Body, Controller, Post, type RawBodyRequest } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import type { Request, Response } from 'express';
@@ -76,6 +76,60 @@ for (const [serverPath, prefix] of [
   );
 }
 
+e2e('plugin AI requests can hold 10 MB of files', async t => {
+  const module = await Test.createTestingModule({}).compile();
+  const http = module.createNestApplication<NestExpressApplication>({
+    logger: false,
+    rawBody: true,
+  });
+  configureBodyParsers(http, '/affine');
+  http.use((req: Request, res: Response) =>
+    res.json({ size: req.body.data.length })
+  );
+  await http.init();
+  await http.listen(0);
+  const send = async (path: string, size: number) =>
+    await request(http.getHttpServer())
+      .post(path)
+      .send({ data: 'x'.repeat(size) });
+  try {
+    const path = '/affine/api/copilot/plugins/generate';
+    const files = 14 * 1024 * 1024;
+    t.is((await send(path, files)).body.size, files);
+    t.is((await send(path, 17 * 1024 * 1024)).status, 413);
+  } finally {
+    await http.close();
+  }
+});
+
+@Controller()
+class EchoController {
+  @Post('/echo')
+  echo(@Body() body: unknown) {
+    return { body };
+  }
+}
+
+e2e('own body limits leave ordinary requests readable', async t => {
+  const module = await Test.createTestingModule({
+    controllers: [EchoController],
+  }).compile();
+  const http = module.createNestApplication<NestExpressApplication>({
+    logger: false,
+    rawBody: true,
+  });
+  configureBodyParsers(http, '');
+  await http.init();
+  await http.listen(0);
+  try {
+    const sent = { query: '{serverConfig{initialized}}' };
+    const reply = await request(http.getHttpServer()).post('/echo').send(sent);
+    t.deepEqual(reply.body, { body: sent });
+  } finally {
+    await http.close();
+  }
+});
+
 e2e('should create workspace with owner', async t => {
   const user = await app.signup();
   const workspace = await app.create(Mockers.Workspace, {
@@ -91,3 +145,57 @@ e2e('should get current user', async t => {
   t.truthy(res.currentUser);
   t.is(res.currentUser!.id, user.id);
 });
+
+e2e(
+  'service events and public submissions have their own bounded request readers',
+  async t => {
+    const module = await Test.createTestingModule({}).compile();
+    const http = module.createNestApplication<NestExpressApplication>({
+      logger: false,
+      rawBody: true,
+    });
+    configureBodyParsers(http, '/affine/');
+    http.use((req: RawBodyRequest<Request>, res: Response) =>
+      res.json({
+        raw: req.rawBody?.length ?? 0,
+        signed: Buffer.isBuffer(req.body) && req.rawBody?.equals(req.body),
+        title: req.body?.title,
+      })
+    );
+    await http.init();
+    await http.listen(0);
+    try {
+      for (const [suffix, limit, body] of [
+        ['events/test', 32768, { status: 'invalid' }],
+        ['submissions', 16384, { accepted: false }],
+      ] as const) {
+        const path = '/affine/api/extension-' + suffix;
+        const send = (content: string, type = 'application/json') =>
+          request(http.getHttpServer())
+            .post(path)
+            .set('content-type', type)
+            .send(content);
+        const input = JSON.stringify({ title: 'نمونه' });
+        const padded = input + ' '.repeat(limit - Buffer.byteLength(input));
+        const ok = await send(padded);
+        t.is(ok.status, 200);
+        t.is(ok.body.raw, limit);
+        t.is(ok.body.signed, suffix === 'events/test');
+        if (suffix === 'submissions') t.is(ok.body.title, 'نمونه');
+        for (const res of [
+          await send(padded + ' '),
+          await send('wrong type', 'text/plain'),
+          await send(input).set('content-encoding', 'gzip'),
+        ]) {
+          t.is(res.status, 400);
+          t.is(res.headers['cache-control'], 'no-store');
+          t.deepEqual(res.body, body);
+        }
+        if (suffix === 'submissions')
+          t.deepEqual((await send('{"incomplete":')).body, body);
+      }
+    } finally {
+      await http.close();
+    }
+  }
+);

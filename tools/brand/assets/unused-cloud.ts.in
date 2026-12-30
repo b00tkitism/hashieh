@@ -1,0 +1,31 @@
+/**
+ * AFFiNE Cloud is built into the apps as their first server. A person who has
+ * no account there is not shown it.
+ */
+type CloudServer = { id: string; account$: { value: unknown } };
+
+export const isUnusedCloud = (server: CloudServer) =>
+  BUILD_CONFIG.isNative &&
+  server.id === 'affine-cloud' &&
+  !server.account$.value;
+
+let signingIn = false;
+
+/**
+ * The app does not contact it either: it would ask at every start, and send
+ * every address that is pasted into a note there for a preview. That ends when
+ * the person begins to sign in there, in whichever way, and starts again when
+ * they sign out. (AFFiNE's sync of the person's settings still tries to connect
+ * until the app is closed.)
+ */
+export const isSilentCloud = (server: CloudServer) =>
+  isUnusedCloud(server) && !signingIn;
+
+export const setCloudSignIn = (server: { id: string }, value: boolean) => {
+  if (server.id === 'affine-cloud') signingIn = value;
+};
+
+/** Where new notes go: a server with an account, else one that was added. */
+export const preferredServer = <T extends CloudServer>(servers: T[]) =>
+  servers.find(server => server.account$.value) ??
+  servers.find(server => !isUnusedCloud(server));

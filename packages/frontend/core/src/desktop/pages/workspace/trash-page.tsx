@@ -84,11 +84,10 @@ export const TrashPage = () => {
 
   const [explorerContextValue] = useState(() =>
     createDocExplorerContext({
-      displayProperties: [
-        'system:createdAt',
-        'system:updatedAt',
-        'system:tags',
-      ],
+      // On a phone they would leave no room for the buttons.
+      displayProperties: BUILD_CONFIG.isMobileEdition
+        ? []
+        : ['system:createdAt', 'system:updatedAt', 'system:tags'],
       showMoreOperation: false,
       showDragHandle: true,
       showDocPreview: false,

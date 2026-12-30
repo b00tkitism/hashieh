@@ -5,6 +5,7 @@ import type {
   FontWeight,
   TextElementModel,
 } from '@blocksuite/affine-model';
+import { getTextDirection } from '@blocksuite/affine-shared/utils';
 import type { Bound } from '@blocksuite/global/gfx';
 import {
   getPointsFromBoundWithRotation,
@@ -169,14 +170,28 @@ export function getFontMetrics(
   return metrics;
 }
 
-const RS_LTR_CHARS =
-  'A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02B8\u0300-\u0590\u0800-\u1FFF' +
-  '\u2C00-\uFB1C\uFDFE-\uFE6F\uFEFD-\uFFFF';
-const RS_RTL_CHARS = '\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC';
-// oxlint-disable-next-line no-misleading-character-class
-const RE_RTL_CHECK = new RegExp(`^[^${RS_LTR_CHARS}]*[${RS_RTL_CHARS}]`);
 export function isRTL(text: string) {
-  return RE_RTL_CHECK.test(text);
+  return getTextDirection(text) === 'rtl';
+}
+
+/**
+ * Whether each line on the canvas runs from right to left. The pieces of a line
+ * that was wrapped run like the whole line, whatever they begin with.
+ */
+export function getLinesRTL(text: string, wrapped: TextDelta[][]) {
+  const lines = text.split('\n');
+  const sizeOf = (line: string) => line.replace(/\s/g, '').length;
+  let index = 0;
+  let size = 0;
+  return wrapped.map(pieces => {
+    const line = lines[index] ?? '';
+    size += sizeOf(pieces.map(({ insert }) => insert).join(''));
+    if (size >= sizeOf(line)) {
+      index++;
+      size = 0;
+    }
+    return isRTL(line);
+  });
 }
 
 export function splitIntoLines(text: string): string[] {

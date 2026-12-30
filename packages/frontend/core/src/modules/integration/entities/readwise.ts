@@ -11,9 +11,11 @@ import type {
   ReadwiseConfig,
   ReadwiseHighlight,
   ReadwiseRefMeta,
+  ReadwiseReview,
 } from '../type';
 import { encryptPBKDF2 } from '../utils/encrypt';
 import { ReadwiseCrawler } from './readwise-crawler';
+import { prepareReadwiseReview } from './readwise-review';
 import type { IntegrationWriter } from './writer';
 
 export class ReadwiseIntegration extends Entity<{ writer: IntegrationWriter }> {
@@ -59,6 +61,33 @@ export class ReadwiseIntegration extends Entity<{ writer: IntegrationWriter }> {
         ...ref,
         refMeta: ref.refMeta as ReadwiseRefMeta,
       }));
+  }
+
+  async prepareReview(
+    review: ReadwiseReview,
+    highlights: ReadwiseHighlight[],
+    books: ReadwiseBookMap
+  ) {
+    const settings = this.readwiseStore.getSetting();
+    if (!review.active() || !settings?.token || this.importing$.value)
+      throw new Error('Review unavailable');
+    const integrationId = await encryptPBKDF2(settings.token);
+    if (!review.active()) throw new Error('Review unavailable');
+    return prepareReadwiseReview({
+      source: this.readwiseStore,
+      docs: this.docsService,
+      refs: this.integrationRefStore,
+      settings: {
+        tags: settings.tags,
+        updateStrategy: settings.updateStrategy,
+        syncNewHighlights: settings.syncNewHighlights,
+      },
+      integrationId,
+      review,
+      highlights,
+      books,
+      applyTags: (id, tags) => this.writer.applyReviewTags(id, tags),
+    });
   }
 
   async highlightsToAffineDocs(

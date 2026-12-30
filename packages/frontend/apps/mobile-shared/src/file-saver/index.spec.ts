@@ -61,11 +61,17 @@ describe('saveBlobWithFileSaver', () => {
     async ({ bytes, type, name, expectedMimeType, expectedChunks }) => {
       const { plugin, appended } = createPlugin();
 
-      await saveBlobWithFileSaver(
+      const onProgress = vi.fn();
+      const result = await saveBlobWithFileSaver(
         plugin,
         new Blob(bytes.length ? [bytes] : [], type ? { type } : undefined),
-        name
+        name,
+        { onProgress }
       );
+
+      expect(result).toEqual({ saved: true });
+      expect(onProgress).toHaveBeenCalledTimes(expectedChunks);
+      if (expectedChunks) expect(onProgress).toHaveBeenLastCalledWith(1);
 
       expect(plugin.begin).toHaveBeenCalledWith({
         name,
@@ -113,4 +119,88 @@ describe('saveBlobWithFileSaver', () => {
       }
     }
   );
+
+  it.each([
+    ['empty', async () => new ArrayBuffer(0)],
+    [
+      'failing',
+      async () => {
+        throw new DOMException('Gone', 'NotFoundError');
+      },
+    ],
+  ])('does not save a file that is gone (%s read)', async (_, arrayBuffer) => {
+    const { plugin } = createPlugin();
+    const blob = new Blob(['data']);
+    blob.slice = () => Object.assign(new Blob(['data']), { arrayBuffer });
+
+    await expect(
+      saveBlobWithFileSaver(plugin, blob, 'a.txt')
+    ).rejects.toMatchObject({ name: 'NotReadableError' });
+    expect(plugin.save).not.toHaveBeenCalled();
+    expect(plugin.discard).toHaveBeenCalledWith({ id: 'staged' });
+  });
+
+  it('reports that the user cancelled', async () => {
+    const { plugin } = createPlugin({
+      save: vi.fn(async () => ({ saved: false })),
+    });
+
+    await expect(
+      saveBlobWithFileSaver(plugin, new Blob(['data']), 'a.txt')
+    ).resolves.toEqual({ saved: false });
+    expect(plugin.discard).not.toHaveBeenCalled();
+  });
+
+  const saveToFiles = 'com.apple.DocumentManagerUICore.SaveToFiles';
+  const copy = 'com.apple.UIKit.activity.CopyToPasteboard';
+  it.each([
+    [{ saved: true, activity: saveToFiles }, true],
+    // These complete without storing a file.
+    [{ saved: true, activity: copy }, undefined],
+    [{ saved: true, activity: '' }, undefined],
+    [{ saved: false, activity: '' }, false],
+    [{ saved: false, activity: copy }, false],
+  ])('maps the share sheet result %o to saved: %s', async (result, saved) => {
+    const { plugin } = createPlugin({ save: vi.fn(async () => result) });
+
+    const outcome = await saveBlobWithFileSaver(
+      plugin,
+      new Blob(['data']),
+      'a.txt'
+    );
+    expect(outcome).toEqual(saved === undefined ? undefined : { saved });
+  });
+
+  it.each([
+    { saved: false, activity: saveToFiles },
+    { saved: true, activity: saveToFiles },
+    { saved: false, activity: copy },
+  ])('rejects when the share sheet reports an error: %o', async result => {
+    const { plugin } = createPlugin({
+      save: vi.fn(async () => ({ ...result, error: 'Disk full' })),
+    });
+
+    await expect(
+      saveBlobWithFileSaver(plugin, new Blob(['data']), 'a.txt')
+    ).rejects.toThrow('Disk full');
+  });
+
+  it('stops before the dialog and discards the staged file when aborted', async () => {
+    const controller = new AbortController();
+    const { plugin } = createPlugin({
+      append: vi.fn(async () => controller.abort()),
+    });
+
+    await expect(
+      saveBlobWithFileSaver(
+        plugin,
+        new Blob([new Uint8Array(FILE_SAVER_CHUNK_SIZE + 1)]),
+        'a.txt',
+        { signal: controller.signal }
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(plugin.append).toHaveBeenCalledTimes(1);
+    expect(plugin.save).not.toHaveBeenCalled();
+    expect(plugin.discard).toHaveBeenCalledWith({ id: 'staged' });
+  });
 });

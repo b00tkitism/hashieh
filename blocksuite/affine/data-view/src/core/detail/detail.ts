@@ -11,7 +11,7 @@ import {
   PlusIcon,
 } from '@blocksuite/icons/lit';
 import { ShadowlessElement } from '@blocksuite/std';
-import { computed } from '@preact/signals-core';
+import { computed, effect } from '@preact/signals-core';
 import { css, nothing, unsafeCSS } from 'lit';
 import { property, query } from 'lit/decorators.js';
 import { classMap } from 'lit/directives/class-map.js';
@@ -181,6 +181,12 @@ export class RecordDetail extends SignalWatcher(
       e.stopPropagation();
       this.selection.selection = undefined;
     });
+    this.disposables.add(
+      effect(() => {
+        // Undo or another person can remove the row.
+        if (!this.view.rowIds$.value.includes(this.rowId)) this.onRemoved?.();
+      })
+    );
     //FIXME: simulate as a widget
     this.dataset.widgetId = 'affine-detail-widget';
   }
@@ -283,6 +289,9 @@ export class RecordDetail extends SignalWatcher(
   accessor openDoc!: (docId: string) => void;
 
   @property({ attribute: false })
+  accessor onRemoved: (() => void) | undefined;
+
+  @property({ attribute: false })
   accessor rowId!: string;
 }
 
@@ -296,12 +305,14 @@ export const createRecordDetail = (ops: {
   rowId: string;
   detail: DetailSlots;
   openDoc: (docId: string) => void;
+  onRemoved?: () => void;
 }) => {
   return html` <affine-data-view-record-detail
     .view=${ops.view}
     .rowId=${ops.rowId}
     .detailSlots=${ops.detail}
     .openDoc=${ops.openDoc}
+    .onRemoved=${ops.onRemoved}
     class="data-view-popup-container"
   ></affine-data-view-record-detail>`;
 };

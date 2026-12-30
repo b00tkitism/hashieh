@@ -250,7 +250,8 @@ export class ServerRealtimeService extends Service {
 
   subscribe<Topic extends RealtimeTopicName>(
     topic: Topic,
-    input: RealtimeTopicInputOf<Topic>
+    input: RealtimeTopicInputOf<Topic>,
+    options?: { endOnDisconnect?: boolean }
   ): Observable<RealtimeTopicEventOf<Topic> | RealtimeSubscriptionReady> {
     return defer(() => {
       const endpoint = this.endpoint;
@@ -258,12 +259,14 @@ export class ServerRealtimeService extends Service {
       if (!pending) {
         return this.nbstoreService.realtime.subscribe(topic, input, {
           endpoint,
+          ...options,
         });
       }
       return from(pending).pipe(
         switchMap(() =>
           this.nbstoreService.realtime.subscribe(topic, input, {
             endpoint,
+            ...options,
           })
         )
       );

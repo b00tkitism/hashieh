@@ -5,10 +5,12 @@ export const workbenchRootContainer = style({
   display: 'flex',
   height: '100%',
   flex: 1,
+  minWidth: 0,
 });
 
 export const workbenchViewContainer = style({
   flex: 1,
+  minWidth: 0,
   overflow: 'hidden',
   height: '100%',
 });

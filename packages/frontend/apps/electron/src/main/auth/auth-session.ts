@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -8,6 +8,7 @@ import {
   type AuthTokenResponse,
   classifyAuthError,
 } from '@affine/auth';
+import { forgetDesktopRecordPush } from '@affine-ext/host/desktop';
 import { app, safeStorage } from 'electron';
 
 import { logger } from '../logger';
@@ -35,6 +36,48 @@ function secureStorageAvailable() {
 
 export function normalizeEndpoint(endpoint: string) {
   return new URL(endpoint).origin;
+}
+
+// Check the encrypted local sign-in even while disconnected. An access
+// token may rotate during an approved page's lifetime. A new login may not
+// inherit it. No token, email address or session ID enters the renderer.
+export async function recordSession(origin: string) {
+  try {
+    if (
+      typeof origin !== 'string' ||
+      origin.length > 2048 ||
+      !origin.startsWith('https://') ||
+      normalizeEndpoint(origin) !== origin ||
+      !secureStorageAvailable()
+    )
+      return null;
+    const encrypted = (await readStore())[origin];
+    const pair = encrypted && decrypt(encrypted);
+    if (
+      !pair ||
+      pair.version !== 1 ||
+      pair.tokenType !== 'Bearer' ||
+      typeof pair.session?.id !== 'string' ||
+      !pair.session.id ||
+      !pair.refreshToken ||
+      !pair.accessToken
+    )
+      return null;
+    const until = Math.min(
+      Date.parse(pair.refreshExpiresAt),
+      Date.parse(pair.session.absoluteExpiresAt)
+    );
+    if (!Number.isSafeInteger(until) || until <= Date.now()) return null;
+    return {
+      binding: createHash('sha256')
+        .update('record-page-login\0')
+        .update(pair.session.id)
+        .digest('hex'),
+      until,
+    };
+  } catch {
+    return null;
+  }
 }
 
 async function readStore(): Promise<Record<string, string>> {
@@ -100,7 +143,11 @@ function storage(endpoint: string) {
     },
     async clear() {
       memoryStore.delete(endpoint);
-      await mutateFile(store => delete store[endpoint]);
+      try {
+        await mutateFile(store => delete store[endpoint]);
+      } finally {
+        if (BUILD_CONFIG.enablePlugins) await forgetDesktopRecordPush(endpoint);
+      }
     },
   };
 }
@@ -173,6 +220,8 @@ export async function setAuthSession(
   endpoint: string,
   response: AuthTokenResponse
 ) {
+  // This is a new sign-in. Refreshes update the existing broker directly.
+  if (BUILD_CONFIG.enablePlugins) await forgetDesktopRecordPush(endpoint);
   await getAuthSessionBroker(endpoint).set(response);
   return { persistent: secureStorageAvailable() };
 }

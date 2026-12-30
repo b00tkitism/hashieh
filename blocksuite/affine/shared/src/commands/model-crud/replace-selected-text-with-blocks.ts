@@ -1,8 +1,17 @@
-import type { BlockModel, Store } from '@blocksuite/affine/store';
+import {
+  DatabaseBlockModel,
+  NoteBlockModel,
+  NoteDisplayMode,
+} from '@blocksuite/affine-model';
 import type { Command, TextSelection } from '@blocksuite/std';
+import {
+  type BlockModel,
+  deleteJoinedBlock,
+  type Store,
+} from '@blocksuite/store';
 import { match } from 'ts-pattern';
 
-import { getBlockProps } from '../../utils';
+import { getBlockProps, matchModels } from '../../utils';
 
 /**
  * Determines if blocks can be merged based on their types
@@ -90,70 +99,104 @@ const splitParagraph = (
   return nextBlock.model;
 };
 
+/** A range over several notes exists only in page mode, without the canvas. */
+const isInPage = (model: BlockModel) =>
+  matchModels(model, [NoteBlockModel]) &&
+  model.props.displayMode !== NoteDisplayMode.EdgelessOnly;
+
+/**
+ * The blocks from the start to the end of the selection, in document order.
+ * Rows belong to their table. The user cannot see hidden blocks of absent
+ * plugins, nor the canvas and its notes between two notes of the page. All of
+ * them are left out.
+ */
 const getSelectedBlocks = (
   doc: Store,
-  textSelection: TextSelection
+  start: BlockModel,
+  end: BlockModel
 ): BlockModel[] | null => {
-  const selectedBlocks: BlockModel[] = [];
-  const fromBlock = doc.getBlock(textSelection.from.blockId)?.model;
-  if (!fromBlock) return null;
-  selectedBlocks.push(fromBlock);
-
-  // If the selection spans multiple blocks, add the blocks in between
-  if (textSelection.to) {
-    const toBlock = doc.getBlock(textSelection.to.blockId)?.model;
-    if (!toBlock) return null;
-
-    if (fromBlock.id !== toBlock.id) {
-      let currentBlock = fromBlock;
-      while (currentBlock.id !== toBlock.id) {
-        const nextBlock = doc.getNext(currentBlock);
-        if (!nextBlock) break;
-        selectedBlocks.push(nextBlock);
-        currentBlock = nextBlock;
-      }
+  const selected: BlockModel[] = [];
+  const visit = (model: BlockModel): boolean => {
+    if (model.isUnknown) return false;
+    if (
+      selected.length &&
+      doc.getParent(model)?.role === 'root' &&
+      !isInPage(model)
+    ) {
+      return false;
     }
-  }
-
-  return selectedBlocks;
+    if (model === start || selected.length) selected.push(model);
+    if (model === end) return true;
+    if (matchModels(model, [DatabaseBlockModel])) return false;
+    return model.children.some(visit);
+  };
+  return doc.root && visit(doc.root) && selected[0] === start ? selected : null;
 };
 
-const deleteSelectedText = (doc: Store, textSelection: TextSelection) => {
-  const selectedBlocks = getSelectedBlocks(doc, textSelection);
-  if (!selectedBlocks || selectedBlocks.length === 0) return null;
+/**
+ * Delete the selected text and the blocks between both ends. The end keeps its
+ * own block, and with it its format, nested blocks and plugin records.
+ */
+const deleteSelectedText = (
+  doc: Store,
+  { from, to }: TextSelection
+): { start: BlockModel; end?: BlockModel } | null => {
+  const start = doc.getModelById(from.blockId);
+  const parent = start && doc.getParent(start);
+  if (!start?.text || !parent) return null;
 
-  const firstBlock = selectedBlocks[0];
-  const lastBlock = selectedBlocks[selectedBlocks.length - 1];
-  const startOffset = textSelection.from.index;
-
-  if (textSelection.to) {
-    // Delete text from startOffset to the end in the first block
-    if (firstBlock.text) {
-      firstBlock.text.delete(startOffset, firstBlock.text.length - startOffset);
-    }
-
-    // Delete text from the beginning to endOffset in the last block
-    if (lastBlock.text) {
-      lastBlock.text.delete(textSelection.to.index, textSelection.to.length);
-    }
-
-    // Merge first block and last block
-    if (firstBlock.text && lastBlock.text) {
-      firstBlock.text.insert(lastBlock.text.toString(), startOffset);
-    }
-
-    // Delete the blocks in between
-    selectedBlocks.slice(1).forEach(block => {
-      doc.deleteBlock(block);
-    });
-  } else {
-    // Single block selection case
-    if (firstBlock.text) {
-      firstBlock.text.delete(startOffset, textSelection.from.length);
-    }
+  if (!to || to.blockId === from.blockId) {
+    start.text.delete(from.index, from.length);
+    return { start };
   }
 
-  return { startBlockModel: firstBlock, endBlockModel: lastBlock, startOffset };
+  const end = doc.getModelById(to.blockId);
+  const selected = end?.text && getSelectedBlocks(doc, start, end);
+  if (!end?.text || !selected) return null;
+
+  start.text.delete(from.index, start.text.length - from.index);
+  end.text.delete(to.index, to.length);
+
+  // Delete from lowest to highest. Children that remain were not selected. A
+  // block that a callout does not accept goes to the first line.
+  const bringRejectedAt = start.children.length;
+  selected
+    .slice(1, -1)
+    .reverse()
+    .forEach(model => {
+      if (matchModels(model, [DatabaseBlockModel])) {
+        doc.deleteBlock(model);
+        return;
+      }
+      const target = doc.getParent(model);
+      // A second note stays with the lines that are left in it.
+      if (!target || (target.role === 'root' && model.children.length)) return;
+      doc.deleteBlock(model, {
+        bringChildrenTo: target,
+        bringRejectedTo: start,
+        bringRejectedAt,
+      });
+    });
+
+  return { start, end };
+};
+
+/**
+ * New blocks go after the first line, so the end cannot stay nested in it. The
+ * lines below the end were not selected. They follow it to stay below.
+ */
+const moveEndOutOfStart = (
+  doc: Store,
+  start: BlockModel,
+  end: BlockModel,
+  parent: BlockModel
+) => {
+  if (doc.getParent(end) !== start) return;
+  start.children
+    .slice(start.children.indexOf(end))
+    .filter(({ flavour }) => doc.schema.isValid(flavour, parent.flavour))
+    .reverse()
+    .forEach(model => doc.moveBlocks([model], parent, start, false));
 };
 
 const addBlocks = (
@@ -187,18 +230,31 @@ export const replaceSelectedTextWithBlocksCommand: Command<{
   const { textSelection, blocks, std } = ctx;
   const doc = std.host.store;
 
+  if (!blocks.length) return next();
+
   // Delete selected text and get startOffset
   const result = deleteSelectedText(doc, textSelection);
   if (!result) return next();
-  const { startBlockModel, endBlockModel, startOffset } = result;
+  const { start: startBlockModel, end } = result;
+  const startOffset = textSelection.from.index;
 
   const parent = doc.getParent(startBlockModel.id);
   if (!parent) return next();
 
-  const pattern = getBlocksPattern(blocks, startBlockModel, endBlockModel);
+  const pattern = getBlocksPattern(
+    blocks,
+    startBlockModel,
+    end ?? startBlockModel
+  );
   const startIndex = parent.children.findIndex(
     x => x.id === startBlockModel.id
   );
+  if (end && (pattern.multiple || !pattern.canMergeWithStart)) {
+    moveEndOutOfStart(doc, startBlockModel, end, parent);
+  }
+  // Only a selection inside one line has to split it.
+  const splitRest = () =>
+    splitParagraph(doc, parent, startBlockModel, startIndex, startOffset);
 
   match(pattern)
     .with({ multiple: false, canMergeWithStart: true }, () => {
@@ -225,6 +281,17 @@ export const replaceSelectedTextWithBlocksCommand: Command<{
        * ```
        */
       mergeText(startBlockModel, blocks[0], startOffset);
+      if (end?.text) {
+        const container = doc.getParent(end);
+        startBlockModel.text?.join(end.text);
+        deleteJoinedBlock(end, startBlockModel.id, {
+          bringChildrenTo: startBlockModel,
+        });
+        // The selection ended in the only line of another note or callout.
+        if (container?.role === 'hub' && !container.children.length) {
+          doc.deleteBlock(container);
+        }
+      }
     })
     .with(
       {
@@ -260,13 +327,7 @@ export const replaceSelectedTextWithBlocksCommand: Command<{
          *   </doc>
          * );
          */
-        const nextBlockModel = splitParagraph(
-          doc,
-          parent,
-          startBlockModel,
-          startIndex,
-          startOffset
-        );
+        const nextBlockModel = end ?? splitRest();
         mergeText(startBlockModel, blocks[0], startOffset);
         mergeText(nextBlockModel, blocks[blocks.length - 1], 0);
         const restBlocks = blocks.slice(1, -1);
@@ -309,7 +370,7 @@ export const replaceSelectedTextWithBlocksCommand: Command<{
          * );
          * ```
          */
-        splitParagraph(doc, parent, startBlockModel, startIndex, startOffset);
+        if (!end) splitRest();
         mergeText(startBlockModel, blocks[0], startOffset);
         const restBlocks = blocks.slice(1);
         if (restBlocks.length > 0) {
@@ -351,14 +412,8 @@ export const replaceSelectedTextWithBlocksCommand: Command<{
          * );
          * ```
          */
-        const nextBlockModel = splitParagraph(
-          doc,
-          parent,
-          startBlockModel,
-          startIndex,
-          startOffset
-        );
-        mergeText(nextBlockModel as BlockModel, blocks[blocks.length - 1], 0);
+        const nextBlockModel = end ?? splitRest();
+        mergeText(nextBlockModel, blocks[blocks.length - 1], 0);
         const restBlocks = blocks.slice(0, -1);
         if (restBlocks.length > 0) {
           addBlocks(doc, restBlocks, parent, startIndex + 1);
@@ -392,7 +447,7 @@ export const replaceSelectedTextWithBlocksCommand: Command<{
        * );
        * ```
        */
-      splitParagraph(doc, parent, startBlockModel, startIndex, startOffset);
+      if (!end) splitRest();
       addBlocks(doc, blocks, parent, startIndex + 1);
     });
   return next();

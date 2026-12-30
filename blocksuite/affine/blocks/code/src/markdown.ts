@@ -8,6 +8,7 @@ import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { BlockComponent } from '@blocksuite/std';
 import { InlineMarkdownExtension } from '@blocksuite/std/inline';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 export const CodeBlockMarkdownExtension =
   InlineMarkdownExtension<AffineTextAttributes>({
@@ -39,6 +40,12 @@ export const CodeBlockMarkdownExtension =
 
       const parent = store.getParent(model);
       if (!parent) return;
+      // A callout, for example, holds only lines. What was typed stays there.
+      if (
+        !store.schema.isValid(CodeBlockSchema.model.flavour, parent.flavour)
+      ) {
+        return;
+      }
       const index = parent.children.indexOf(model);
 
       store.captureSync();
@@ -49,12 +56,23 @@ export const CodeBlockMarkdownExtension =
         index
       );
 
+      // The paragraph text moves to the block below when there is any.
+      let replacement = codeId;
       if (model.text && model.text.length > prefixText.length) {
         const text = model.text.clone();
-        store.addBlock('affine:paragraph', { text }, parent, index + 1);
+        replacement = store.addBlock(
+          'affine:paragraph',
+          { text },
+          parent,
+          index + 1
+        );
         text.delete(0, prefixText.length);
       }
-      store.deleteBlock(model, { bringChildrenTo: parent });
+      // A nested block that the parent does not accept follows the text.
+      deleteReplacedBlocks(model, replacement, {
+        bringChildrenTo: parent,
+        bringRejectedTo: store.getModelById(replacement) ?? undefined,
+      });
 
       focusTextModel(std, codeId);
     },

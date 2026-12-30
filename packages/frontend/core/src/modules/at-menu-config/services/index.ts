@@ -7,6 +7,7 @@ import {
 } from '@affine/graphql';
 import { I18n, i18nTime } from '@affine/i18n';
 import track from '@affine/track';
+import { pluginInlineSuggestions } from '@affine-ext/host';
 import type { DocMode } from '@blocksuite/affine/model';
 import { DocModeProvider } from '@blocksuite/affine/shared/services';
 import type { AffineInlineEditor } from '@blocksuite/affine/shared/types';
@@ -656,12 +657,19 @@ export class AtMenuConfigService extends Service {
   }
 
   private getMenusFn(): LinkedWidgetConfig['getMenus'] {
-    return (query, close, editorHost, inlineEditor, abortSignal) => {
+    return (query, close, editorHost, inlineEditor, abortSignal, dismiss) => {
       return [
         this.linkToDocGroup(query, close, inlineEditor, abortSignal),
         this.memberGroup(query, close, inlineEditor, abortSignal),
         this.journalGroup(query, close, inlineEditor),
         this.newDocMenuGroup(query, close, editorHost, inlineEditor),
+        ...pluginInlineSuggestions(
+          query,
+          editorHost,
+          inlineEditor,
+          abortSignal,
+          dismiss
+        ),
       ];
     };
   }

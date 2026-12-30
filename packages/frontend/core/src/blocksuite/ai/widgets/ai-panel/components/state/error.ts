@@ -1,3 +1,4 @@
+import { I18n } from '@affine/i18n';
 import { WithDisposable } from '@blocksuite/affine/global/lit';
 import type { EditorHost } from '@blocksuite/affine/std';
 import { baseTheme } from '@toeverything/theme';
@@ -6,7 +7,12 @@ import { property } from 'lit/decorators.js';
 import { choose } from 'lit/directives/choose.js';
 
 import { type AIItemGroupConfig } from '../../../../components/ai-item/types.js';
-import { AIErrorType } from '../../../../provider';
+import { aiErrorAdvice } from '../../../../messages/error';
+import {
+  AIAppEvents,
+  AIErrorType,
+  RequestNotKeptError,
+} from '../../../../provider';
 import type { AIPanelErrorConfig, CopyConfig } from '../../type.js';
 import { filterAIItemGroup } from '../../utils.js';
 
@@ -62,6 +68,15 @@ export class AIPanelError extends WithDisposable(LitElement) {
           color: inherit;
         }
       }
+      .kept-words {
+        align-self: stretch;
+        color: var(--affine-text-primary-color);
+        font-size: var(--affine-font-sm);
+        line-height: 22px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        user-select: text;
+      }
       .action-button-group {
         display: flex;
         width: 100%;
@@ -82,6 +97,7 @@ export class AIPanelError extends WithDisposable(LitElement) {
         background: var(--affine-white);
         color: var(--affine-text-primary-color);
         /* light/xsMedium */
+        font-family: inherit;
         font-size: var(--affine-font-xs);
         font-style: normal;
         font-weight: 500;
@@ -128,7 +144,13 @@ export class AIPanelError extends WithDisposable(LitElement) {
   private readonly _getResponseGroup = () => {
     let responseGroup: AIItemGroupConfig[] = [];
     const errorType = this.config.error?.type;
-    if (errorType && errorType !== AIErrorType.GeneralNetworkError) {
+    if (
+      errorType &&
+      errorType !== AIErrorType.GeneralNetworkError &&
+      errorType !== AIErrorType.ProviderFailed &&
+      errorType !== AIErrorType.NoAccess &&
+      errorType !== AIErrorType.RequestNotKept
+    ) {
       return responseGroup;
     }
 
@@ -177,9 +199,46 @@ export class AIPanelError extends WithDisposable(LitElement) {
                 </div>
               </div>`,
         ],
+        [
+          AIErrorType.RequestNotKept,
+          () => {
+            const { error } = this.config;
+            return html`<div class="error-info" role="alert" dir="auto">
+                ${error?.message}
+              </div>
+              <div class="kept-words" dir="auto">
+                ${error instanceof RequestNotKeptError ? error.words : ''}
+              </div>`;
+          },
+        ],
       ],
       // default error handler
       () => {
+        const advice = aiErrorAdvice(this.config.error);
+        if (advice) {
+          const { text, settings } = advice;
+          return html`<div class="error-info" role="alert" dir="auto">
+              ${text}
+            </div>
+            ${
+              settings
+                ? html`<div class="action-button-group">
+                    <button
+                      type="button"
+                      class="action-button"
+                      @click=${() => {
+                        AIAppEvents.requestAISettings.next({
+                          reason: settings,
+                        });
+                        this.config.cancel();
+                      }}
+                    >
+                      <span>${I18n['com.affine.ai.error.openSettings']()}</span>
+                    </button>
+                  </div>`
+                : nothing
+            }`;
+        }
         const tip = this.config.error?.message;
         const error = tip
           ? html`<span class="error-tip">

@@ -45,7 +45,9 @@ export const useMenuItem = <T extends MenuItemProps>({
         </div>
       ) : null}
 
-      <span className={styles.menuSpan}>{propsChildren}</span>
+      <span dir="auto" className={styles.menuSpan}>
+        {propsChildren}
+      </span>
 
       {suffixIcon ? (
         <div className={clsx(styles.menuItemIcon, suffixIconClassName)}>

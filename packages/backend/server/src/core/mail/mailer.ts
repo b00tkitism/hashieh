@@ -103,7 +103,12 @@ export class Mailer {
       }
 
       const decision = await this.runtime.assertMailDeliveryQuotaV1({
-        mailName: command.name as MailName,
+        // The native quota catalog has a fixed set of service names. Record
+        // notifications share the Comment collaboration limits. Their own
+        // template and delivery ledger name remain distinct.
+        mailName: (command.name === 'RecordActivity'
+          ? 'Comment'
+          : command.name) as MailName,
         recipient: {
           email: command.to,
           userId: metadata.recipientUserId,

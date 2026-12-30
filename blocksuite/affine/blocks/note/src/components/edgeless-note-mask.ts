@@ -14,7 +14,12 @@ export class EdgelessNoteMask extends SignalWatcher(
   protected override firstUpdated() {
     const maskDOM = this.renderRoot!.querySelector('.affine-note-mask');
     const observer = new ResizeObserver(entries => {
-      if (this.model.store.readonly) return;
+      // A detached note can be mounted briefly for a screenshot.
+      if (
+        this.model.store.readonly ||
+        this.closest('[data-affine-canvas-capture]')
+      )
+        return;
       for (const entry of entries) {
         if (!this.model.props.edgeless.collapse) {
           const bound = Bound.deserialize(this.model.xywh);
@@ -26,9 +31,9 @@ export class EdgelessNoteMask extends SignalWatcher(
           }
 
           bound.h = height;
-          this.model.stash('xywh');
-          this.model.xywh = bound.serialize();
-          this.model.pop('xywh');
+          this.model.store.transactDerived(() => {
+            this.model.xywh = bound.serialize();
+          });
         }
       }
     });

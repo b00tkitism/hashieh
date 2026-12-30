@@ -8,7 +8,7 @@ import {
   type CalloutBlockModel,
   type ParagraphBlockModel,
 } from '@blocksuite/affine-model';
-import { focusTextModel } from '@blocksuite/affine-rich-text';
+import { focusTextModel, type RichText } from '@blocksuite/affine-rich-text';
 import { EDGELESS_TOP_CONTENTEDITABLE_SELECTOR } from '@blocksuite/affine-shared/consts';
 import {
   DocModeProvider,
@@ -17,12 +17,14 @@ import {
   IconType,
 } from '@blocksuite/affine-shared/services';
 import type { UniComponent } from '@blocksuite/affine-shared/types';
+import type { Direction } from '@blocksuite/affine-shared/utils';
 import * as icons from '@blocksuite/icons/lit';
 import type { BlockComponent } from '@blocksuite/std';
 import { type Signal } from '@preact/signals-core';
 import { cssVarV2 } from '@toeverything/theme/v2';
-import type { TemplateResult } from 'lit';
+import type { PropertyValues, TemplateResult } from 'lit';
 import { html } from 'lit';
+import { state } from 'lit/decorators.js';
 import { type StyleInfo, styleMap } from 'lit/directives/style-map.js';
 
 import {
@@ -70,7 +72,26 @@ export class CalloutBlockComponent extends CaptionedBlockComponent<CalloutBlockM
   override connectedCallback() {
     super.connectedCallback();
     this.classList.add(calloutHostStyles);
+    this.disposables.addFromEvent(
+      this,
+      'line-direction',
+      this._updateDirection
+    );
   }
+
+  override updated(changed: PropertyValues) {
+    super.updated(changed);
+    this._updateDirection();
+  }
+
+  private readonly _updateDirection = () => {
+    const line = this.querySelector<RichText>('rich-text');
+    this._direction = line?.flow ?? 'ltr';
+  };
+
+  /** That of the first line. The icon is before it. */
+  @state()
+  private accessor _direction: Direction = 'ltr';
 
   private _getEmojiMarginTop(): string {
     if (this.model.children.length === 0) {
@@ -222,6 +243,7 @@ export class CalloutBlockComponent extends CaptionedBlockComponent<CalloutBlockM
     return html`
       <div
         class="${calloutBlockContainerStyles}"
+        dir=${this._direction}
         @click=${this._handleBlockClick}
         style=${styleMap({
           backgroundColor: backgroundColor ?? 'transparent',

@@ -1,3 +1,4 @@
+import { AffineErrorComponent } from '@affine/core/components/affine/affine-error-boundary/affine-error-fallback';
 import { NavigateContext } from '@affine/core/components/hooks/use-navigate-helper';
 import { wrapCreateBrowserRouterV6 } from '@sentry/react';
 import { useEffect, useState } from 'react';
@@ -30,6 +31,7 @@ function RootRouter() {
 export const topLevelRoutes = [
   {
     element: <RootRouter />,
+    errorElement: <AffineErrorComponent height="100dvh" />,
     children: [
       {
         path: '/',
@@ -50,12 +52,37 @@ export const topLevelRoutes = [
         lazy: () => import('./pages/404'),
       },
       {
+        path: '/expired',
+        lazy: () => import('@affine/core/desktop/pages/expired'),
+      },
+      {
+        path: '/invite/:inviteId',
+        lazy: () => import('@affine/core/desktop/pages/invite'),
+      },
+      {
         path: '/auth/:authType',
         lazy: () => import('./pages/auth'),
       },
       {
         path: '/sign-in',
         lazy: () => import('./pages/sign-in'),
+      },
+      // Addresses of the desktop page that have a place here.
+      {
+        path: '/signIn',
+        lazy: () => import('./pages/sign-in'),
+      },
+      {
+        path: '/try-cloud',
+        loader: () => redirect('/sign-in'),
+      },
+      {
+        path: '/onboarding',
+        loader: () => redirect('/'),
+      },
+      {
+        path: '/clipper/import',
+        lazy: () => import('@affine/core/desktop/pages/import-clipper'),
       },
       {
         path: '/magic-link',
@@ -100,6 +127,7 @@ const createBrowserRouter = wrapCreateBrowserRouterV6(
 export const router = (
   window.SENTRY_RELEASE ? createBrowserRouter : reactRouterCreateBrowserRouter
 )(topLevelRoutes, {
+  basename: environment.subPath,
   future: {
     v7_normalizeFormMethod: true,
   },

@@ -5,7 +5,7 @@ import {
   isTransparent,
 } from '@blocksuite/affine-model';
 import { ThemeProvider } from '@blocksuite/affine-shared/services';
-import { on } from '@blocksuite/affine-shared/utils';
+import { getTextDirection, on } from '@blocksuite/affine-shared/utils';
 import { Bound, type SerializedXYWH } from '@blocksuite/global/gfx';
 import { SignalWatcher, WithDisposable } from '@blocksuite/global/lit';
 import {
@@ -143,6 +143,7 @@ export class AffineFrameTitle extends SignalWatcher(
     ];
 
     this.style.display = '';
+    this.style.direction = getTextDirection(this._frameTitle) ?? 'ltr';
     this.style.setProperty('--bg-color', this.colors.background);
     this.style.left = '0px';
     this.style.top = '0px';

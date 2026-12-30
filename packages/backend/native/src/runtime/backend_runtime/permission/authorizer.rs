@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use affine_core::access_control::{
   AuthorizationDecision, AuthorizationRequest, CommandAuthorizationDecision, CommandDenialReason, CommandFacts,
-  CommandPermission, CommandQuotaFacts, Decision, DocAction, DocAuthorizationRequest, DomainCommand, WorkspaceAction,
-  WorkspaceRole, authorize, authorize_command,
+  CommandPermission, CommandQuotaFacts, Decision, DocAction, DocAuthorizationDecision, DocAuthorizationRequest,
+  DocRole, DomainCommand, WorkspaceAction, WorkspaceRole, authorize, authorize_command, doc_action_catalog,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 
@@ -29,7 +29,59 @@ pub(in crate::runtime::backend_runtime) struct AuthorizedPermission {
   pub(in crate::runtime::backend_runtime) effective_workspace_role: Option<WorkspaceRole>,
 }
 
+/// Compute each listed user's actual rights against a single authorized
+/// snapshot. Workspace entitlements, default roles and public access are
+/// the same for the page. Only membership and the direct grant vary.
+pub(in crate::runtime::backend_runtime) struct DocumentAccess(PermissionSnapshot);
+
+impl DocumentAccess {
+  pub(in crate::runtime::backend_runtime) fn rights(
+    &self,
+    membership: Option<WorkspaceRole>,
+    direct: Option<DocRole>,
+  ) -> DocAuthorizationDecision {
+    let mut facts = self.0.facts.clone();
+    facts.assigned_workspace_role = membership;
+    facts.active_member = matches!(
+      membership,
+      Some(WorkspaceRole::Owner | WorkspaceRole::Admin | WorkspaceRole::Member)
+    );
+    facts.docs[0].explicit_user_role = direct;
+    authorize(&self.0.request, &facts, &self.0.grant).docs.remove(0)
+  }
+}
+
 impl PermissionAuthorizer {
+  pub(in crate::runtime::backend_runtime) async fn document_access_in(
+    &self,
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_id: &str,
+    actor: &str,
+    doc_id: &str,
+  ) -> RuntimeResult<DocumentAccess> {
+    let mut request = doc_actions_request(doc_id, doc_action_catalog());
+    request.workspace_actions = vec![WorkspaceAction::Sync.into(), WorkspaceAction::UsersRead.into()];
+    let snapshot = self
+      .store
+      .typed_permission_snapshot_in(tx, workspace_id, Some(actor), request)
+      .await?;
+    if snapshot.facts.docs.len() != 1 || !snapshot.deleted_docs.is_empty() || !snapshot.subject_denied_docs.is_empty() {
+      return Err(RuntimeError::invalid_input("domain_permission_denied"));
+    }
+    let actor_access = authorize(&snapshot.request, &snapshot.facts, &snapshot.grant);
+    if actor_access.workspace.iter().any(|d| !d.allowed)
+      || ![DocAction::Read, DocAction::UsersRead].iter().all(|required| {
+        actor_access.docs[0]
+          .decisions
+          .iter()
+          .any(|d| d.action == required.as_str() && d.allowed)
+      })
+    {
+      return Err(RuntimeError::invalid_input("domain_permission_denied"));
+    }
+    Ok(DocumentAccess(snapshot))
+  }
+
   #[cfg(test)]
   pub(in crate::runtime::backend_runtime) fn new(pool: PgPool, deployment: Deployment) -> Self {
     Self::with_telemetry(pool, deployment, PermissionTelemetry::default())

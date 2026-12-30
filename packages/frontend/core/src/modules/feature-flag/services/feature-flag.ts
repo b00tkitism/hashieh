@@ -2,6 +2,7 @@ import { OnEvent, Service } from '@toeverything/infra';
 import type { Observable, Subscription } from 'rxjs';
 import { distinctUntilChanged, skip } from 'rxjs';
 
+import { reloadApp } from '../../../bootstrap/app-leave';
 import { ApplicationStarted } from '../../lifecycle';
 import { Flags, type FlagsExt } from '../entities/flags';
 
@@ -19,7 +20,7 @@ export class FeatureFlagService extends Service {
   flags = this.framework.createEntity(Flags) as FlagsExt;
 
   setupRestartListener() {
-    const reload = () => window.location.reload();
+    const reload = () => reloadApp();
     const enableAiReload = bindReloadOnFlagChange(
       this.flags.enable_ai.$,
       reload

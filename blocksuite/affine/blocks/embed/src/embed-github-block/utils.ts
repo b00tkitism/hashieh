@@ -85,6 +85,9 @@ export async function refreshEmbedGithubUrlData(
     createdAt = null,
     assignees = null;
 
+  const { url } = embedGithubElement.model.props;
+  const stale = () =>
+    signal?.aborted || embedGithubElement.model.props.url !== url;
   try {
     embedGithubElement.loading = true;
 
@@ -97,7 +100,7 @@ export async function refreshEmbedGithubUrlData(
       return;
     }
 
-    const githubUrlData = await queryUrlData(embedGithubElement.model);
+    const githubUrlData = await queryUrlData(embedGithubElement.model, signal);
     ({
       image = null,
       status = null,
@@ -108,7 +111,7 @@ export async function refreshEmbedGithubUrlData(
       assignees = null,
     } = githubUrlData);
 
-    if (signal?.aborted) return;
+    if (stale() || embedGithubElement.store.readonly) return;
 
     embedGithubElement.store.updateBlock(embedGithubElement.model, {
       image,
@@ -120,10 +123,10 @@ export async function refreshEmbedGithubUrlData(
       assignees,
     });
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) return;
-    throw Error;
+    if (stale() || isAbortError(error)) return;
+    throw error;
   } finally {
-    embedGithubElement.loading = false;
+    if (!stale()) embedGithubElement.loading = false;
   }
 }
 
@@ -140,9 +143,16 @@ export async function refreshEmbedGithubStatus(
     return;
   }
 
+  const { url } = embedGithubElement.model.props;
   const githubApiData = await queryApiData(embedGithubElement.model, signal);
 
-  if (!githubApiData.status || signal?.aborted) return;
+  if (
+    !githubApiData.status ||
+    signal?.aborted ||
+    embedGithubElement.model.props.url !== url ||
+    embedGithubElement.store.readonly
+  )
+    return;
 
   embedGithubElement.store.updateBlock(embedGithubElement.model, {
     status: githubApiData.status,
