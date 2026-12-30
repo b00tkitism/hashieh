@@ -15,8 +15,10 @@ import {
 } from '../../extension/index.js';
 import { DocIdentifier } from '../../extension/workspace/doc.js';
 import { Schema } from '../../schema/index.js';
+import { transferHooks } from '../../transfer-hooks.js';
 import type { TransformerMiddleware } from '../../transformer/middleware.js';
 import { Transformer } from '../../transformer/transformer.js';
+import { keepPositionsRight } from '../../yjs/positions.js';
 import {
   Block,
   type BlockModel,
@@ -29,7 +31,7 @@ import {
 import { DocCRUD } from './crud.js';
 import { StoreIdentifier } from './identifier.js';
 import { type Query, runQuery } from './query.js';
-import { syncBlockProps } from './utils.js';
+import { isComplete, syncBlockProps } from './utils.js';
 
 export type StoreOptions = {
   doc: Doc;
@@ -230,6 +232,9 @@ export class Store {
 
   private readonly _schema: Schema;
 
+  /** Blocks that got no model, although this store was told of them. */
+  private readonly _unreadable = new WeakSet<YBlock>();
+
   /**
    * Get the id of the store.
    *
@@ -330,7 +335,7 @@ export class Store {
       console.error('cannot undo in readonly mode');
       return;
     }
-    this._history.undoManager.undo();
+    this._history.undo();
   };
 
   /**
@@ -343,7 +348,7 @@ export class Store {
       console.error('cannot undo in readonly mode');
       return;
     }
-    this._history.undoManager.redo();
+    this._history.redo();
   };
 
   /**
@@ -370,11 +375,13 @@ export class Store {
    */
   transact(fn: () => void, shouldTransact: boolean = this._shouldTransact) {
     const spaceDoc = this._doc.spaceDoc;
+    keepPositionsRight(spaceDoc);
     spaceDoc.transact(
       () => {
         try {
           fn();
         } catch (e) {
+          transferHooks.writeFailed.forEach(fn => fn(spaceDoc, e));
           console.error(
             `An error occurred while Y.doc ${spaceDoc.guid} transacting:`
           );
@@ -402,6 +409,21 @@ export class Store {
     this._shouldTransact = false;
     fn();
     this._shouldTransact = true;
+  }
+
+  /**
+   * Execute a transaction that writes what follows from the note itself, such as
+   * a measured height. That is no step for Undo, and Redo stays possible.
+   *
+   * What follows from a step of the user becomes a part of it. What follows from
+   * Undo or Redo is taken back before the next one, or goes along with the next
+   * step of the user. What follows from another person's change is in no step,
+   * unless `isOfUser` says that it follows from what the user did.
+   *
+   * @category History
+   */
+  transactDerived(fn: () => void, isOfUser = false) {
+    this._history.transactDerived(fn, isOfUser);
   }
 
   /**
@@ -587,7 +609,9 @@ export class Store {
       this._schema.register([schema]);
     });
     this._doc = this._provider.get(DocIdentifier);
-    this._crud = new DocCRUD(this._yBlocks, this._schema);
+    this._crud = new DocCRUD(this._yBlocks, this._schema, () =>
+      this._doc.workspace.idGenerator()
+    );
     if (readonly !== undefined) {
       this._readonly.value = readonly;
     }
@@ -595,6 +619,7 @@ export class Store {
       this._query = query;
     }
 
+    keepPositionsRight(this.spaceDoc);
     this._yBlocks.observeDeep(this._handleYEvents);
     this._yBlocks.forEach((_, id) => {
       this._handleYBlockAdd(id, false);
@@ -695,6 +720,8 @@ export class Store {
         isLocal,
       });
     } catch (e) {
+      const yBlock = this._yBlocks.get(id);
+      if (yBlock) this._unreadable.add(yBlock);
       console.error('An error occurred while adding block:');
       console.error(e);
     }
@@ -815,6 +842,7 @@ export class Store {
     placement: 'after' | 'before' = 'after'
   ): string[] {
     if (!props.length) return [];
+    targetModel = this.getAnchor(targetModel);
     const parent = this.getParent(targetModel);
     if (!parent) return [];
 
@@ -848,7 +876,8 @@ export class Store {
 
   /**
    * Updates a block's properties or executes a callback in a transaction
-   * @param modelOrId - The block model or block ID to update
+   * @param modelOrId - The block model or block ID to update. A block that the
+   * running transaction has added has no model yet, so it needs the ID.
    * @param callBackOrProps - Either a callback function to execute or properties to update
    * @throws {BlockSuiteError} When the block is not found or schema validation fails
    *
@@ -868,52 +897,49 @@ export class Store {
 
     const isCallback = typeof callBackOrProps === 'function';
 
-    const model =
-      typeof modelOrId === 'string'
-        ? this.getBlock(modelOrId)?.model
-        : modelOrId;
-    if (!model) {
+    const id = typeof modelOrId === 'string' ? modelOrId : modelOrId.id;
+    const yBlock = this._yBlocks.get(id);
+    if (!yBlock || (typeof modelOrId === 'string' && !this.isEditable(id))) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
-        `updating block: ${modelOrId} not found`
+        `updating block: ${id} not found`
       );
     }
 
     if (!isCallback) {
-      const parent = this.getParent(model);
+      // The parent can be new, too.
+      const parent = this._yBlocks.get(this._crud.getParent(id) ?? '');
       this.schema.validate(
-        model.flavour,
-        parent?.flavour,
+        yBlock.get('sys:flavour') as string,
+        parent?.get('sys:flavour') as string | undefined,
         callBackOrProps.children?.map(child => child.flavour)
       );
     }
 
-    const yBlock = this._yBlocks.get(model.id);
-    if (!yBlock) {
-      throw new BlockSuiteError(
-        ErrorCode.ModelCRUDError,
-        `updating block: ${model.id} not found`
-      );
-    }
-
-    const block = this.getBlock(model.id);
-    if (!block) return;
+    const block = this.getBlock(id);
+    const model = typeof modelOrId === 'string' ? block?.model : modelOrId;
+    if (model && !block) return;
 
     this.transact(() => {
       if (isCallback) {
         callBackOrProps();
-        this._runQuery(block);
+        if (block) this._runQuery(block);
         return;
       }
 
       if (callBackOrProps.children) {
         this._crud.updateBlockChildren(
-          model.id,
+          id,
           callBackOrProps.children.map(child => child.id)
         );
       }
 
-      const schema = this.schema.flavourSchemaMap.get(model.flavour);
+      if (!model || !block) {
+        this._crud.updateBlock(id, callBackOrProps);
+        return;
+      }
+
+      const schema = this.schema.resolve(model.flavour);
       if (!schema) {
         throw new BlockSuiteError(
           ErrorCode.ModelCRUDError,
@@ -930,8 +956,17 @@ export class Store {
    * Delete a block from the store
    * @param model - The block model or block ID to delete
    * @param options - Optional options for the deletion
-   * @param options.bringChildrenTo - Optional block model to bring children to
+   * @param options.bringChildrenTo - Optional block model to bring children to.
+   * If it does not accept one of them, nothing is deleted.
+   * @param options.bringRejectedTo - Optional block model for the children that
+   * `bringChildrenTo` does not accept. The block is then always deleted: a child
+   * that neither accepts stays as close as possible to where it was.
+   * @param options.bringRejectedAt - Their position in `bringRejectedTo`
    * @param options.deleteChildren - Optional flag to delete children
+   * @param options.keepHiddenChildren - With `deleteChildren`, keep the blocks of
+   * absent plugins, which the user can neither see nor select
+   * @param options.keepMirror - Keep the block's mirror, see {@link getMirror}.
+   * Its text then shows as a normal line.
    *
    * @category Block CRUD
    */
@@ -939,7 +974,11 @@ export class Store {
     model: BlockModel | string,
     options: {
       bringChildrenTo?: BlockModel;
+      bringRejectedTo?: BlockModel;
+      bringRejectedAt?: number;
       deleteChildren?: boolean;
+      keepHiddenChildren?: boolean;
+      keepMirror?: boolean;
     } = {
       deleteChildren: true,
     }
@@ -949,16 +988,10 @@ export class Store {
       return;
     }
 
-    const opts = (
-      options && options.bringChildrenTo
-        ? {
-            ...options,
-            bringChildrenTo: options.bringChildrenTo.id,
-          }
-        : options
-    ) as {
-      bringChildrenTo?: string;
-      deleteChildren?: boolean;
+    const opts = {
+      ...options,
+      bringChildrenTo: options?.bringChildrenTo?.id,
+      bringRejectedTo: options?.bringRejectedTo?.id,
     };
 
     this.transact(() => {
@@ -1060,7 +1093,66 @@ export class Store {
   }
 
   /**
-   * Get the previous sibling block of a given block
+   * Get the parent that only repeats the text of a block, for clients without
+   * its schema. Such a parent is not shown. Deleting or moving the block takes
+   * the parent along, and leaves the lines nested below the block in place,
+   * unless the block shows them itself, see `frames` in its schema.
+   * @param block - Block model or block ID to find the mirror for
+   * @returns The parent, or null if it is a block of its own
+   *
+   * @category Block CRUD
+   */
+  getMirror(block: BlockModel | string): BlockModel | null {
+    const id = typeof block === 'string' ? block : block.id;
+    const mirror = this.getMirrorId(id);
+    return mirror ? this.getModelById(mirror) : null;
+  }
+
+  /**
+   * The ID of what {@link getMirror} returns. The running transaction can have
+   * added the block, and then neither has a model yet.
+   * @param id - Block ID to find the mirror for
+   *
+   * @category Block CRUD
+   */
+  getMirrorId(id: string): string | null {
+    return this._crud.getMirror(id);
+  }
+
+  /**
+   * Get the block that is shown in place of a parent. See {@link getMirror}.
+   * The text of a parent with a frame is shown, so there it is the parent.
+   * @param parent - Block model that can be the mirror of its first child
+   * @returns That child, or null if the parent is shown itself
+   *
+   * @category Block CRUD
+   */
+  getMirrored(parent: BlockModel): BlockModel | null {
+    const child = parent.children.find(({ schema }) => schema.model.mirror);
+    return child && !child.isFrame && this.getMirror(child) === parent
+      ? child
+      : null;
+  }
+
+  /**
+   * Get the block beside which a sibling of a given block goes: its mirror, if
+   * nothing else is in there or the rest belongs to the block, or the block
+   * itself. See {@link getMirror}.
+   * @param block - Block model to find the anchor for
+   *
+   * @category Block CRUD
+   */
+  getAnchor(block: BlockModel): BlockModel {
+    const mirror = this.getMirror(block);
+    return mirror &&
+      (mirror.children.length === 1 ||
+        block.schema.model.frames?.includes('children'))
+      ? mirror
+      : block;
+  }
+
+  /**
+   * Get the previous sibling block of a given block, skipping blocks of absent plugins
    * @param block - Block model or block ID to find previous sibling for
    * @returns The previous sibling block model if found, null otherwise
    *
@@ -1068,8 +1160,11 @@ export class Store {
    */
   getPrev(block: BlockModel | string) {
     return this._getSiblings(
-      block,
-      (parent, index) => parent.children[index - 1] ?? null
+      // A block with a mirror is always the first one in there.
+      this.getMirror(block) ?? block,
+      (parent, index) =>
+        parent.children.slice(0, index).findLast(child => !child.isUnknown) ??
+        null
     );
   }
 
@@ -1089,16 +1184,18 @@ export class Store {
   }
 
   /**
-   * Get the next sibling block of a given block
+   * Get the next sibling block of a given block, skipping blocks of absent plugins
    * @param block - Block model or block ID to find next sibling for
    * @returns The next sibling block model if found, null otherwise
    *
    * @category Block CRUD
    */
-  getNext(block: BlockModel | string) {
+  getNext(block: BlockModel | string): BlockModel | null {
+    const mirror = this.getMirror(block);
     return this._getSiblings(
-      block,
-      (parent, index) => parent.children[index + 1] ?? null
+      mirror?.children.length === 1 ? mirror : block,
+      (parent, index) =>
+        parent.children.slice(index + 1).find(child => !child.isUnknown) ?? null
     );
   }
 
@@ -1129,18 +1226,38 @@ export class Store {
   }
 
   /**
-   * Move blocks to a new parent block
-   * @param blocksToMove - Array of block models to move
-   * @param newParent - The new parent block model
-   * @param targetSibling - Optional target sibling block model
+   * Whether a block can be changed: it has a model, or gets one when Yjs tells
+   * this store of it. That is after the transaction that adds it, and after
+   * some listeners. Other blocks cannot be read, for example since another
+   * device left out a part of them.
+   * @param id - The block's ID
+   *
+   * @category Block CRUD
+   */
+  isEditable(id: string) {
+    if (this.hasBlock(id)) return true;
+    const yBlock = this._yBlocks.get(id);
+    return (
+      !!yBlock &&
+      !this._unreadable.has(yBlock) &&
+      isComplete(this.schema, yBlock)
+    );
+  }
+
+  /**
+   * Move blocks to a new parent block. A block that the running transaction has
+   * added has no model yet, so it needs the ID.
+   * @param blocksToMove - Array of block models or block IDs to move
+   * @param newParent - The new parent block model or block ID
+   * @param targetSibling - Optional target sibling block model or block ID
    * @param shouldInsertBeforeSibling - Optional flag to insert before sibling
    *
    * @category Block CRUD
    */
   moveBlocks(
-    blocksToMove: BlockModel[],
-    newParent: BlockModel,
-    targetSibling: BlockModel | null = null,
+    blocksToMove: (BlockModel | string)[],
+    newParent: BlockModel | string,
+    targetSibling: BlockModel | string | null = null,
     shouldInsertBeforeSibling = true
   ) {
     if (this.readonly) {
@@ -1148,11 +1265,24 @@ export class Store {
       return;
     }
 
+    const idOf = (block: BlockModel | string) =>
+      typeof block === 'string' ? block : block.id;
+
+    const unknown = [...blocksToMove, newParent].find(
+      block => typeof block === 'string' && !this.isEditable(block)
+    );
+    if (unknown) {
+      throw new BlockSuiteError(
+        ErrorCode.ModelCRUDError,
+        `moving blocks: ${idOf(unknown)} not found`
+      );
+    }
+
     this.transact(() => {
       this._crud.moveBlocks(
-        blocksToMove.map(model => model.id),
-        newParent.id,
-        targetSibling?.id ?? null,
+        blocksToMove.map(idOf),
+        idOf(newParent),
+        targetSibling && idOf(targetSibling),
         shouldInsertBeforeSibling
       );
     });
@@ -1284,6 +1414,13 @@ export class Store {
         if (value.action === 'delete') {
           this._handleYBlockDelete(id, isLocal);
           return;
+        }
+        // Deleted and brought back by Undo before this device saw either: the
+        // same ID now has other data, to which the model is not bound.
+        const model = this.getBlock(id)?.model;
+        if (model && model.yBlock !== this._yBlocks.get(id)) {
+          this._handleYBlockDelete(id, isLocal);
+          this._handleYBlockAdd(id, isLocal);
         }
       } catch (e) {
         console.error('An error occurred while handling Yjs event:');

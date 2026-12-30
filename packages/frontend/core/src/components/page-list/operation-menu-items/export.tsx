@@ -14,6 +14,7 @@ import { useLiveData, useService } from '@toeverything/infra';
 import type { ReactNode } from 'react';
 import { useCallback } from 'react';
 
+import { PluginMenuItems } from '../../plugin-menu';
 import { transitionStyle } from './index.css';
 
 interface ExportMenuItemProps<T> {
@@ -37,6 +38,8 @@ interface ExportProps {
   ) => void;
   pageMode?: 'page' | 'edgeless';
   className?: string;
+  /** Offer the exports of plugins for this note. */
+  docId?: string;
 }
 
 export function ExportMenuItem<T>({
@@ -79,6 +82,7 @@ export const ExportMenuItems = ({
   exportHandler,
   className = transitionStyle,
   pageMode = 'page',
+  docId,
 }: ExportProps) => {
   const t = useI18n();
   const featureFlags = useService(FeatureFlagService).flags;
@@ -134,11 +138,23 @@ export const ExportMenuItems = ({
         icon={<PageIcon />}
         label={t['Export to Snapshot']()}
       />
+      {docId && (
+        <PluginMenuItems
+          menu="app.export"
+          docIds={[docId]}
+          className={className}
+        />
+      )}
     </>
   );
 };
 
-export const Export = ({ exportHandler, className, pageMode }: ExportProps) => {
+export const Export = ({
+  exportHandler,
+  className,
+  pageMode,
+  docId,
+}: ExportProps) => {
   const t = useI18n();
   const items = (
     <>
@@ -146,6 +162,7 @@ export const Export = ({ exportHandler, className, pageMode }: ExportProps) => {
         exportHandler={exportHandler}
         className={className}
         pageMode={pageMode}
+        docId={docId}
       />
       {pageMode !== 'edgeless' && (
         <>

@@ -1,6 +1,7 @@
 import { type ComponentType, createElement } from 'react';
 
 import { Comment, CommentMention, Mention } from './docs';
+import { RecordActivity } from './record-activity';
 import { render } from './render';
 import {
   TeamBecomeAdmin,
@@ -110,6 +111,7 @@ export const Renderers = {
   //#endregion
 
   //#region Doc
+  RecordActivity: make(RecordActivity, 'New activity in AFFiNE'),
   Mention: make(Mention, 'You were mentioned in AFFiNE'),
   Comment: make(Comment, 'New comment in AFFiNE'),
   CommentMention: make(CommentMention, 'You were mentioned in a comment'),

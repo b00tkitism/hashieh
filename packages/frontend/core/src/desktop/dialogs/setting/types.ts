@@ -12,4 +12,6 @@ export interface SettingSidebarItem {
   icon: ReactElement;
   testId: string;
   beta?: boolean;
+  /** Short text after the title, with a longer one for screen readers. */
+  badge?: { text: string; label: string };
 }

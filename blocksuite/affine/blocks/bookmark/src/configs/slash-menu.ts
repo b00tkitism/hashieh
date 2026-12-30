@@ -7,7 +7,7 @@ import {
 } from '@blocksuite/affine-widget-slash-menu';
 import { LinkIcon } from '@blocksuite/icons/lit';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
-import type { ExtensionType } from '@blocksuite/store';
+import { deleteBlankLine, type ExtensionType } from '@blocksuite/store';
 
 import { LinkTooltip } from './tooltips';
 
@@ -43,11 +43,7 @@ const bookmarkSlashMenuConfig: SlashMenuConfig = {
             }
           }
         )
-          .then(() => {
-            if (model.text?.length === 0) {
-              model.store.deleteBlock(model);
-            }
-          })
+          .then(id => deleteBlankLine(model, id))
           .catch(console.error);
       },
     },

@@ -1,10 +1,12 @@
 import type { TableBlockModel, TableCell } from '@blocksuite/affine-model';
-import { generateFractionalIndexingKeyBetween } from '@blocksuite/affine-shared/utils';
+import {
+  generateFractionalIndexingKeyBetween,
+  orderedTableLines,
+} from '@blocksuite/affine-shared/utils';
 import { nanoid, Text } from '@blocksuite/store';
 import { computed, type ReadonlySignal, signal } from '@preact/signals-core';
 
 import type { TableAreaSelection } from './selection-schema';
-import { compareByOrder } from './utils';
 
 export class TableDataManager {
   constructor(private readonly model: TableBlockModel) {}
@@ -29,11 +31,11 @@ export class TableDataManager {
       `${this.virtualRowCount$.value + this.rows$.value.length} x ${this.virtualColumnCount$.value + this.columns$.value.length}`
   );
   readonly rows$ = computed(() => {
-    return Object.values(this.model.props.rows$.value).sort(compareByOrder);
+    return orderedTableLines(this.model.props.rows$.value, 'rowId');
   });
 
   readonly columns$ = computed(() => {
-    return Object.values(this.model.props.columns$.value).sort(compareByOrder);
+    return orderedTableLines(this.model.props.columns$.value, 'columnId');
   });
 
   readonly uiRows$ = computed(() => {

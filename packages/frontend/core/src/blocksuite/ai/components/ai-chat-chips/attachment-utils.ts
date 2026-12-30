@@ -1,8 +1,9 @@
 import { toast } from '@affine/component';
+import { DRAFT_SOURCE_LIMITS } from '@affine/core/modules/ai-button/services/ai-draft-context';
 
 import type { ChatChip } from './type';
 
-const MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024;
+const MAX_ATTACHMENT_SIZE = DRAFT_SOURCE_LIMITS.fileBytes;
 
 export interface AttachmentHandlers {
   addImages: (images: File[]) => void;

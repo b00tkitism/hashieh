@@ -107,11 +107,21 @@ public class FileSaverPlugin: CAPPlugin, CAPBridgedPlugin {
           applicationActivities: nil
         )
         var finished = false
-        activity.completionWithItemsHandler = { [weak self] _, completed, _, _ in
+        activity.completionWithItemsHandler = { [weak self] type, completed, _, error in
           guard !finished else { return }
           finished = true
           self?.removeStagedFile(id: id)
-          call.resolve(["saved": completed])
+          // Copy, Print and others complete without storing a file. The web
+          // layer decides which activities count as saved.
+          var result: [String: Any] = [
+            "saved": completed,
+            "activity": type?.rawValue ?? "",
+          ]
+          // Some activities report that the user cancelled them as an error.
+          if let error, (error as? CocoaError)?.code != .userCancelled {
+            result["error"] = error.localizedDescription
+          }
+          call.resolve(result)
         }
         // iPad presents the share sheet as a popover, which needs an anchor.
         if let popover = activity.popoverPresentationController {

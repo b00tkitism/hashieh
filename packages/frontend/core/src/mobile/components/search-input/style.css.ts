@@ -30,7 +30,9 @@ export const prefixIcon = style({
 export const input = style([
   bodyRegular,
   {
-    padding: '11px 8px 11px 36px',
+    paddingBlock: 11,
+    paddingInlineStart: 36,
+    paddingInlineEnd: 8,
     width: '100%',
     height: '100%',
     outline: 'none',

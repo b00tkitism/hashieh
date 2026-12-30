@@ -6,6 +6,7 @@ export const sharedEffectElementTags = [
   'chat-content-pure-text',
   'chat-content-rich-text',
   'chat-content-stream-objects',
+  'plugin-tool-display',
   'text-renderer',
   'tool-call-card',
   'tool-result-card',

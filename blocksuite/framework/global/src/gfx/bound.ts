@@ -102,10 +102,20 @@ export function getCommonBound(bounds: IBound[]): Bound | null {
 }
 
 /**
- * Like `getCommonBound`, but considers the rotation of the bounds.
+ * Whether a canvas element has no place yet. A group without visible elements
+ * and a connector whose end is not there keep the bound `[0,0,0,0]`.
+ */
+export function isUnplacedBound({ x, y, w, h }: IBound) {
+  return x === 0 && y === 0 && w === 0 && h === 0;
+}
+
+/**
+ * Like `getCommonBound`, but considers the rotation of the bounds, and leaves
+ * out elements without a place, which would stretch the result to the origin.
  * @returns
  */
 export function getCommonBoundWithRotation(bounds: IBound[]): Bound {
+  bounds = bounds.filter(bound => !isUnplacedBound(bound));
   if (bounds.length === 0) {
     return new Bound(0, 0, 0, 0);
   }

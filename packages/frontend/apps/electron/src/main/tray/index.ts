@@ -1,4 +1,5 @@
 import { getOrCreateI18n, I18n } from '@affine/i18n';
+import { nativeTrayItems, watchNativeTray } from '@affine-ext/host/desktop';
 import {
   app,
   Menu,
@@ -250,6 +251,26 @@ class TrayState implements Disposable {
     };
   }
 
+  private extensionProvider(): TrayMenuProvider | null {
+    if (!BUILD_CONFIG.enablePlugins) return null;
+    const entries = nativeTrayItems();
+    if (!entries.length) return null;
+    return {
+      key: 'extensions',
+      getConfig: () =>
+        entries.map(({ label, click }) => ({
+          label,
+          click: () => {
+            showMainWindow()
+              .then(() => click())
+              .catch(error => {
+                logger.error('Failed to show main window:', error);
+              });
+          },
+        })),
+    };
+  }
+
   getSecondaryMenuProvider(): TrayMenuProvider {
     return {
       key: 'secondary',
@@ -352,6 +373,7 @@ class TrayState implements Disposable {
     const providers = [
       this.getPrimaryMenuProvider(),
       this.getRecordingMenuProvider(),
+      this.extensionProvider(),
       this.getSecondaryMenuProvider(),
     ].filter(p => p !== null);
 
@@ -362,6 +384,8 @@ class TrayState implements Disposable {
   init() {
     logger.info('Initializing tray');
     this.update();
+    if (BUILD_CONFIG.enablePlugins)
+      this.disposables.push(watchNativeTray(() => this.update()));
   }
 }
 

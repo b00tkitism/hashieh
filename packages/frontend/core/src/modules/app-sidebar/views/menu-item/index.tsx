@@ -28,6 +28,19 @@ const stopPropagation: React.MouseEventHandler = e => {
 };
 
 /**
+ * Enter and Space do what a click does, also for the link around the item. A
+ * key that is held down does it once.
+ */
+export const clickByKey: React.KeyboardEventHandler<HTMLElement> = e => {
+  if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+    e.preventDefault();
+    if (!e.repeat) {
+      e.currentTarget.click();
+    }
+  }
+};
+
+/**
  * This component is not a generic component.
  * It is used for the app sidebar.
  */
@@ -51,6 +64,8 @@ export const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>(
     return (
       <div
         ref={ref}
+        role={onClick && !collapsible && !postfix ? 'button' : undefined}
+        onKeyDown={clickByKey}
         {...props}
         onClick={onClick}
         className={clsx([styles.root, props.className])}
@@ -84,7 +99,9 @@ export const MenuItem = React.forwardRef<HTMLDivElement, MenuItemProps>(
           </div>
         )}
 
-        <div className={styles.content}>{children}</div>
+        <div dir="auto" className={clsx(styles.content, 'text-line')}>
+          {children}
+        </div>
         {postfix ? (
           <div
             className={styles.postfix}
@@ -106,7 +123,7 @@ export const MenuLinkItem = React.forwardRef<HTMLDivElement, MenuLinkItemProps>(
       <LinkComponent to={to} className={styles.linkItemRoot}>
         {/* The <a> element rendered by Link does not generate display box due to `display: contents` style */}
         {/* Thus ref is passed to MenuItem instead of Link */}
-        <MenuItem ref={ref} {...props}></MenuItem>
+        <MenuItem ref={ref} role="link" {...props}></MenuItem>
       </LinkComponent>
     );
   }

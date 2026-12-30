@@ -20,6 +20,12 @@ impl DomainCommandInputV1 {
   fn invalidations(&self) -> Vec<InvalidationHintV1> {
     match self {
       Self::ApplyDocLifecycle {
+        input: DocLifecycleInput {
+          lifecycle: super::DocLifecycle::ReviewDeletion,
+          ..
+        },
+      } => vec![],
+      Self::ApplyDocLifecycle {
         input:
           DocLifecycleInput {
             workspace_id,
@@ -58,7 +64,13 @@ impl DomainCommandInputV1 {
           doc_id: workspace_id.clone(),
         },
       }],
-      Self::RevokeWorkspaceMember { workspace_id, .. } | Self::LeaveWorkspace { workspace_id, .. } => vec![
+      Self::ReviewedMembership {
+        workspace_id,
+        expected: Some(_),
+        ..
+      }
+      | Self::RevokeWorkspaceMember { workspace_id, .. }
+      | Self::LeaveWorkspace { workspace_id, .. } => vec![
         InvalidationHintV1::QuotaSeatUsage {
           workspace_id: workspace_id.clone(),
         },
@@ -67,7 +79,19 @@ impl DomainCommandInputV1 {
           doc_id: None,
         },
       ],
-      Self::PublishDoc {
+      Self::ReviewedDocumentGrant {
+        workspace_id,
+        doc_id,
+        expected: Some(_),
+        ..
+      }
+      | Self::ReviewedPublication {
+        workspace_id,
+        doc_id,
+        expected: Some(_),
+        ..
+      }
+      | Self::PublishDoc {
         workspace_id, doc_id, ..
       }
       | Self::UnpublishDoc {
@@ -130,12 +154,18 @@ pub(in crate::runtime::backend_runtime) async fn execute(
     .begin()
     .await
     .map_err(|error| RuntimeError::database("begin domain command", error))?;
-  if let DomainCommandInputV1::RevokeWorkspaceMember { workspace_id, .. }
+  if let DomainCommandInputV1::ReviewedMembership {
+    workspace_id,
+    change: super::membership::Change::Remove { .. },
+    expected: Some(_),
+    ..
+  }
+  | DomainCommandInputV1::RevokeWorkspaceMember { workspace_id, .. }
   | DomainCommandInputV1::LeaveWorkspace { workspace_id, .. } = &input
   {
     crate::runtime::backend_runtime::strict_quota::lock_seat_transaction(&mut transaction, workspace_id).await?;
   }
-  let authorizer = PermissionAuthorizer::with_telemetry(pool, deployment, telemetry);
+  let authorizer = PermissionAuthorizer::with_telemetry(pool.clone(), deployment, telemetry);
   let output = match input {
     DomainCommandInputV1::CreateComment {
       actor_user_id,
@@ -154,6 +184,9 @@ pub(in crate::runtime::backend_runtime) async fn execute(
         notification,
       )
       .await?
+    }
+    DomainCommandInputV1::ReplaceCommentSnapshot { input } => {
+      comments::replace_snapshot(&authorizer, &mut transaction, input).await?
     }
     DomainCommandInputV1::UpdateComment {
       actor_user_id,
@@ -192,6 +225,132 @@ pub(in crate::runtime::backend_runtime) async fn execute(
     DomainCommandInputV1::DeleteReply { actor_user_id, id } => {
       replies::delete_reply(&authorizer, &mut transaction, actor_user_id, id).await?
     }
+    DomainCommandInputV1::AdoptInvitationLink {
+      workspace_id,
+      invite_id,
+      inviter_user_id,
+      expires_at,
+    } => {
+      super::lock_workspace(&mut transaction, &workspace_id).await?;
+      let exists = sqlx::query_scalar::<_, String>("SELECT id FROM workspaces WHERE id=$1 FOR SHARE")
+        .bind(&workspace_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| RuntimeError::database("check invitation migration workspace", error))?;
+      if exists.is_some() {
+        let mut link = crate::runtime::backend_runtime::runtime_state::invite_link::LockedLink::load(
+          pool,
+          &mut transaction,
+          &workspace_id,
+        )
+        .await?;
+        link
+          .adopt(&mut transaction, invite_id, inviter_user_id, expires_at)
+          .await?;
+      }
+      serde_json::json!({"workspaceId":workspace_id})
+    }
+    DomainCommandInputV1::ReadPendingMemberships {
+      actor_user_id,
+      workspace_id,
+      after,
+      limit,
+    } => {
+      super::membership::list(
+        &authorizer,
+        &mut transaction,
+        &actor_user_id,
+        &workspace_id,
+        after,
+        limit,
+      )
+      .await?
+    }
+    DomainCommandInputV1::ReviewedMembership {
+      actor_user_id,
+      workspace_id,
+      change,
+      expected,
+    } => {
+      super::membership::execute(
+        &authorizer,
+        &mut transaction,
+        actor_user_id,
+        workspace_id,
+        change,
+        expected,
+      )
+      .await?
+    }
+    DomainCommandInputV1::WorkspaceInvitationLink {
+      actor_user_id,
+      workspace_id,
+      operation,
+    } => {
+      super::invitation_link::execute(
+        &authorizer,
+        pool,
+        &mut transaction,
+        &actor_user_id,
+        &workspace_id,
+        operation,
+      )
+      .await?
+    }
+    DomainCommandInputV1::ReadDocumentAccess {
+      actor_user_id,
+      workspace_id,
+      doc_id,
+      after,
+      limit,
+    } => {
+      super::document_grants::list(
+        &authorizer,
+        &mut transaction,
+        &actor_user_id,
+        &workspace_id,
+        &doc_id,
+        after,
+        limit,
+      )
+      .await?
+    }
+    DomainCommandInputV1::ReviewedDocumentGrant {
+      actor_user_id,
+      workspace_id,
+      doc_id,
+      change,
+      expected,
+    } => {
+      super::document_grants::change(
+        &authorizer,
+        &mut transaction,
+        &actor_user_id,
+        &workspace_id,
+        &doc_id,
+        change,
+        expected.map(|review| *review),
+      )
+      .await?
+    }
+    DomainCommandInputV1::ReviewedPublication {
+      actor_user_id,
+      workspace_id,
+      doc_id,
+      action,
+      expected,
+    } => {
+      super::reviewed_publication::execute(
+        &authorizer,
+        &mut transaction,
+        &actor_user_id,
+        &workspace_id,
+        &doc_id,
+        action,
+        expected,
+      )
+      .await?
+    }
     DomainCommandInputV1::PublishDoc {
       actor_user_id,
       workspace_id,
@@ -226,7 +385,17 @@ pub(in crate::runtime::backend_runtime) async fn execute(
       .await?
     }
     DomainCommandInputV1::ApplyDocLifecycle { input } => {
-      lifecycle::apply(&authorizer, &mut transaction, input, embedding_schema_ready).await?
+      let workspace_id = input.workspace_id.clone();
+      let result = lifecycle::apply(&authorizer, &mut transaction, input, embedding_schema_ready).await?;
+      if result.get("rootUpdate").is_some() {
+        invalidations.push(InvalidationHintV1::BlobSource {
+          source: SourceIdentity::CurrentDoc {
+            doc_id: workspace_id.clone(),
+            workspace_id,
+          },
+        });
+      }
+      result
     }
     DomainCommandInputV1::AppendRootUpdate {
       actor_user_id,
@@ -248,6 +417,88 @@ pub(in crate::runtime::backend_runtime) async fn execute(
         embedding_schema_ready,
       )
       .await?
+    }
+    DomainCommandInputV1::DocumentCatalog {
+      actor_user_id,
+      workspace_id,
+      after,
+      only,
+      limit,
+    } => {
+      super::catalog::execute(
+        &authorizer,
+        &mut transaction,
+        &actor_user_id,
+        &workspace_id,
+        after,
+        only,
+        limit,
+      )
+      .await?
+    }
+    DomainCommandInputV1::NotificationInbox {
+      actor_user_id,
+      workspace_id,
+      operation,
+    } => super::inbox::execute(&authorizer, &mut transaction, &actor_user_id, &workspace_id, operation).await?,
+    DomainCommandInputV1::NativeMention {
+      actor_user_id,
+      workspace_id,
+      doc_id,
+      operation,
+    } => {
+      let value = super::mentions::execute(
+        &authorizer,
+        &mut transaction,
+        embedding_schema_ready,
+        &actor_user_id,
+        &workspace_id,
+        &doc_id,
+        operation,
+      )
+      .await?;
+      if value.get("update").is_some() {
+        invalidations.push(InvalidationHintV1::BlobSource {
+          source: SourceIdentity::CurrentDoc { workspace_id, doc_id },
+        });
+      }
+      value
+    }
+    DomainCommandInputV1::PageHistory {
+      actor_user_id,
+      workspace_id,
+      doc_id,
+      operation,
+    } => {
+      let value = super::reviewed_history::execute(
+        &authorizer,
+        &mut transaction,
+        embedding_schema_ready,
+        &actor_user_id,
+        &workspace_id,
+        &doc_id,
+        operation,
+      )
+      .await?;
+      if value.get("update").is_some() {
+        // A restore edits existing content only. As for an ordinary edit,
+        // keep active readers subscribed while publishing the update.
+        invalidations.push(InvalidationHintV1::BlobSource {
+          source: SourceIdentity::CurrentDoc {
+            workspace_id: workspace_id.clone(),
+            doc_id,
+          },
+        });
+        if value.get("root").is_some_and(|root| !root.is_null()) {
+          invalidations.push(InvalidationHintV1::BlobSource {
+            source: SourceIdentity::CurrentDoc {
+              workspace_id: workspace_id.clone(),
+              doc_id: workspace_id,
+            },
+          });
+        }
+      }
+      value
     }
     DomainCommandInputV1::RecoverDoc {
       actor_user_id,
@@ -379,6 +630,7 @@ mod tests {
   fn command_wire_and_invalidation_contract_is_complete() {
     let timestamp = "2026-08-30T00:00:00Z";
     let cases = [
+      serde_json::json!({"command":"document_catalog","actorUserId":"actor","workspaceId":"workspace","limit":50}),
       serde_json::json!({"command":"create_comment","actorUserId":"actor","workspaceId":"workspace","docId":"doc","content":{},"docTitle":"title","docMode":"page"}),
       serde_json::json!({"command":"update_comment","actorUserId":"actor","id":"comment","content":{}}),
       serde_json::json!({"command":"resolve_comment","actorUserId":"actor","id":"comment","resolved":true}),

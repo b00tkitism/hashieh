@@ -897,6 +897,70 @@ export const updateWorkspaceCalendarsMutation = {
 }`,
 };
 
+export const workspaceCalendarAvailabilityQuery = {
+  id: 'workspaceCalendarAvailabilityQuery' as const,
+  op: 'workspaceCalendarAvailability',
+  query: `query workspaceCalendarAvailability($workspaceId: String!, $from: DateTime!, $to: DateTime!) {
+  currentUser {
+    id
+  }
+  workspace(id: $workspaceId) {
+    id
+    calendars {
+      id
+      workspaceId
+      enabled
+      items {
+        subscriptionId
+        enabled
+      }
+      events(from: $from, to: $to) {
+        id
+        subscriptionId
+        status
+        startAtUtc
+        endAtUtc
+        originalTimezone
+        allDay
+      }
+    }
+  }
+}`,
+};
+
+export const workspaceCalendarSubscriptionsQuery = {
+  id: 'workspaceCalendarSubscriptionsQuery' as const,
+  op: 'workspaceCalendarSubscriptions',
+  query: `query workspaceCalendarSubscriptions($workspaceId: String!) {
+  currentUser {
+    id
+    calendarAccounts {
+      id
+      status
+      calendars {
+        id
+        accountId
+        displayName
+        timezone
+        enabled
+      }
+    }
+  }
+  workspace(id: $workspaceId) {
+    id
+    calendars {
+      id
+      workspaceId
+      enabled
+      items {
+        subscriptionId
+        enabled
+      }
+    }
+  }
+}`,
+};
+
 export const workspaceCalendarsQuery = {
   id: 'workspaceCalendarsQuery' as const,
   op: 'workspaceCalendars',
@@ -1239,6 +1303,14 @@ export const createCopilotMessageMutation = {
   createCopilotMessage(options: $options)
 }`,
   file: true,
+};
+
+export const withdrawCopilotMessageMutation = {
+  id: 'withdrawCopilotMessageMutation' as const,
+  op: 'withdrawCopilotMessage',
+  query: `mutation withdrawCopilotMessage($sessionId: String!, $messageId: String!) {
+  withdrawCopilotMessage(sessionId: $sessionId, messageId: $messageId)
+}`,
 };
 
 export const copilotQuotaQuery = {

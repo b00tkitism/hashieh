@@ -31,6 +31,9 @@ export const nbstoreHandlers: NativeDBApis = {
   getDocDiff: POOL.getDocDiff.bind(POOL),
   mergeUpdates: async (updates: Uint8Array[]) => POOL.mergeUpdates(updates),
   deleteDoc: POOL.deleteDoc.bind(POOL),
+  ...(POOL.deleteLocalTrash && {
+    deleteLocalTrash: POOL.deleteLocalTrash.bind(POOL),
+  }),
   getDocClocks: POOL.getDocClocks.bind(POOL),
   getDocClock: POOL.getDocClock.bind(POOL),
   getDocIndexedClock: POOL.getDocIndexedClock.bind(POOL),

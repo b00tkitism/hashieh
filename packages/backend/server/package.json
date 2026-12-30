@@ -87,6 +87,7 @@
     "graphql-upload": "^17.0.0",
     "htmlrewriter": "^0.0.12",
     "http-errors": "^2.0.0",
+    "http_ece": "1.2.3",
     "ioredis": "^5.11.1",
     "is-mobile": "^5.0.0",
     "jose": "^6.1.3",

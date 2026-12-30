@@ -1,5 +1,5 @@
 import type { RadioItem } from '@affine/component';
-import { RadioGroup, Switch } from '@affine/component';
+import { Button, RadioGroup, Switch } from '@affine/component';
 import {
   SettingHeader,
   SettingRow,
@@ -8,6 +8,10 @@ import {
 import { LanguageMenu } from '@affine/core/components/affine/language-menu';
 import { TraySettingService } from '@affine/core/modules/editor-setting/services/tray-settings';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
+import {
+  chooseDesktopPage,
+  hasChosenDesktopPage,
+} from '@affine/core/utils/desktop-page';
 import { useI18n } from '@affine/i18n';
 import { useLiveData, useService } from '@toeverything/infra';
 import { useTheme } from 'next-themes';
@@ -172,6 +176,14 @@ export const AppearanceSettings = () => {
         title={t['com.affine.appearanceSettings.title']()}
         subtitle={t['com.affine.appearanceSettings.subtitle']()}
       />
+
+      {BUILD_CONFIG.isWeb && hasChosenDesktopPage() ? (
+        <SettingWrapper>
+          <Button onClick={() => chooseDesktopPage(false)}>
+            {t['com.affine.mobile.setting.desktop-page.back']()}
+          </Button>
+        </SettingWrapper>
+      ) : null}
 
       <SettingWrapper title={t['com.affine.appearanceSettings.theme.title']()}>
         <SettingRow

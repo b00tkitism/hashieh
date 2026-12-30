@@ -20,6 +20,16 @@ export class JournalService extends Service {
 
   allJournalDates$ = this.store.allJournalDates$;
 
+  private readonly templateCopies = new Map<string, Promise<void>>();
+
+  /**
+   * Settles when the template has been copied into a journal created here.
+   * Until then, writing into the note would be lost.
+   */
+  templateCopy(docId: string) {
+    return this.templateCopies.get(docId);
+  }
+
   journalDate$(docId: string) {
     return LiveData.from(this.store.watchDocJournalDate(docId), undefined);
   }
@@ -43,10 +53,11 @@ export class JournalService extends Service {
     return this.store.docsByJournalDate$(date);
   }
 
-  private createJournal(maybeDate: MaybeDate) {
+  private createJournal(maybeDate: MaybeDate, id?: string) {
     const day = dayjs(maybeDate);
     const title = day.format(JOURNAL_DATE_FORMAT);
     const docRecord = this.docsService.createDoc({
+      id,
       title,
     });
     // set created date to match the journal date
@@ -65,27 +76,27 @@ export class JournalService extends Service {
       this.templateDocService.setting.pageTemplateDocId$.value;
     const journalTemplateDocId =
       this.templateDocService.setting.journalTemplateDocId$.value;
-    // if journal template configured
-    if (journalTemplateDocId) {
-      this.docsService
-        .duplicateFromTemplate(journalTemplateDocId, docRecord.id)
-        .catch(console.error);
-    }
-    // journal template not configured, use page template
-    else if (enablePageTemplate && pageTemplateDocId) {
-      this.docsService
-        .duplicateFromTemplate(pageTemplateDocId, docRecord.id)
-        .catch(console.error);
+    // if journal template configured, else the page template if that is on
+    const templateId =
+      journalTemplateDocId || (enablePageTemplate && pageTemplateDocId);
+    if (templateId) {
+      const copy = this.docsService
+        .duplicateFromTemplate(templateId, docRecord.id)
+        .then(() => {})
+        .catch(console.error)
+        .finally(() => this.templateCopies.delete(docRecord.id));
+      this.templateCopies.set(docRecord.id, copy);
     }
     this.setJournalDate(docRecord.id, title);
     return docRecord;
   }
 
-  ensureJournalByDate(maybeDate: MaybeDate) {
+  /** `id` names the note if one has to be created. */
+  ensureJournalByDate(maybeDate: MaybeDate, id?: string) {
     const day = dayjs(maybeDate);
     const title = day.format(JOURNAL_DATE_FORMAT);
     const docs = this.journalsByDate$(title).value;
     if (docs.length) return docs[0];
-    return this.createJournal(maybeDate);
+    return this.createJournal(maybeDate, id);
   }
 }

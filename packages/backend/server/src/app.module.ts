@@ -36,6 +36,10 @@ import { ServerConfigModule, ServerConfigResolverModule } from './core/config';
 import { DocStorageModule } from './core/doc';
 import { DocJobsModule } from './core/doc-jobs';
 import { DocRendererModule } from './core/doc-renderer';
+import { ExtensionIncomingModule } from './core/extensions/record-connection-incoming';
+import { RecordPushModule } from './core/extensions/record-push-api';
+import { ExtensionSubmissionModule } from './core/extensions/submission-api';
+import { ExtensionWorkerModule } from './core/extensions/worker';
 import { FeatureModule } from './core/features';
 import { MailModule, MailWorkerModule } from './core/mail';
 import { MonitorModule } from './core/monitor';
@@ -175,6 +179,7 @@ export function buildAppModule(env: Env) {
     .useIf(() => env.isWorker, BackendRuntimeWorkerModule)
     .useIf(
       () => env.isWorker,
+      ExtensionWorkerModule,
       AuthWorkerModule,
       MailWorkerModule,
       NotificationWorkerModule,
@@ -192,6 +197,7 @@ export function buildAppModule(env: Env) {
     .useIf(() => !workerOnly, FeatureModule, NotificationModule, MailModule)
     // renderer server and front server
     .useIf(() => env.flavors.renderer || env.flavors.front, DocRendererModule)
+    .useIf(() => env.flavors.graphql, ExtensionSubmissionModule, RecordPushModule)
     // sync server and front server
     .useIf(
       () => env.flavors.sync || env.flavors.front,
@@ -206,6 +212,7 @@ export function buildAppModule(env: Env) {
     .useIf(
       () => env.flavors.graphql,
       GqlModule,
+      ExtensionIncomingModule,
       VersionModule,
       StorageApiModule,
       ServerConfigResolverModule,

@@ -6,9 +6,20 @@ import type {
   SerializedXYWH,
   XYWH,
 } from '@blocksuite/global/gfx';
+import type { Store } from '@blocksuite/store';
 
 import type { EditorHost } from '../../view/element/lit-host.js';
+import type { GfxBlockElementModel } from './gfx-block-model.js';
 import type { GfxGroupModel, GfxModel } from './model.js';
+
+/**
+ * The block with this ID, or null while its plugin is absent. Then nobody knows
+ * its place on the canvas, although a group or connector can refer to it.
+ */
+export function getGfxBlockById(store: Store, id: string) {
+  const model = store.getModelById<GfxBlockElementModel>(id);
+  return model?.isUnknown ? null : model;
+}
 
 /**
  * The methods that a graphic element should implement.

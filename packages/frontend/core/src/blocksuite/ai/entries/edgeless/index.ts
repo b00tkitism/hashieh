@@ -7,10 +7,9 @@ import {
 import { html } from 'lit';
 
 import type { AIItemGroupConfig } from '../../components/ai-item/types';
-import { AIAppEvents } from '../../provider';
+import { continuePanelInChat } from '../../provider/continue-in-chat';
 import { getAIPanelWidget } from '../../utils/ai-widgets';
 import { getEdgelessCopilotWidget } from '../../utils/edgeless';
-import { extractSelectedContent } from '../../utils/extract';
 import type { EdgelessCopilotWidget } from '../../widgets/edgeless-copilot';
 import { EdgelessCopilotToolbarEntry } from '../../widgets/edgeless-copilot-panel/toolbar-entry';
 import { edgelessAIGroups } from './actions-config';
@@ -53,26 +52,7 @@ export function edgelessToolbarAIEntryConfig(): ToolbarModuleConfig {
             const aiPanel = getAIPanelWidget(host);
             if (aiPanel.config) {
               aiPanel.config.generateAnswer = ({ finish, input }) => {
-                finish('success');
-                aiPanel.hide();
-                extractSelectedContent(host)
-                  .then(context => {
-                    if (context?.attachments?.length || context?.docs?.length) {
-                      AIAppEvents.requestOpenWithChat.next({
-                        input,
-                        host,
-                        context,
-                        autoSelect: true,
-                      });
-                    } else {
-                      AIAppEvents.requestSendWithChat.next({
-                        input,
-                        context,
-                        host,
-                      });
-                    }
-                  })
-                  .catch(console.error);
+                continuePanelInChat(aiPanel, 'auto', { host, input }, finish);
               };
               aiPanel.config.inputCallback = text => {
                 const copilotWidget = getEdgelessCopilotWidget(host);

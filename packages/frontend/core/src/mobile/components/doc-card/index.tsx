@@ -83,7 +83,9 @@ export const DocCard = forwardRef<HTMLAnchorElement, DocCardProps>(
         {...attrs}
       >
         <header className={styles.head} data-testid="doc-card-header">
-          <h3 className={styles.title}>{title}</h3>
+          <h3 dir="auto" className={clsx(styles.title, 'text-line')}>
+            {title}
+          </h3>
           <IconButton
             aria-label="favorite"
             icon={
@@ -91,7 +93,7 @@ export const DocCard = forwardRef<HTMLAnchorElement, DocCardProps>(
             }
           />
         </header>
-        <main className={styles.content} style={contentStyle}>
+        <main dir="auto" className={styles.content} style={contentStyle}>
           <PagePreview
             fallback={
               <>

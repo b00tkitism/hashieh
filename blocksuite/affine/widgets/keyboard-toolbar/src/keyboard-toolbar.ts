@@ -7,6 +7,7 @@ import {
   PropTypes,
   requiredProperties,
   ShadowlessElement,
+  TextSelection,
 } from '@blocksuite/std';
 import { RANGE_SYNC_EXCLUDE_ATTR } from '@blocksuite/std/inline';
 import { effect, type Signal, signal } from '@preact/signals-core';
@@ -61,6 +62,14 @@ export class AffineKeyboardToolbar extends SignalWatcher(
       }px`;
     }
     return this.keyboard.appTabSafeArea$.value;
+  }
+
+  private get panelPadding() {
+    // The page ends above the keyboard, and the app tabs are hidden.
+    const { visible$, height$, appTabSafeArea$ } = this.keyboard;
+    return visible$.value && height$.value === 0
+      ? '0px'
+      : appTabSafeArea$.value;
   }
 
   /**
@@ -131,10 +140,22 @@ export class AffineKeyboardToolbar extends SignalWatcher(
         if (!block) return;
 
         const { y: y1 } = this.getBoundingClientRect();
-        const { bottom: y2 } = block.getBoundingClientRect();
+        // A single paragraph or code block can be taller than the screen.
+        // Keep the selected text above the keyboard, even in a long block.
+        const selection = this.std.selection.find(TextSelection);
+        const range =
+          selection &&
+          !selection.to &&
+          selection.from.blockId === selectedModels[0].id
+            ? this.std.range.textSelectionToRange(selection)
+            : null;
+        const text = range?.getBoundingClientRect();
+        const y2 = text?.height
+          ? text.bottom
+          : block.getBoundingClientRect().bottom;
         const gap = 8;
 
-        if (y2 < y1 + gap) return;
+        if (y2 <= y1 - gap) return;
 
         scrollTo({
           top: window.scrollY + y2 - y1 + gap,
@@ -376,7 +397,7 @@ export class AffineKeyboardToolbar extends SignalWatcher(
         .context=${this._context}
         style=${styleMap({
           height: this.panelHeight,
-          paddingBottom: this.keyboard.appTabSafeArea$.value,
+          paddingBottom: this.panelPadding,
         })}
       ></affine-keyboard-tool-panel>
     `;
