@@ -1,0 +1,744 @@
+name: Extension host
+on:
+  pull_request:
+  push:
+    branches:
+      - 'ext-sdk-*'
+      - 'ext-upgrade-*'
+  schedule:
+    - cron: '21 2 * * *'
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: Optional upstream branch or refs/tags/<name> to test in isolation
+        type: string
+permissions:
+  contents: read
+# Catalog, SDK and recovery fixtures exercise the opt-in development build.
+# The separate deployment job tests the settings-free production clients.
+env:
+  AFFINE_DEVELOPMENT_PLUGINS: 'true'
+jobs:
+  upstream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      target: ${{ steps.replay.outputs.target }}
+      tree: ${{ steps.replay.outputs.tree }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -B packages/frontend/plugin-host/test/test_upgrade.py
+      - run: python3 -B tools/brand/test_brand.py
+      # If a person has to decide, upgrade.py names the files in an annotation.
+      # It uses the decisions saved in packages/frontend/plugin-host/upgrades.
+      - name: Pin upstream and move the host, seams and distribution to it
+        id: replay
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          TARGET: ${{ inputs.upstream || (github.event_name == 'schedule' && 'canary') || '' }}
+        run: |
+          python3 -B packages/frontend/plugin-host/upgrade.py "${TARGET:---current-base}" | tee "$RUNNER_TEMP/upgrade.log"
+          tail -1 "$RUNNER_TEMP/upgrade.log" | jq -er '"target=\(.target)\ntree=\(.tree)"' >> "$GITHUB_OUTPUT"
+  contract:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - *checkout
+      - &rehearse
+        name: Rehearse the fork's commits on upstream
+        if: github.event_name == 'schedule' || inputs.upstream
+        env:
+          TARGET: ${{ needs.upstream.outputs.target }}
+          TREE: ${{ needs.upstream.outputs.tree }}
+        run: |
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ && "$TREE" =~ ^[0-9a-f]{40}$ ]]
+          python3 -B packages/frontend/plugin-host/upgrade.py "$TARGET" --branch ext-upgrade-ci
+          test "$(git rev-parse 'ext-upgrade-ci^{tree}')" = "$TREE"
+          git switch --detach ext-upgrade-ci
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: true
+      - run: yarn workspace @affine-ext/host test
+      - name: Verify the indexer with and without plugins
+        env:
+          BUILD_TYPE: canary
+        run: |
+          for enabled in true false; do
+            AFFINE_ENABLE_PLUGINS=$enabled yarn vitest run packages/common/nbstore/src/__tests__/{sync,cloud-blob}.spec.ts --maxWorkers=1 --retry=0
+          done
+      - run: yarn vitest run packages/frontend/apps/mobile-shared/src/auth/auth.spec.ts
+      - run: yarn vitest run blocksuite/affine/shared/src/__tests__/utils/file.native-image-picker.unit.spec.ts --retry=0
+      - &install-browsers
+        name: Install Playwright browsers and system dependencies
+        run: |
+          browsers=(chromium)
+          if [[ "$GITHUB_JOB" != web-regressions ]]; then
+            browsers+=(webkit)
+          fi
+          if ! yarn playwright install --with-deps "${browsers[@]}"; then
+            echo "::warning::Browser installation failed; retrying once"
+            yarn playwright install --with-deps "${browsers[@]}"
+          fi
+      - name: Check that the disabled web build never discovers plugins
+        env:
+          AFFINE_ENABLE_PLUGINS: 'false'
+        run: |
+          yarn affine @affine/web build
+          node packages/frontend/plugin-host/test/e2e.mjs --disabled
+      - run: yarn affine @affine/web build
+      - name: Exercise the web host with the development catalog
+        shell: bash
+        run: |
+          node packages/frontend/plugin-host/test/e2e.mjs 2>&1 | tee "$RUNNER_TEMP/host-web.log"
+      - name: Retain the web host failure for diagnosis
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: host-web-failure
+          path: ${{ runner.temp }}/host-web.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - run: node packages/frontend/plugin-host/test/transfer.mjs
+      # Fails if 7 plugins cost more than the limits in the script.
+      - name: Measure what enabled plugins cost at start, idle and in memory
+        env:
+          AFFINE_PERF_REPORT: ${{ runner.temp }}/plugin-perf.json
+        run: node packages/frontend/plugin-host/test/perf.mjs
+      - name: Retain the plugin measurements
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: plugin-perf
+          path: ${{ runner.temp }}/plugin-perf.json
+          if-no-files-found: ignore
+          retention-days: 30
+      # Fails if reading 10,000 notes, or editing one with 10,000 blocks, costs
+      # more than the limits in the script.
+      - name: Measure plugins on large workspaces
+        env:
+          AFFINE_SCALE_REPORT: ${{ runner.temp }}/plugin-scale.json
+        run: node packages/frontend/plugin-host/test/scale.mjs
+      - name: Retain the measurements of large workspaces
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: plugin-scale
+          path: ${{ runner.temp }}/plugin-scale.json
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgtk-3-0t64 libasound2-dev libxdo-dev libxcb1-dev libxrandr-dev libx11-dev libxtst-dev libxfixes-dev libssl-dev libclang-dev protobuf-compiler
+          sudo apt-get install -y --no-install-recommends dbus-daemon gnome-keyring gir1.2-secret-1 python3-dbus python3-gi python3-cryptography
+          rustup show
+      - name: Verify Linux notification activation on a private session bus
+        working-directory: packages/frontend/plugin-host
+        run: timeout 180 /usr/bin/python3 -I test/record-push-linux.py
+      - name: Check Electron startup under Xvfb
+        run: |
+          electron="$(node -p "require('node:fs').realpathSync(require('electron'))")"
+          test -x "$electron"
+          # Ubuntu 24.04 restricts user namespaces. Allow Chromium's sandbox
+          # for this runner's Electron binary only, including the desktop suite.
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]]; then
+            sudo apparmor_parser -r <<PROFILE
+          abi <abi/4.0>,
+          profile betteraffine-electron "$electron" flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+          fi
+          xvfb-run -a "$electron" --version
+      # These need no build, and one failure is not to hide the other.
+      - name: Send a plugin's requests from a real desktop client
+        run: xvfb-run -a node packages/frontend/plugin-host/test/desktop-net.mjs
+      - name: Recover a real desktop client from plugins that break it
+        if: '!cancelled()'
+        run: xvfb-run -a node packages/frontend/plugin-host/test/recovery-desktop.mjs
+      - run: yarn workspace @affine/native build:debug
+      # Workspace backup tests open a real SQLite database through this binding.
+      - name: Test desktop workspace backups
+        run: yarn vitest run packages/frontend/apps/electron/test/dialog/workspace-backups.spec.ts --retry=0
+      # Pull requests get these with all of AFFiNE's Rust tests.
+      - name: Test how the desktop client stores notes
+        if: github.event_name != 'pull_request'
+        run: |
+          cargo test -p affine_nbstore --features use-as-lib --no-fail-fast
+          cargo test -p affine_native --features affine_nbstore/use-as-lib --no-fail-fast
+      - name: Rebuild over legacy desktop outputs
+        env:
+          AFFINE_ENABLE_PLUGIN_NODE: 'true'
+          AFFINE_PLUGIN_CATALOG: ${{ runner.temp }}/obsolete-catalog
+        run: |
+          app=packages/frontend/apps/electron
+          mkdir -p "$app/dist" "$app/bundled-plugins"
+          touch "$app/dist/plugin-runner.js" "$app/dist/plugin-runner.js.map"
+          touch "$app/bundled-plugins/affine-plugin.json"
+          yarn workspace @affine/electron build:dev
+          yarn affine @affine/electron-renderer build
+      - name: Verify desktop development catalog and renderer integration
+        run: |
+          test ! -e packages/frontend/apps/electron/dist/plugin-runner.js
+          test ! -e packages/frontend/apps/electron/dist/plugin-runner.js.map
+          test ! -e packages/frontend/apps/electron/bundled-plugins
+          test ! -e packages/frontend/apps/electron/resources/web-static
+          xvfb-run -a node packages/frontend/plugin-host/test/e2e.mjs --desktop
+      - run: SKIP_WEB_BUILD=1 yarn workspace @affine/electron generate-assets
+      - name: Run desktop regressions with a disposable profile
+        id: desktop
+        shell: bash
+        run: |
+          # Runner temp is cleaned after the job. Electron helpers may still be
+          # writing the profile when Playwright exits.
+          profile="$(mktemp -d "$RUNNER_TEMP/home.XXXXXXXX")"
+          HOME="$profile" XDG_CONFIG_HOME="$profile" XDG_DATA_HOME="$profile" XDG_CACHE_HOME="$profile" \
+            xvfb-run -a node node_modules/@playwright/test/cli.js test \
+            --config tests/affine-desktop/playwright.config.ts --workers=1 --retries=1 --timeout=100000 \
+            --reporter=list,github --output="$RUNNER_TEMP/desktop-results" 2>&1 | tee "$RUNNER_TEMP/desktop.log"
+      - name: Retain desktop output and traces on failure
+        if: failure() && steps.desktop.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: desktop-failures
+          path: |
+            ${{ runner.temp }}/desktop.log
+            ${{ runner.temp }}/desktop-results
+          retention-days: 7
+  android-record-push:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare the disposable Android test device
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl python3-cryptography
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Verify native notification delivery with the editor process closed
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: hashieh_push_36
+          emulator-port: 5554
+          disable-animations: true
+          script: ADB="$ANDROID_HOME/platform-tools/adb" ANDROID_SERIAL=emulator-5554 timeout 900 /usr/bin/python3 -I packages/frontend/plugin-host/test/record-push-android.py hashieh_push_36
+  mobile-and-sdk:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+      EXTENSIONS_REPO: &sdk-repo ${{ vars.EXTENSIONS_REPOSITORY || (github.repository == 'b00tkitism/hashieh' && 'b00tkitism/hashieh-extensions') || '' }}
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      # The SDK upgrade reads declarations emitted by the root project build.
+      - run: yarn typecheck
+      - run: yarn workspace @affine-ext/host typecheck
+      - *install-browsers
+      - &checkout-sdk
+        uses: actions/checkout@v7
+        if: env.EXTENSIONS_REPO != ''
+        with:
+          repository: ${{ env.EXTENSIONS_REPO }}
+          ref: ${{ vars.EXTENSIONS_REF || (env.EXTENSIONS_REPO == 'b00tkitism/hashieh-extensions' && '29d6eaa13311f03933031ba7996b549ee6707198') || '' }}
+          path: extensions
+          persist-credentials: false
+      - name: Check plugins against this exact build
+        if: env.EXTENSIONS_REPO != ''
+        working-directory: extensions
+        run: |
+          npm ci
+          node ../packages/frontend/plugin-host/test/sdk-contract.mjs .
+          node ../tools/extensions/conformance.mjs . --mutations
+          npm run test:host -- ..
+          npm run test:kit -- ..
+          npm run test:kit:packed -- ..
+          npm run --if-present test:interop -- .. --kit
+          npm run --if-present test:cli -- ..
+          npm run test:ai -- ..
+          if test -f test/integration/record-push-worker.mjs; then
+            QA_DISPOSABLE=1 node test/integration/record-push-worker.mjs ..
+          fi
+          node test/integration/record-cache-browser.mjs ..
+          node test/integration/record-cache-deployment.mjs ..
+          npm run upgrade -- ..
+          git diff --exit-code HEAD
+          npm run typecheck
+          npm test
+          npm run market:build
+          node test/integration/ai.mjs .. --packed
+          node --test marketplace/test/*.test.mjs
+      - name: Exercise independently packed SDK tools in both browser engines
+        if: env.EXTENSIONS_REPO != ''
+        run: |
+          yarn affine @affine/web build
+          npm --prefix extensions run test:native -- ..
+          npm --prefix extensions run test:native -- .. --webkit
+          npm --prefix extensions run --if-present test:access -- ..
+          npm --prefix extensions run --if-present test:access -- .. --webkit --fa
+          node extensions/test/integration/access.mjs . --record-review-followup-only --raised-record-quotas
+          node extensions/test/integration/access.mjs . --record-scope-followup-only --webkit --fa
+          npm --prefix extensions run --if-present test:shared -- ..
+      - name: Build mobile assets without embedding a catalog
+        env:
+          AFFINE_PLUGIN_CATALOG: ${{ github.workspace }}/extensions/catalog
+        run: |
+          for app in mobile ios android; do
+            yarn affine "@affine/$app" build
+            test ! -e "packages/frontend/apps/$app/dist/affine-plugins"
+            test ! -e "packages/frontend/apps/$app/dist/plugins/index.json"
+          done
+      - name: Check mobile web in Chromium
+        shell: bash
+        run: |
+          if ! node packages/frontend/plugin-host/test/mobile.mjs 2>&1 | tee "$RUNNER_TEMP/mobile-chromium.log"; then
+            node -e '
+              const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+              const at = lines.findIndex(line => /AssertionError|TimeoutError|Error:|^\s*at\s/.test(line));
+              const text = (at < 0 ? lines.slice(-40) : lines.slice(Math.max(0, at - 5), at + 35))
+                .join("\n")
+                .slice(0, 3500)
+                .replaceAll("%", "%25")
+                .replaceAll("\r", "%0D")
+                .replaceAll("\n", "%0A");
+              console.log(`::error title=mobile.mjs (chromium)::${text}`);
+            ' "$RUNNER_TEMP/mobile-chromium.log"
+            exit 1
+          fi
+      - name: Check mobile web in WebKit
+        shell: bash
+        run: |
+          if ! node packages/frontend/plugin-host/test/mobile.mjs --webkit 2>&1 | tee "$RUNNER_TEMP/mobile-webkit.log"; then
+            node -e '
+              const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+              const at = lines.findIndex(line => /AssertionError|TimeoutError|Error:|^\s*at\s/.test(line));
+              const text = (at < 0 ? lines.slice(-40) : lines.slice(Math.max(0, at - 5), at + 35))
+                .join("\n")
+                .slice(0, 3500)
+                .replaceAll("%", "%25")
+                .replaceAll("\r", "%0D")
+                .replaceAll("\n", "%0A");
+              console.log(`::error title=mobile.mjs (webkit)::${text}`);
+            ' "$RUNNER_TEMP/mobile-webkit.log"
+            exit 1
+          fi
+      - run: node packages/frontend/plugin-host/test/views.mjs --mobile
+      - run: node packages/frontend/plugin-host/test/views.mjs --mobile --webkit
+      - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile
+      - run: node packages/frontend/plugin-host/test/lost-files.mjs --mobile --webkit
+      - name: Check mobile workspace access with the public SDK
+        if: env.EXTENSIONS_REPO != ''
+        run: |
+          npm --prefix extensions run --if-present test:access -- .. --mobile --fa
+          npm --prefix extensions run --if-present test:access -- .. --webkit --mobile
+      - name: Use the shared libraries and services in the mobile app
+        if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions run --if-present test:shared -- .. --mobile
+      - run: node packages/frontend/plugin-host/test/catalog-ui.mjs --mobile --webkit
+      - run: node packages/frontend/plugin-host/test/local-suite.mjs --mobile --project="Mobile Chrome" --workers=1 --reporter=list,github
+      - run: yarn workspace @affine/android cap copy android
+      - run: yarn workspace @affine/ios cap copy ios
+      - name: Verify native copies contain no plugins
+        working-directory: packages/frontend/apps
+        run: |
+          for app in android/App/app/src/main/assets/public ios/App/App/public; do
+            test -s "$app/index.html"
+            test ! -e "$app/affine-plugins"
+            test -z "$(find "$app" -name affine-plugin.json -print -quit)"
+          done
+  deployment:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      AFFINE_DEVELOPMENT_PLUGINS: 'false'
+      BUILD_TYPE: stable
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+      EXTENSIONS_REPO: *sdk-repo
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - run: node --test tools/extensions/deployment-pack.test.mjs
+      - *checkout-sdk
+      - name: Build the selected deployment catalog
+        if: env.EXTENSIONS_REPO != ''
+        working-directory: extensions
+        run: |
+          npm ci
+          npm run market:build
+      - name: Build and verify all deployment clients
+        if: env.EXTENSIONS_REPO != ''
+        env:
+          AFFINE_DEPLOYMENT_PLUGINS: ${{ github.workspace }}/extensions/marketplace/catalog
+        run: |
+          apps=packages/frontend/apps
+          for app in web mobile android ios electron-renderer; do
+            yarn affine "@affine/$app" build
+            test -s "$apps/$app/dist/index.html"
+          done
+          yarn workspace @affine/android cap copy android
+          yarn workspace @affine/ios cap copy ios
+          node tools/extensions/verify-deployment.mjs "$AFFINE_DEPLOYMENT_PLUGINS" \
+            "$apps"/{web,mobile,android,ios,electron-renderer}/dist \
+            "$apps/android/App/app/src/main/assets/public" "$apps/ios/App/App/public"
+      - *install-browsers
+      - name: Verify startup, access controls, safe mode and recovery with the shipped bytes
+        if: env.EXTENSIONS_REPO != ''
+        run: |
+          smoke=tools/extensions/test-deployment.mjs
+          catalog=extensions/marketplace/catalog
+          node "$smoke" "$catalog"
+          node "$smoke" "$catalog" --webkit
+          node "$smoke" "$catalog" --mobile
+          node "$smoke" "$catalog" --mobile --webkit
+      - uses: actions/setup-java@v5
+        if: env.EXTENSIONS_REPO != ''
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check packaged Android assets and native login metadata
+        if: env.EXTENSIONS_REPO != ''
+        env:
+          AFFINE_ANDROID_NATIVE_TARGET: x86_64
+          AFFINE_ANDROID_CARGO_PROFILE: debug
+          ANDROID_NDK_VERSION: '27.0.12077973'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_BUILD_JOBS: '2'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends acl
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          rustup target add x86_64-linux-android
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ANDROID_NDK_VERSION" 'platforms;android-36' 'build-tools;36.0.0'
+          yarn workspace @affine/android cap sync android
+          cd packages/frontend/apps/android/App
+          bash gradlew --no-daemon --max-workers=2 :app:assembleStableDebug :app:assembleStableDebugAndroidTest \
+            :app:testStableDebugUnitTest --tests app.affine.pro.plugin.RecordLoginTest
+          app=(app/build/outputs/apk/stable/debug/*.apk)
+          tests=(app/build/outputs/apk/androidTest/stable/debug/*.apk)
+          test "${#app[@]}" = 1
+          test "${#tests[@]}" = 1
+          test -s "${app[0]}"
+          test -s "${tests[0]}"
+          echo "APP_APK=$PWD/${app[0]}" >> "$GITHUB_ENV"
+          echo "TEST_APK=$PWD/${tests[0]}" >> "$GITHUB_ENV"
+          unzip -q "${app[0]}" 'assets/public/*' -d "$RUNNER_TEMP/renderer"
+          cd "$GITHUB_WORKSPACE"
+          node tools/extensions/verify-deployment.mjs extensions/marketplace/catalog "$RUNNER_TEMP/renderer/assets/public"
+      - name: Verify offline authorization with Android Keystore and the app's login broker
+        if: env.EXTENSIONS_REPO != ''
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: hashieh_broker_36
+          emulator-port: 5554
+          disable-animations: true
+          script: |
+            adb -s emulator-5554 install -t "$APP_APK"
+            adb -s emulator-5554 install -t "$TEST_APK"
+            adb -s emulator-5554 shell am instrument -w -e class app.affine.pro.plugin.AuthSessionBrokerTest#offlineRecordAuthorizationUsesTheSameUnexpiredLoginWithoutRefreshing ir.abnoos.betteraffine.test/androidx.test.runner.AndroidJUnitRunner > "$RUNNER_TEMP/broker-result"
+            cat "$RUNNER_TEMP/broker-result"
+            grep -Fq 'OK (1 test)' "$RUNNER_TEMP/broker-result"
+  # What needs no built app.
+  parts:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      EXTENSIONS_REPO: *sdk-repo
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - *install-browsers
+      - *checkout-sdk
+      - if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions ci
+      # Pull requests get all of AFFiNE's own specs. For a push, run those that
+      # the fork changed or added, whatever they are called.
+      - name: Run the fork's specs
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          TARGET: ${{ needs.upstream.outputs.target }}
+        run: |
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          specs() { git diff --relative --name-only --diff-filter=d "$TARGET" HEAD -- "$@" | grep -E '\.spec\.tsx?$'; }
+          # The contract job runs the backup suite after building @affine/native.
+          specs packages blocksuite |
+            grep -vE '^(packages/backend/server|blocksuite/integration-test)/' |
+            grep -vxF 'packages/frontend/apps/electron/test/dialog/workspace-backups.spec.ts' > "$RUNNER_TEMP/fork-specs"
+          mapfile -t files < "$RUNNER_TEMP/fork-specs"
+          failed=0
+          yarn vitest run "${files[@]}" || failed=1
+          cd blocksuite/integration-test
+          specs . > "$RUNNER_TEMP/editor-specs"
+          mapfile -t files < "$RUNNER_TEMP/editor-specs"
+          yarn vitest run --browser chromium "${files[@]}" || failed=1
+          exit "$failed"
+      # One failure below is not to hide the others.
+      - name: Check the browser profiles of the test kit
+        if: "!cancelled() && env.EXTENSIONS_REPO != ''"
+        shell: bash
+        run: |
+          if ! env -u CHROME_BIN npm --prefix extensions run --if-present test:kit:browser -- .. 2>&1 | tee "$RUNNER_TEMP/kit-browser.log"; then
+            node -e '
+              const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n");
+              const at = lines.findIndex(line => /^not ok\b|^\s*err:|\bAssertionError\b|\b[1-9]\d* differences\b/.test(line));
+              const text = (at < 0 ? lines.slice(-40) : lines.slice(Math.max(0, at - 2), at + 40))
+                .join("\n")
+                .slice(0, 3500)
+                .replaceAll("%", "%25")
+                .replaceAll("\r", "%0D")
+                .replaceAll("\n", "%0A");
+              console.log(`::error title=test:kit:browser::${text}`);
+            ' "$RUNNER_TEMP/kit-browser.log"
+            exit 1
+          fi
+      - name: Build and test the examples
+        if: "!cancelled() && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:examples -- ..
+      - name: Build and test a plugin from each template
+        if: "!cancelled() && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:templates -- ..
+  # browsers.mjs shares its list out over these jobs, whose number it gets from
+  # here. So no test and no part of one is left out if either of them changes.
+  plugin-browsers:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      EXTENSIONS_REPO: *sdk-repo
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - *install-browsers
+      - *checkout-sdk
+      - if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions ci
+      - name: Run a share of the plugin host's tests in Chromium and WebKit
+        env:
+          INDEX: ${{ strategy.job-index }}
+          TOTAL: ${{ strategy.job-total }}
+        run: |
+          sdk=()
+          if [[ -n "$EXTENSIONS_REPO" ]]; then
+            sdk=("--sdk=$PWD/extensions")
+          fi
+          node packages/frontend/plugin-host/test/browsers.mjs --both --part="$((INDEX + 1))/$TOTAL" "${sdk[@]}"
+  plugin-app:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+      EXTENSIONS_REPO: *sdk-repo
+      ENGINE: ${{ matrix.engine == 'webkit' && '--webkit' || '' }}
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - *install-browsers
+      - *checkout-sdk
+      - if: env.EXTENSIONS_REPO != ''
+        run: npm --prefix extensions ci
+      # One failure below is not to hide the others.
+      - id: web
+        run: yarn affine @affine/web build
+      - if: "!cancelled() && steps.web.outcome == 'success'"
+        run: node packages/frontend/plugin-host/test/catalog-ui.mjs $ENGINE
+      - if: "!cancelled() && steps.web.outcome == 'success'"
+        run: node packages/frontend/plugin-host/test/views.mjs $ENGINE
+      - if: "!cancelled() && steps.web.outcome == 'success'"
+        run: node packages/frontend/plugin-host/test/lost-files.mjs $ENGINE
+      - name: Break a provider while its real consumers run
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:interop -- .. --browser $ENGINE
+      - name: Draw the examples in the app
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
+        run: npm --prefix extensions run --if-present test:examples:browser -- .. $ENGINE
+      - name: Open plugins in the sidebar
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != ''"
+        run: |
+          npm --prefix extensions run market:build
+          npm --prefix extensions run --if-present test:sidebar -- .. $ENGINE
+      - name: Run every demo of the showcase
+        if: "!cancelled() && steps.web.outcome == 'success' && env.EXTENSIONS_REPO != '' && matrix.engine == 'chromium'"
+        run: node extensions/test/integration/showcase.mjs .
+  # Pull requests get AFFiNE's own server and Rust tests. For a push, run those
+  # of the server that the fork changed or added, whatever they are called.
+  server:
+    needs: upstream
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://affine:affine@localhost:5432/affine
+      REDIS_SERVER_HOST: localhost
+      INVALIDATION_REDIS_URL: redis://localhost:6379/
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: affine
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          extra-flags: workspaces focus @affine/monorepo @affine/server
+          electron-install: false
+          full-cache: true
+      - uses: ./.github/actions/build-rust
+        with:
+          target: x86_64-unknown-linux-gnu
+          package: '@affine/server-native'
+          no-build: 'true'
+          cache-key: test-debug
+      - run: yarn workspace @affine/server-native build:debug
+      - uses: ./.github/actions/server-test-env
+      - name: Run the fork's server tests
+        shell: bash
+        env:
+          TARGET: ${{ needs.upstream.outputs.target }}
+        run: |
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          {
+            git diff --relative=packages/backend/server --name-only --diff-filter=d "$TARGET" HEAD -- \
+              packages/backend/server/src/__tests__ \
+              packages/backend/server/src/core/extensions/__tests__ \
+              packages/backend/server/src/core/realtime/__tests__ |
+              grep -E '\.(spec|e2e)\.ts$' || true
+          } > "$RUNNER_TEMP/tests"
+          # ava runs the folder e2e only in this mode, and nothing else in it.
+          mapfile -t requests < <(grep '^src/__tests__/e2e/' "$RUNNER_TEMP/tests" || true)
+          mapfile -t others < <(grep -v '^src/__tests__/e2e/' "$RUNNER_TEMP/tests" || true)
+          if ((${#requests[@]} + ${#others[@]})); then
+            printf '%s\n' "${requests[@]}" "${others[@]}"
+          fi
+          failed=0
+          if ((${#requests[@]})); then
+            yarn affine @affine/server e2e --timeout=5m "${requests[@]}" || failed=1
+          fi
+          if ((${#others[@]})); then
+            yarn affine @affine/server test --timeout=5m "${others[@]}" || failed=1
+          fi
+          exit "$failed"
+      # The AFFiNE CLI starts scripts through a shell. Pass the quoted AVA
+      # filters directly so multi-word names stay in a single argument.
+      - name: Exercise large scope memberships and concurrent quota changes
+        working-directory: packages/backend/server
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/tools/cli/register.js
+          QA_RECORD_SCOPE_CAPACITY: '1'
+          AFFINE_RECORD_QUOTAS: '{"scopes":512,"bindingsPerScope":1024,"scopeBindings":4096}'
+        run: |
+          ../../../node_modules/.bin/ava --serial --timeout=8m src/__tests__/sync/gateway.spec.ts \
+            --match='scope administration Y06 scale*'
+      - name: Exercise raised storage, attachment, retention and scheduling limits
+        working-directory: packages/backend/server
+        env:
+          NODE_OPTIONS: --import=${{ github.workspace }}/tools/cli/register.js
+          QA_RECORD_CAPACITY: '1'
+          AFFINE_RECORD_QUOTAS: '{"rows":50000,"rowBytes":100663296,"fileSize":8388608,"schedules":160,"workspaceSchedules":130,"jobsPerDay":4096,"workspaceJobsPerDay":2050,"historyDays":90}'
+        run: |
+          ../../../node_modules/.bin/ava --serial --timeout=8m src/__tests__/sync/gateway.spec.ts \
+            --match='record capacity*' --match='record retention Y05*'
+      # One failure is not to hide the other.
+      - name: Run the Rust tests of the server
+        if: '!cancelled()'
+        run: cargo test -p affine_server_native --no-fail-fast -- --test-threads=1
+  web-regressions:
+    needs: upstream
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    env:
+      NODE_OPTIONS: --max-old-space-size=12288
+      PUBLIC_PATH: /
+    steps:
+      - *checkout
+      - *rehearse
+      - uses: ./.github/actions/setup-node
+        with:
+          electron-install: false
+      - *install-browsers
+      - run: yarn affine @affine/web build
+      - id: suite
+        continue-on-error: true
+        run: node packages/frontend/plugin-host/test/local-suite.mjs --shard=${{ matrix.shard }}/2 --reporter=list,github
+      # Many of these tests press the next key before the app is ready. In a
+      # slower browser they wait longer, so only a second failure counts.
+      - name: Repeat in a slower browser what failed
+        if: steps.suite.outcome == 'failure'
+        env:
+          CPU_THROTTLE: '4'
+        run: node packages/frontend/plugin-host/test/local-suite.mjs --last-failed --timeout=240000 --reporter=list,github
