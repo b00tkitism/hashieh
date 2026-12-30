@@ -1,4 +1,4 @@
 #!/bin/sh
 set -e
 
-rm /usr/share/metainfo/affine.metainfo.xml
+rm -f "/usr/share/metainfo/${DPKG_MAINTSCRIPT_PACKAGE}.metainfo.xml"

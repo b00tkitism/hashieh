@@ -29,15 +29,17 @@ class AFFiNEApp : Application() {
         // init logger
         if (BuildConfig.DEBUG) {
             Timber.plant(AffineDebugTree())
-        } else {
+        } else if (BuildConfig.FIREBASE_ENABLED) {
             Timber.plant(CrashlyticsTree(), FileTree(applicationContext))
         }
         Timber.i("Application started.")
         // init capacitor config
         CapacitorConfig.init(baseContext)
         // init crashlytics
-        Firebase.crashlytics.setCustomKeys {
-            key("affine_version", CapacitorConfig.getAffineVersion())
+        if (BuildConfig.FIREBASE_ENABLED) {
+            Firebase.crashlytics.setCustomKeys {
+                key("affine_version", CapacitorConfig.getAffineVersion())
+            }
         }
     }
 

@@ -1,5 +1,4 @@
 #!/bin/sh
 set -e
 
-BUILD_TYPE=$(ls /usr/lib | grep '^affine')
-install -Dm0644 /usr/lib/${BUILD_TYPE}/resources/affine.metainfo.xml /usr/share/metainfo/affine.metainfo.xml
+install -Dm0644 "/usr/lib/${DPKG_MAINTSCRIPT_PACKAGE}/resources/affine.metainfo.xml" "/usr/share/metainfo/${DPKG_MAINTSCRIPT_PACKAGE}.metainfo.xml"
