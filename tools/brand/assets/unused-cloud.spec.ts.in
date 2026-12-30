@@ -1,0 +1,189 @@
+// @vitest-environment happy-dom
+import { ServerDeploymentType } from '@affine/graphql';
+import { Framework, LiveData, MemoryMemento } from '@toeverything/infra';
+import { Observable } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+import { GlobalDialogService } from '../dialogs';
+import { GlobalContextService } from '../global-context';
+import { ApplicationFocused } from '../lifecycle';
+import {
+  GlobalCache,
+  GlobalState,
+  GlobalStateService,
+  NbstoreService,
+} from '../storage';
+import { UrlService } from '../url';
+import { configureCloudModule } from './index';
+import { AuthService } from './services/auth';
+import { GraphQLService } from './services/graphql';
+import { ServersService } from './services/servers';
+import { preferredServer, setCloudSignIn } from './unused-cloud';
+
+const user = {
+  id: 'person',
+  email: 'person@example.test',
+  name: 'Person',
+  avatarUrl: null,
+  hasPassword: true,
+  emailVerified: true,
+  features: [],
+};
+const own = { id: 'own', baseUrl: 'https://own.example.test' };
+const config = {
+  serverName: 'Own',
+  features: [],
+  oauthProviders: [],
+  type: ServerDeploymentType.Selfhosted,
+  version: '0.27.5',
+  initialized: true,
+  credentialsRequirement: { password: { minLength: 8, maxLength: 32 } },
+};
+
+/** The app with the real services. Only the network and the storage are not. */
+function start(accounts: string[] = [], servers = [own]) {
+  const asked: string[] = [];
+  let signedIn = false;
+  vi.spyOn(globalThis, 'fetch').mockImplementation((async (
+    input: string | URL | Request,
+    init?: RequestInit
+  ) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin === own.baseUrl) return Response.json({});
+    const query = String(init?.body ?? '');
+    asked.push(/query (\w+)/.exec(query)?.[1] ?? url.pathname);
+    if (/magic-link|oauth.callback|sign-in$/.test(url.pathname)) {
+      signedIn = true;
+      return Response.json(user);
+    }
+    if (url.pathname === '/api/auth/sign-out') signedIn = false;
+    if (url.pathname === '/api/auth/session') {
+      return Response.json({ user: signedIn ? { id: user.id } : null });
+    }
+    if (query.includes('query serverConfig')) {
+      return Response.json({
+        data: { serverConfig: { ...config, name: 'Cloud' } },
+      });
+    }
+    if (url.pathname === '/graphql') {
+      return Response.json({ data: { currentUser: signedIn ? user : null } });
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  const globalState = new MemoryMemento();
+  globalState.set('serverList', servers);
+  globalState.set('serverConfig:own', config);
+  for (const id of accounts) {
+    globalState.set(`${id}-auth`, {
+      account: { id: user.id, label: 'Person' },
+    });
+  }
+  const framework = new Framework();
+  configureCloudModule(framework);
+  framework
+    .impl(GlobalState, globalState)
+    .impl(GlobalCache, new MemoryMemento())
+    .service(GlobalStateService, { globalState } as any)
+    .service(GlobalContextService, {
+      globalContext: { serverId: { $: new LiveData('affine-cloud') } },
+    } as any)
+    .service(UrlService, { getClientScheme: () => null } as any)
+    .service(GlobalDialogService, { open: vi.fn() } as any)
+    .service(NbstoreService, {
+      realtime: {
+        configure: vi.fn().mockResolvedValue(undefined),
+        subscribe: () => new Observable(),
+        request: vi.fn(),
+        status: vi.fn(),
+        dispose: vi.fn().mockResolvedValue(undefined),
+      },
+    } as any);
+  const list = framework.provider().get(ServersService);
+  list.servers$.subscribe();
+  const cloud = list.servers$.value.find(s => s.id === 'affine-cloud')!;
+  return {
+    asked,
+    cloud,
+    servers: list.servers$,
+    auth: cloud.scope.get(AuthService),
+  };
+}
+const settle = () => new Promise(resolve => setTimeout(resolve, 30));
+
+describe('AFFiNE Cloud in the apps', () => {
+  beforeEach(() => {
+    vi.stubGlobal('BUILD_CONFIG', { ...BUILD_CONFIG, isNative: true });
+    setCloudSignIn({ id: 'affine-cloud' }, false);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  test('nobody asks it anything before a person signs in there', async () => {
+    const { asked, cloud, auth } = start();
+    cloud.scope.eventBus.emit(ApplicationFocused, true);
+    cloud.revalidateConfig();
+    const gql = cloud.scope.get(GraphQLService).gql;
+    await expect(
+      gql({
+        query: { id: 'q', op: 'q', query: 'query q { workspaces { id } }' },
+      } as any)
+    ).rejects.toThrow('sign in');
+    await settle();
+    expect(asked).toEqual([]);
+    expect(auth.session.account$.value).toBeNull();
+  });
+
+  test.each<[string, (auth: AuthService) => Promise<unknown>]>([
+    [
+      'a code from the mail',
+      auth => auth.signInMagicLink(user.email, '1', false),
+    ],
+    ['a link in the mail', auth => auth.signInMagicLink(user.email, '1')],
+    ['Google or Apple', auth => auth.signInOauth('code', 'state', 'Google')],
+    ['the browser ("open app")', auth => auth.signInOpenAppSignInCode('code')],
+    [
+      'a password',
+      auth => auth.signInPassword({ email: user.email, password: 'p' }),
+    ],
+  ])('signing in with %s works', async (_, signIn) => {
+    const { asked, auth, cloud } = start();
+    await signIn(auth);
+    await settle();
+    expect(auth.session.account$.value?.id).toBe(user.id);
+    expect(asked).toContain('getCurrentUser');
+
+    // After signing out it is quiet again.
+    await auth.signOut();
+    await settle();
+    asked.length = 0;
+    cloud.scope.eventBus.emit(ApplicationFocused, true);
+    await settle();
+    expect(asked).toEqual([]);
+  });
+
+  test('someone with an account there is asked for as before', async () => {
+    const { asked } = start(['affine-cloud']);
+    await settle();
+    expect(asked).toContain('/api/auth/session');
+    expect(asked).toContain('serverConfig');
+  });
+
+  test.each([
+    ['this device, without a server', [], [], undefined],
+    ['the server that was added', [], [own], 'own'],
+    ['the server with an account', ['own'], [own], 'own'],
+    [
+      'AFFiNE Cloud with an account there',
+      ['affine-cloud'],
+      [own],
+      'affine-cloud',
+    ],
+  ])('new notes go to %s', (_, accounts, servers, expected) => {
+    expect(preferredServer(start(accounts, servers).servers.value)?.id).toBe(
+      expected
+    );
+  });
+});

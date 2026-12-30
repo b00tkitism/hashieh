@@ -5,6 +5,7 @@ import type {
   DatabaseBlockModel,
   ViewBasicDataType,
 } from '@blocksuite/affine-model';
+import { orderedDatabaseViews } from '@blocksuite/affine-model';
 import {
   arrayMove,
   insertPositionToIndex,
@@ -78,7 +79,10 @@ export function deleteRows(model: DatabaseBlockModel, rowIds: string[]) {
 export function deleteView(model: DatabaseBlockModel, id: string) {
   model.store.captureSync();
   model.store.transact(() => {
-    model.props.views = model.props.views.filter(v => v.id !== id);
+    const index = model.props.views.findIndex(view => view.id === id);
+    if (index >= 0) model.props.views.splice(index, 1);
+    if (model.props.viewOrder?.includes(id))
+      model.props.viewOrder = model.props.viewOrder.filter(key => key !== id);
   });
 }
 
@@ -88,6 +92,15 @@ export function duplicateView(model: DatabaseBlockModel, id: string): string {
     const index = model.props.views.findIndex(v => v.id === id);
     const view = model.props.views[index];
     if (view) {
+      if (model.props.viewOrder?.length) {
+        const ids = orderedDatabaseViews(
+          model.props.views,
+          model.props.viewOrder,
+          item => item.id
+        ).map(item => item.id);
+        ids.splice(ids.indexOf(id) + 1, 0, newId);
+        model.props.viewOrder = ids;
+      }
       model.props.views.splice(
         index + 1,
         0,
@@ -132,11 +145,17 @@ export function moveViewTo(
   position: InsertToPosition
 ) {
   model.store.transact(() => {
-    model.props.views = arrayMove(
+    const ordered = orderedDatabaseViews(
       model.props.views,
+      model.props.viewOrder,
+      item => item.id
+    );
+    if (!ordered.some(item => item.id === id)) return;
+    model.props.viewOrder = arrayMove(
+      [...ordered],
       v => v.id === id,
       arr => insertPositionToIndex(position, arr)
-    );
+    ).map(item => item.id);
   });
 }
 
@@ -223,18 +242,63 @@ export function updateProperty(
   return id;
 }
 
+/** Width, visibility and statistic changes must retain the existing column
+ * objects. A peer can be editing another column in the same list. */
+function patchColumnDisplay(stored: unknown, next: unknown) {
+  if (
+    !Array.isArray(stored) ||
+    !Array.isArray(next) ||
+    stored.length !== next.length
+  )
+    return false;
+  const keys = ['width', 'hide', 'statCalcType'];
+  if (
+    !next.every((column, i) => {
+      const current = stored[i];
+      return (
+        typeof column?.id === 'string' &&
+        current?.id === column.id &&
+        Object.keys(column).every(
+          field =>
+            keys.includes(field) || Object.is(column[field], current[field])
+        )
+      );
+    })
+  )
+    return false;
+  next.forEach((column, i) => {
+    const current = stored[i];
+    for (const key of keys) {
+      if (!(key in column) || Object.is(current[key], column[key])) continue;
+      if (column[key] === undefined) Reflect.deleteProperty(current, key);
+      else Reflect.set(current, key, column[key]);
+    }
+  });
+  return true;
+}
+
 export const updateView = <ViewData extends ViewBasicDataType>(
   model: DatabaseBlockModel,
   id: string,
   update: (data: ViewData) => Partial<ViewData>
 ) => {
   model.store.transact(() => {
-    model.props.views = model.props.views.map(v => {
-      if (v.id !== id) {
-        return v;
-      }
-      return { ...v, ...update(v as ViewData) };
-    });
+    const view = model.props.views.find(item => item.id === id);
+    if (!view) return;
+    // Some native controls return a spread of the current view. Reassigning
+    // an unchanged proxy would replace its collaborative subtree.
+    const delta = update(view as ViewData);
+    for (const key of Object.keys(delta) as (keyof ViewData)[]) {
+      const stored = (view as ViewData)[key];
+      if (Object.is(stored, delta[key])) continue;
+      if (
+        key === 'columns' &&
+        (view.mode === 'table' || view.mode === 'kanban') &&
+        patchColumnDisplay(stored, delta[key])
+      )
+        continue;
+      Reflect.set(view, key, delta[key]);
+    }
   });
 };
 export const DATABASE_CONVERT_WHITE_LIST = ['affine:list', 'affine:paragraph'];

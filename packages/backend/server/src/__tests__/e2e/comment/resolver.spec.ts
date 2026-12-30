@@ -33,6 +33,7 @@ import {
   NotificationType,
 } from '../../../models';
 import { Mockers } from '../../mocks';
+import { createRealtimeClient, realtimeRequest } from '../realtime';
 import { app, e2e } from '../test';
 
 async function init() {
@@ -90,6 +91,234 @@ async function latestNotification(userId: string) {
 }
 
 // #region comment
+
+e2e(
+  'comment entries use scoped cursors and protect concurrent edits',
+  async t => {
+    const { teamWorkspace, owner, member, other } = await init();
+    const workspaceId = teamWorkspace.id,
+      docId = randomUUID();
+    await app.create(Mockers.DocUser, {
+      workspaceId,
+      docId,
+      userId: member.id,
+      type: DocRole.Reader,
+    });
+    const sockets = await Promise.all(
+      [owner, member, other].map(user => createRealtimeClient(app, user))
+    );
+    t.teardown(() => sockets.forEach(s => s.disconnect()));
+    const service = app.get(CommentService);
+    const target = { workspaceId, docId };
+    const common = { docTitle: 'test', docMode: DocMode.page };
+    const snapshot = (text: string) => ({
+      type: 'page',
+      meta: { id: 'doc', tags: [], title: '', createDate: 1000 },
+      blocks: {
+        type: 'block',
+        version: 2,
+        id: 'page',
+        flavour: 'affine:page',
+        props: {},
+        children: [
+          {
+            type: 'block',
+            version: 1,
+            id: 'note',
+            flavour: 'affine:note',
+            props: {},
+            children: [
+              {
+                type: 'block',
+                version: 1,
+                id: 'body',
+                flavour: 'affine:paragraph',
+                props: {
+                  type: 'text',
+                  collapsed: false,
+                  text: {
+                    '$blocksuite:internal:text$': true,
+                    delta: [{ insert: text }],
+                  },
+                },
+                children: [],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const content = {
+      snapshot: snapshot('first'),
+      preview: 'keep quote',
+      // Opaque attachment metadata must not consume the text budget.
+      attachments: [{ id: 'keep', metadata: 'x'.repeat(140000) }],
+      mode: 'edgeless',
+    };
+    const create = (docId: string) =>
+      service.createComment(owner.id, { ...target, docId, ...common, content });
+    const first = await create(docId);
+    const second = await create(docId);
+    const elsewhere = await create(randomUUID());
+    const reply = await service.createReply(owner.id, {
+      commentId: first.id,
+      ...common,
+      content: { ...content, mode: 'page' },
+    });
+    const page = (
+      index: number,
+      filter: {
+        id?: string;
+        after?: string;
+        threadId?: string;
+        limit?: number;
+      } = {}
+    ) =>
+      realtimeRequest(sockets[index], 'comment.entries.get', {
+        ...target,
+        limit: 1,
+        ...filter,
+      });
+    const edit = (
+      index: number,
+      kind: 'comment' | 'reply',
+      id: string,
+      expectedUpdatedAt: number,
+      text: string,
+      accountId = owner.id
+    ) =>
+      realtimeRequest(sockets[index], 'comment.snapshot.replace', {
+        ...target,
+        accountId,
+        id,
+        kind,
+        expectedUpdatedAt,
+        snapshot: snapshot(text),
+      });
+    const a = await page(0);
+    t.is(a.accountId, owner.id);
+    t.is(a.workspaceId, workspaceId);
+    t.is(a.docId, docId);
+    t.is(a.items.length, 1);
+    t.is(a.items[0].id, first.id);
+    t.is(a.items[0].threadId, first.id);
+    t.is(a.items[0].kind, 'comment');
+    t.deepEqual(a.items[0].content, {
+      snapshot: snapshot('first'),
+      preview: 'keep quote',
+    });
+    t.is(a.hasMore, true);
+    t.deepEqual(Object.keys(a.items[0].user).sort(), [
+      'avatarUrl',
+      'id',
+      'name',
+    ]);
+    const b = await page(0, { after: first.id });
+    t.false(b.hasMore);
+    t.is(b.items[0].id, second.id);
+    const replies = await page(0, { threadId: first.id });
+    t.deepEqual(
+      replies.items.map(item => item.id),
+      [reply.id]
+    );
+    t.is(a.items[0].mode, 'edgeless');
+    t.is(replies.items[0].mode, 'edgeless');
+    t.is(replies.items[0].kind, 'reply');
+    t.is(replies.items[0].threadId, first.id);
+    t.deepEqual((await page(0, { id: reply.id })).items, replies.items);
+    t.deepEqual((await page(0, { id: elsewhere.id })).items, []);
+    t.true((await page(0, { after: elsewhere.id })).stale);
+    t.true((await page(0, { threadId: second.id, after: reply.id })).stale);
+    t.true((await page(0, { after: 'gone' })).stale);
+    await t.throwsAsync(page(2));
+    for (const limit of [0, 51, 2.1]) await t.throwsAsync(page(0, { limit }));
+    const version = a.items[0].updatedAt;
+    const duplicate = snapshot('duplicate block');
+    duplicate.blocks.children[0].id = 'page';
+    const link = snapshot('unsupported link');
+    Object.assign(link.blocks.children[0].children[0].props.text.delta[0], {
+      attributes: { link: 'javascript:void(0)' },
+    });
+    for (const malformed of [
+      { blocks: {} },
+      snapshot(''),
+      snapshot('x'.repeat(10001)),
+      duplicate,
+      link,
+    ]) {
+      await t.throwsAsync(
+        realtimeRequest(sockets[0], 'comment.snapshot.replace', {
+          ...target,
+          accountId: owner.id,
+          id: first.id,
+          kind: 'comment',
+          expectedUpdatedAt: version,
+          snapshot: malformed,
+        })
+      );
+    }
+    t.deepEqual((await page(0, { id: first.id })).items, a.items);
+    await t.throwsAsync(
+      edit(0, 'comment', first.id, version, 'other login', member.id)
+    );
+    await t.throwsAsync(
+      edit(1, 'comment', first.id, version, 'reader', member.id)
+    );
+    await t.throwsAsync(
+      edit(2, 'comment', first.id, version, 'outsider', other.id)
+    );
+    for (const entry of [a.items[0], replies.items[0]]) {
+      const changes = await Promise.all(
+        ['one', 'two'].map(text =>
+          edit(0, entry.kind, entry.id, entry.updatedAt, text)
+        )
+      );
+      t.deepEqual(changes.map(r => r.status).sort(), ['stale', 'updated']);
+      const winner = changes.findIndex(r => r.status === 'updated');
+      const saved = (await page(0, { id: entry.id })).items[0];
+      t.true(saved.updatedAt > entry.updatedAt);
+      const actual =
+        entry.kind === 'reply'
+          ? await service.getReply(entry.id)
+          : await service.getComment(entry.id);
+      t.deepEqual(actual?.content, {
+        ...content,
+        ...(entry.kind === 'reply' && { mode: 'page' }),
+        snapshot: snapshot(winner === 0 ? 'one' : 'two'),
+      });
+      t.deepEqual(saved.content, {
+        snapshot: snapshot(winner === 0 ? 'one' : 'two'),
+        preview: 'keep quote',
+      });
+      t.is(
+        (await edit(0, entry.kind, entry.id, entry.updatedAt, 'old')).status,
+        'stale'
+      );
+      t.deepEqual((await page(0, { id: entry.id })).items, [saved]);
+    }
+    t.is(
+      (
+        await edit(
+          0,
+          'comment',
+          elsewhere.id,
+          elsewhere.updatedAt.getTime(),
+          'wrong note'
+        )
+      ).status,
+      'stale'
+    );
+    await service.deleteComment(owner.id, first.id);
+    t.deepEqual((await page(0, { id: reply.id })).items, []);
+    t.deepEqual((await page(0, { threadId: first.id })).items, []);
+    t.is((await page(0, { after: first.id })).items[0].id, second.id);
+    t.is(
+      (await edit(0, 'reply', reply.id, replies.items[0].updatedAt, 'orphan'))
+        .status,
+      'stale'
+    );
+  }
+);
 
 e2e('should create comment work', async t => {
   const docId = randomUUID();

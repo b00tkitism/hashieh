@@ -19,6 +19,7 @@ import {
   type BlockStdScope,
   TextSelection,
 } from '@blocksuite/std';
+import { canKeepChildren, deleteJoinedBlock } from '@blocksuite/store';
 
 export function forwardDelete(std: BlockStdScope) {
   const { store, host } = std;
@@ -37,7 +38,23 @@ export function forwardDelete(std: BlockStdScope) {
   const parent = store.getParent(model);
   if (!parent) return;
 
-  const nextSibling = store.getNext(model);
+  // The view around this text can show the lines below it. They come first then.
+  const isFrame = model.children.some(child => child.isFrame);
+  const nextSibling =
+    isFrame && model.firstChild() ? null : store.getNext(model);
+  const nextBlock = getNextContentBlock(host, model);
+
+  // The text of such a block is a fallback that its view does not show.
+  const card = [
+    nextSibling && (store.getMirrored(nextSibling) ?? nextSibling),
+    nextBlock,
+  ].find(block => block?.schema.model.mirror);
+  if (card) {
+    std.selection.setGroup('note', [
+      std.selection.create(BlockSelection, { blockId: card.id }),
+    ]);
+    return true;
+  }
 
   if (
     matchModels(nextSibling, [
@@ -57,31 +74,24 @@ export function forwardDelete(std: BlockStdScope) {
   }
 
   if (matchModels(nextSibling, [ParagraphBlockModel, ListBlockModel])) {
+    if (!canKeepChildren(nextSibling, model, parent)) return false;
     model.props.text.join(nextSibling.props.text);
-    if (nextSibling.children) {
-      const parent = store.getParent(nextSibling);
-      if (!parent) return false;
-      store.moveBlocks(nextSibling.children, parent, model, false);
-    }
-
-    store.deleteBlock(nextSibling);
+    deleteJoinedBlock(nextSibling, model.id, { bringChildrenTo: parent });
     return true;
   }
 
-  const nextBlock = getNextContentBlock(host, model);
   if (nextBlock?.text) {
-    model.props.text.join(nextBlock.text);
-    if (nextBlock.children) {
-      const parent = store.getParent(nextBlock);
-      if (!parent) return false;
-      store.moveBlocks(
-        nextBlock.children,
-        parent,
-        store.getParent(model),
-        false
-      );
+    const nextBlockParent = store.getParent(nextBlock);
+    if (
+      !nextBlockParent ||
+      !canKeepChildren(nextBlock, model, nextBlockParent)
+    ) {
+      return false;
     }
-    store.deleteBlock(nextBlock);
+    model.props.text.join(nextBlock.text);
+    deleteJoinedBlock(nextBlock, model.id, {
+      bringChildrenTo: nextBlockParent,
+    });
     return true;
   }
 

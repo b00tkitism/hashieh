@@ -1,3 +1,4 @@
+import { IS_SAFARI } from '@blocksuite/global/env';
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
 import type { DeltaInsert } from '@blocksuite/store';
 import { html, LitElement, type TemplateResult } from 'lit';
@@ -54,6 +55,7 @@ export class VLine extends LitElement {
   protected override firstUpdated(): void {
     this.style.display = 'block';
 
+    if (IS_SAFARI) this.addEventListener('click', this._onClick);
     this.addEventListener('mousedown', e => {
       if (e.detail >= 2 && this.startOffset === this.endOffset) {
         e.preventDefault();
@@ -69,6 +71,21 @@ export class VLine extends LitElement {
       }
     });
   }
+
+  // Safari puts the caret at the start of a line from right to left when the
+  // user clicks into the space after its end.
+  private readonly _onClick = (event: MouseEvent) => {
+    const line = this.firstElementChild;
+    if (
+      event.target === this &&
+      line &&
+      event.clientX < line.getBoundingClientRect().left &&
+      getComputedStyle(this).direction === 'rtl' &&
+      getSelection()?.isCollapsed
+    ) {
+      this.inlineEditor.setInlineRange({ index: this.endOffset, length: 0 });
+    }
+  };
 
   // vTexts.length > 0 does not mean the line is not empty,
   override async getUpdateComplete() {

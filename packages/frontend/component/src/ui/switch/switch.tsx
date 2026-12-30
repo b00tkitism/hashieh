@@ -70,6 +70,8 @@ export const Switch = ({
       <input
         className={clsx(styles.inputStyle)}
         type="checkbox"
+        disabled={disabled}
+        aria-label={otherProps['aria-label']}
         value={checked ? 'on' : 'off'}
         checked={checked}
         onChange={onChange}

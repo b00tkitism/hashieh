@@ -764,6 +764,7 @@ export class TableCell extends SignalWatcher(
       >
         <rich-text
           ${ref(this.richText$)}
+          dir="auto"
           data-disable-ask-ai
           data-not-block-text
           style=${styleMap({
@@ -778,6 +779,7 @@ export class TableCell extends SignalWatcher(
           .markdownMatches="${this.inlineManager?.markdownMatches}"
           .readonly="${this.readonly}"
           .enableClipboard="${true}"
+          .store="${this.closest<TableBlockComponent>('affine-table')?.store}"
           .verticalScrollContainerGetter="${() =>
             this.topContenteditableElement?.host
               ? getViewportElement(this.topContenteditableElement.host)

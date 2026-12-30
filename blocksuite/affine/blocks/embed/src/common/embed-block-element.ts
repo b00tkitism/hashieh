@@ -128,6 +128,14 @@ export class EmbedBlockComponent<
     return EMBED_CARD_WIDTH[this._cardStyle];
   }
 
+  // A new URL (including a change back to an earlier one) invalidates all
+  // outstanding responses for the old preview.
+  protected beginPreview() {
+    this._fetchAbortController.abort();
+    this._fetchAbortController = new AbortController();
+    return this._fetchAbortController.signal;
+  }
+
   get fetchAbortController() {
     return this._fetchAbortController;
   }

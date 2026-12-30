@@ -1,3 +1,1 @@
-export const Component = () => {
-  return <div>/auth/*</div>;
-};
+export { Component, loader } from '@affine/core/desktop/pages/auth/auth';

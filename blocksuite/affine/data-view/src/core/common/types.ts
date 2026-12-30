@@ -11,4 +11,6 @@ export type GroupProperty = {
   key: string;
   hide?: boolean;
   manuallyCardSort: string[];
+  /** Visibility alone should not move this group ahead of other groups. */
+  implicitOrder?: boolean;
 };

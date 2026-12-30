@@ -11,6 +11,7 @@ import {
   type SerializedXYWH,
 } from '@blocksuite/global/gfx';
 import {
+  canSafeAddToContainer,
   generateKeyBetweenV2,
   getTopElements,
   GfxBlockElementModel,
@@ -230,17 +231,85 @@ export class EdgelessFrameManager extends GfxExtension {
     return frameModel;
   }
 
+  /**
+   * The frame that lists an element in the document. Redo, another client or a
+   * plugin can add several frames together with what they hold, and a frame may
+   * not have a model yet when its contents get theirs.
+   */
+  private _getListingFrame(id: string) {
+    const { doc, surface } = this.gfx;
+    const { yBlocks } = doc.doc;
+    return surface?.yBlock
+      .get('sys:children')
+      .toArray()
+      .find(child => {
+        const block = yBlocks.get(child);
+        const children = block?.get('prop:childElementIds');
+        return (
+          block?.get('sys:flavour') === 'affine:frame' &&
+          children instanceof Y.Map &&
+          children.has(id)
+        );
+      });
+  }
+
+  // Which group lists an element, by the data of the last transaction. A new
+  // group gets its model, and a changed one its list, only after new blocks.
+  private _groupOf?: Map<string, string>;
+
+  private _getListingGroup(id: string) {
+    if (!this._groupOf) {
+      this._groupOf = new Map();
+      for (const [group, element] of this.gfx.surface?.elements.getValue() ??
+        []) {
+        const children = element.get('children');
+        if (!(children instanceof Y.Map)) continue;
+        for (const child of children.keys()) {
+          this._groupOf.set(child, group);
+        }
+      }
+    }
+    return this._groupOf.get(id);
+  }
+
+  /** Whether a new block has its place already, or holds the frame itself. */
+  private _isPlaced(id: string, frame: FrameBlockModel) {
+    if (this._getListingFrame(id) || this._getListingGroup(id)) return true;
+
+    const visited = new Set<string>();
+    let current: string | undefined = frame.id;
+    while (current && !visited.has(current)) {
+      if (current === id) return true;
+      visited.add(current);
+      current =
+        this._getListingFrame(current) ?? this._getListingGroup(current);
+    }
+    return false;
+  }
+
   private _watchElementAdded() {
     if (!this.gfx.surface) {
       return;
     }
 
     const { surface: surfaceModel, doc } = this.gfx;
+    // Only new elements of this device need a frame. Undo and Redo restore what
+    // the frames held: choosing again would alter that and clear Redo. Other
+    // devices choose for what they add.
+    let placing = true;
+    const onTransaction = ({ local, origin }: Y.Transaction) => {
+      placing = local && !(origin instanceof Y.UndoManager);
+      this._groupOf = undefined;
+    };
+    doc.spaceDoc.on('beforeObserverCalls', onTransaction);
+    this._disposable.add(() =>
+      doc.spaceDoc.off('beforeObserverCalls', onTransaction)
+    );
 
     this._disposable.add(
       surfaceModel.elementAdded.subscribe(({ id, local }) => {
         const element = surfaceModel.getElementById(id);
-        if (element && local) {
+        if (element && local && placing) {
           // The entire frame detection logic must be in microtask for timing reasons:
           //
           // 1. For connectors: When elementAdded fires, connectors have invalid bounds [0,0,0,0]
@@ -258,6 +327,10 @@ export class EdgelessFrameManager extends GfxExtension {
           // - getFrameFromPoint() works correctly with valid element centers
           // - All element initialization is complete before frame detection
           queueMicrotask(() => {
+            // Undo or another change can have removed the element since. Adding
+            // it now would leave a dead ID in the frame and clear Redo.
+            if (surfaceModel.getElementById(id) !== element) return;
+
             const frame = this.getFrameFromPoint(element.elementBound.center);
 
             // if the container created with a frame, skip it.
@@ -271,7 +344,9 @@ export class EdgelessFrameManager extends GfxExtension {
 
             // Only add elements that aren't already grouped and have a valid frame
             if (!element.group && frame) {
-              this.addElementsToFrame(frame, [element]);
+              doc.transactDerived(() =>
+                this.addElementsToFrame(frame, [element])
+              );
             }
           });
         }
@@ -282,6 +357,7 @@ export class EdgelessFrameManager extends GfxExtension {
       doc.slots.blockUpdated.subscribe(payload => {
         if (
           payload.type === 'add' &&
+          placing &&
           payload.model instanceof GfxBlockElementModel &&
           renderableInEdgeless(doc, surfaceModel, payload.model)
         ) {
@@ -289,7 +365,7 @@ export class EdgelessFrameManager extends GfxExtension {
             payload.model.elementBound.center,
             isFrameBlock(payload.model) ? [payload.model] : []
           );
-          if (!frame) return;
+          if (!frame || this._isPlaced(payload.id, frame)) return;
 
           if (
             isFrameBlock(payload.model) &&
@@ -297,7 +373,8 @@ export class EdgelessFrameManager extends GfxExtension {
           ) {
             return;
           }
-          this.addElementsToFrame(frame, [payload.model]);
+          const { model } = payload;
+          doc.transactDerived(() => this.addElementsToFrame(frame, [model]));
         }
       })
     );
@@ -313,8 +390,10 @@ export class EdgelessFrameManager extends GfxExtension {
       this._addChildrenToLegacyFrame(frame);
     }
 
+    // A frame can lie over the centre of a frame that contains it.
     elements = elements.filter(
-      el => el !== frame && !frame.childElements.includes(el)
+      el =>
+        canSafeAddToContainer(frame, el) && !frame.childElements.includes(el)
     );
 
     if (elements.length === 0) return;
@@ -477,7 +556,15 @@ export class EdgelessFrameManager extends GfxExtension {
 
   removeAllChildrenFromFrame(frame: FrameBlockModel) {
     this.gfx.doc.transact(() => {
-      frame.props.childElementIds = {};
+      const { childElementIds } = frame.props;
+      if (!childElementIds) {
+        frame.props.childElementIds = {};
+        return;
+      }
+      // Keep the map itself. See FrameBlockModel.addChildren.
+      Object.keys(childElementIds).forEach(id => {
+        delete childElementIds[id];
+      });
     });
   }
 

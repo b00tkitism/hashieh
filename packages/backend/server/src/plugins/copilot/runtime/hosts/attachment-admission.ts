@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
 
-import { OneMB, readBuffer } from '../../../../base';
+import { BadRequest, OneMB, readBuffer } from '../../../../base';
 import { applyPromptAttachmentMimeTypeHintForNative } from '../../providers/attachments';
 import type {
   PromptAttachment,
@@ -210,14 +210,14 @@ export class AttachmentAdmissionHost {
     });
 
     if (parsed.kind === 'file_handle') {
-      throw new Error('File handle attachments must be passed directly');
+      throw new BadRequest('File handle attachments must be passed directly');
     }
 
     if (parsed.kind === 'data' || parsed.kind === 'bytes') {
       const data = parsed.data;
       const mimeType = parsed.mimeType;
       if (!data || !mimeType) {
-        throw new Error('Attachment data and MIME type are required');
+        throw new BadRequest('Attachment data and MIME type are required');
       }
       return admittedBytesSource({
         data,
@@ -229,7 +229,7 @@ export class AttachmentAdmissionHost {
     }
 
     if (!parsed.url) {
-      throw new Error('Attachment URL is required for admission');
+      throw new BadRequest('Attachment URL is required for admission');
     }
 
     const dataUrl = parseDataUrl(parsed.url);
@@ -252,7 +252,7 @@ export class AttachmentAdmissionHost {
         stored.key
       );
       if (!object.body || !object.metadata) {
-        throw new Error('Copilot attachment not found');
+        throw new BadRequest('Copilot attachment not found');
       }
       const maxBytes = context.maxBytes ?? DEFAULT_MAX_BYTES;
       const buffer = await readBuffer(object.body, size =>

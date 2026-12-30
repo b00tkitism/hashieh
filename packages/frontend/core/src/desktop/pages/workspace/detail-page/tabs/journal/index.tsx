@@ -84,7 +84,7 @@ const PageItem = ({
         <Icon width={20} height={20} />
       </div>
       <div className={styles.pageItemLabel}>
-        {title}
+        <bdi>{title}</bdi>
         {duplicate ? (
           <div className={styles.duplicateTag}>
             {i18n['com.affine.page-properties.property.journal-duplicated']()}

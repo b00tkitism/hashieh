@@ -139,12 +139,14 @@ export async function getContentFromSlice(
 export const markdownToSnapshot = async (
   markdown: string,
   store: Store,
-  host?: EditorHost
+  host?: EditorHost,
+  middlewares: TransformerMiddleware[] = []
 ) => {
-  const middlewares = host
-    ? [defaultImageProxyMiddleware, pasteMiddleware(host.std)]
-    : [defaultImageProxyMiddleware];
-  const transformer = store.getTransformer(middlewares);
+  const transformer = store.getTransformer([
+    defaultImageProxyMiddleware,
+    ...(host ? [pasteMiddleware(host.std)] : []),
+    ...middlewares,
+  ]);
   const markdownAdapter = new MarkdownAdapter(transformer, store.provider);
   const payload = {
     file: markdown,
@@ -195,27 +197,6 @@ export async function insertFromMarkdown(
   }
 
   return models;
-}
-
-export async function replaceFromMarkdown(
-  host: EditorHost | undefined,
-  markdown: string,
-  doc: Store,
-  parent: string,
-  index: number,
-  id: string
-) {
-  doc.deleteBlock(id);
-  const { snapshot, transformer } = await markdownToSnapshot(
-    markdown,
-    doc,
-    host
-  );
-
-  const snapshots = snapshot?.content.flatMap(x => x.children) ?? [];
-  const blockSnapshot = snapshots[0];
-  blockSnapshot.id = id;
-  await transformer.snapshotToBlock(blockSnapshot, doc, parent, index);
 }
 
 export async function markDownToDoc(

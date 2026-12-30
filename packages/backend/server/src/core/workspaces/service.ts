@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Transactional, TransactionHost } from '@nestjs-cls/transactional';
 import type { TransactionalAdapterPrisma } from '@nestjs-cls/transactional-adapter-prisma';
 
-import { Cache, NotFound, OnEvent, URLHelper } from '../../base';
+import { NotFound, OnEvent, URLHelper } from '../../base';
 import {
   DEFAULT_WORKSPACE_AVATAR,
   DEFAULT_WORKSPACE_NAME,
@@ -15,6 +15,7 @@ import type { SendMailCommand } from '../mail/types';
 import { NotificationService } from '../notification/service';
 import { WorkspaceRole } from '../permission';
 import { StorageRuntimeProvider } from '../storage-runtime';
+import { WorkspaceInvitationLinks } from './invitation-links';
 
 export type InviteInfo = {
   isLink: boolean;
@@ -28,7 +29,7 @@ export class WorkspaceService {
   private readonly logger = new Logger(WorkspaceService.name);
 
   constructor(
-    private readonly cache: Cache,
+    private readonly links: WorkspaceInvitationLinks,
     private readonly models: Models,
     private readonly url: URLHelper,
     private readonly doc: DocReader,
@@ -107,28 +108,21 @@ export class WorkspaceService {
   }
 
   async getInviteInfo(inviteId: string): Promise<InviteInfo> {
-    // invite link
-    const invite = await this.cache.get<InviteInfo>(
-      `workspace:inviteLinkId:${inviteId}`
-    );
-    if (typeof invite?.workspaceId === 'string') {
-      return {
-        ...invite,
-        isLink: true,
-      };
-    }
-
     const workspaceUser = await this.models.workspaceUser.getById(inviteId);
-
-    if (!workspaceUser) {
-      throw new NotFound('Invitation not found');
-    }
-
+    if (workspaceUser)
+      return {
+        isLink: false,
+        workspaceId: workspaceUser.workspaceId,
+        inviteeUserId: workspaceUser.userId,
+        inviterUserId: workspaceUser.inviterId,
+      };
+    const invite = await this.links.resolve(inviteId);
+    if (!invite) throw new NotFound('Invitation not found');
     return {
-      isLink: false,
-      workspaceId: workspaceUser.workspaceId,
-      inviteeUserId: workspaceUser.userId,
-      inviterUserId: workspaceUser.inviterId,
+      isLink: true,
+      workspaceId: invite.workspaceId,
+      inviterUserId: invite.inviterUserId,
+      inviteeUserId: null,
     };
   }
 

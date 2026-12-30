@@ -40,15 +40,12 @@ export class EmbedGithubBlockComponent extends EmbedBlockComponent<
   };
 
   refreshData = () => {
-    refreshEmbedGithubUrlData(this, this.fetchAbortController.signal).catch(
-      console.error
-    );
+    refreshEmbedGithubUrlData(this, this.beginPreview()).catch(console.error);
   };
 
   refreshStatus = () => {
-    refreshEmbedGithubStatus(this, this.fetchAbortController.signal).catch(
-      console.error
-    );
+    this.loading = false;
+    refreshEmbedGithubStatus(this, this.beginPreview()).catch(console.error);
   };
 
   private _handleAssigneeClick(assignee: string) {
@@ -108,6 +105,10 @@ export class EmbedGithubBlockComponent extends EmbedBlockComponent<
 
     this.disposables.add(
       this.model.propsUpdated.subscribe(({ key }) => {
+        if (key === 'style') {
+          this._cardStyle = this.model.props.style;
+          this.requestUpdate();
+        }
         if (key === 'url') {
           this.refreshData();
         }
@@ -180,7 +181,7 @@ export class EmbedGithubBlockComponent extends EmbedBlockComponent<
           @click=${this._handleClick}
           @dblclick=${this._handleDoubleClick}
         >
-          <div class="affine-embed-github-content">
+          <div dir="auto" class="affine-embed-github-content">
             <div class="affine-embed-github-content-title">
               <div class="affine-embed-github-content-title-icons">
                 <div class="affine-embed-github-content-title-site-icon">

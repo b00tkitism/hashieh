@@ -234,6 +234,8 @@ export const SplitViewPanel = memo(function SplitViewPanel({
       data-is-active={isActive && views.length > 1}
       data-is-first={isFirst}
       data-is-last={isLast}
+      data-affine-editor-panel=""
+      data-affine-editor-split={views.length > 1 ? '' : undefined}
       data-testid="split-view-panel"
     >
       {isFirst ? (

@@ -5,6 +5,7 @@ import {
 } from '@blocksuite/affine-rich-text';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import { type Command, TextSelection } from '@blocksuite/std';
+import { captureTextSplit } from '@blocksuite/store';
 
 export const splitParagraphCommand: Command<
   {
@@ -39,8 +40,24 @@ export const splitParagraphCommand: Command<
   // In this case, we should not split the block.
   if (model.props.text.yText.length < splitIndex + splitLength) return;
 
-  if (model.children.length > 0 && splitIndex > 0) {
+  if (splitIndex === 0) {
+    // Add the blank line above instead of moving the text to a new block. The
+    // text keeps its block ID, and with it links, plugin records, nested blocks
+    // and edits that other devices have not sent yet.
+    const parent = store.getParent(model);
+    if (!parent) return;
+    const index = parent.children.indexOf(model);
+    if (index < 0) return;
     store.captureSync();
+    store.addBlock(model.flavour, { type: model.props.type }, parent, index);
+    if (splitLength) model.props.text.delete(0, splitLength);
+    focusTextModel(std, model.id);
+    return next({ paragraphConvertedId: model.id });
+  }
+
+  if (model.firstChild()) {
+    store.captureSync();
+    const finish = captureTextSplit(store, model.id, splitIndex, splitLength);
     const right = model.props.text.split(splitIndex, splitLength);
     const id = store.addBlock(
       model.flavour,
@@ -51,6 +68,7 @@ export const splitParagraphCommand: Command<
       model,
       0
     );
+    finish(id);
     focusTextModel(std, id);
     return next({ paragraphConvertedId: id });
   }
@@ -60,6 +78,7 @@ export const splitParagraphCommand: Command<
   const index = parent.children.indexOf(model);
   if (index < 0) return;
   store.captureSync();
+  const finish = captureTextSplit(store, model.id, splitIndex, splitLength);
   const right = model.props.text.split(splitIndex, splitLength);
   const id = store.addBlock(
     model.flavour,
@@ -70,12 +89,7 @@ export const splitParagraphCommand: Command<
     parent,
     index + 1
   );
-  const newModel = store.getBlock(id)?.model;
-  if (newModel) {
-    store.moveBlocks(model.children, newModel);
-  } else {
-    console.error('Failed to find the new model split from the paragraph');
-  }
+  finish(id);
   focusTextModel(std, id);
   return next({ paragraphConvertedId: id });
 };

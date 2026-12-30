@@ -210,7 +210,8 @@ export const ResizePanel = forwardRef<HTMLDivElement, ResizePanelProps>(
         {...rest}
         ref={ref}
         style={assignInlineVars({
-          [styles.panelWidthVar]: `${safeWidth}px`,
+          // Not wider than its room, or its edge would be outside the window.
+          [styles.panelWidthVar]: `min(${safeWidth}px, 100%)`,
           [styles.animationTimeout]: `${animationTimeout}ms`,
         })}
         className={clsx(className, styles.root)}

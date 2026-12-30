@@ -1,6 +1,9 @@
 import { Menu } from '@affine/component';
 import { MenuItem } from '@affine/core/modules/app-sidebar/views';
-import { NotificationCountService } from '@affine/core/modules/notification';
+import {
+  NotificationCountService,
+  RecordNoticeService,
+} from '@affine/core/modules/notification';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
 import { NotificationIcon } from '@blocksuite/icons/rc';
@@ -8,6 +11,7 @@ import { useLiveData, useService } from '@toeverything/infra';
 import { useCallback, useState } from 'react';
 
 import { NotificationList } from '../notification/list';
+import { navigateRecordNotices } from '../notification/record-notices';
 import * as styles from './notification-button.style.css';
 
 const Badge = ({ count, onClick }: { count: number; onClick?: () => void }) => {
@@ -23,7 +27,9 @@ const Badge = ({ count, onClick }: { count: number; onClick?: () => void }) => {
 
 export const NotificationButton = () => {
   const notificationCountService = useService(NotificationCountService);
-  const notificationCount = useLiveData(notificationCountService.count$);
+  const records = useLiveData(useService(RecordNoticeService).page$);
+  const notificationCount =
+    useLiveData(notificationCountService.count$) + records.unread;
 
   const t = useI18n();
 
@@ -48,12 +54,14 @@ export const NotificationButton = () => {
         onOpenChange: handleNotificationListOpenChange,
       }}
       contentOptions={{
+        onKeyDown: navigateRecordNotices,
         side: 'right',
         sideOffset: -50,
       }}
       items={<NotificationList />}
     >
       <MenuItem
+        role="button"
         icon={<NotificationIcon />}
         postfix={<Badge count={notificationCount} />}
         postfixDisplay="always"

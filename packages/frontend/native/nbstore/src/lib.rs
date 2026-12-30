@@ -308,6 +308,25 @@ impl DocStoragePool {
   }
 
   #[napi]
+  pub async fn delete_local_trash(
+    &self,
+    universal_id: String,
+    doc_id: String,
+    root_id: String,
+    updated_at: NaiveDateTime,
+    root_updated_at: NaiveDateTime,
+    root_update: Uint8Array,
+  ) -> Result<Option<NaiveDateTime>> {
+    Ok(
+      self
+        .get(universal_id)
+        .await?
+        .delete_local_trash(doc_id, root_id, updated_at, root_updated_at, &root_update)
+        .await?,
+    )
+  }
+
+  #[napi]
   pub async fn get_doc_clocks(&self, universal_id: String, after: Option<NaiveDateTime>) -> Result<Vec<DocClock>> {
     Ok(self.get(universal_id).await?.get_doc_clocks(after).await?)
   }

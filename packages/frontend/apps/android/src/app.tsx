@@ -41,6 +41,11 @@ import {
 } from '@affine/mobile-shared/file-saver';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
+import {
+  configurePluginHostModule,
+  PluginStartup,
+  receivePluginCallback,
+} from '@affine-ext/host';
 import { Container } from '@blocksuite/affine/global/di';
 import {
   docLinkBaseURLMiddleware,
@@ -80,9 +85,7 @@ import {
 
 const storeManagerClient = createStoreManagerClient();
 setTelemetryTransport(storeManagerClient.telemetry);
-window.addEventListener('beforeunload', () => {
-  storeManagerClient.dispose();
-});
+storeManagerClient.disposeWithPage();
 
 const framework = new Framework();
 configureCommonModules(framework);
@@ -102,15 +105,12 @@ framework.impl(NbstoreProvider, {
     };
   },
 });
-const frameworkProvider = framework.provider();
 
 registerNativePreviewHandlers({
   renderMermaidSvg: request => Preview.renderMermaidSvg(request),
   renderTypstSvg: request => Preview.renderTypstSvg(request),
 });
-registerNativeFileSaver((blob, name) =>
-  saveBlobWithFileSaver(FileSaver, blob, name)
-);
+registerNativeFileSaver((...args) => saveBlobWithFileSaver(FileSaver, ...args));
 
 framework.impl(PopupWindowProvider, {
   open: (url: string) => {
@@ -142,12 +142,17 @@ framework.impl(VirtualKeyboardProvider, {
     let disposeRef = {
       dispose: () => {},
     };
+    // Reading the navigation bar takes a moment. A keyboard that closed
+    // meanwhile must stay closed: only the latest event counts.
+    let latestEvent = 0;
 
     Promise.all([
       Keyboard.addListener('keyboardWillShow', info => {
+        const event = ++latestEvent;
         (async () => {
           const navBarHeight = (await AffineTheme.getSystemNavBarHeight())
             .height;
+          if (event !== latestEvent) return;
           callback({
             // When an physical keyboard is connected, the virtual keyboard height is 0,
             // even though the `keyboardWillShow` event is still triggered.
@@ -160,6 +165,7 @@ framework.impl(VirtualKeyboardProvider, {
         })().catch(console.error);
       }),
       Keyboard.addListener('keyboardWillHide', () => {
+        latestEvent++;
         callback({
           visible: false,
           height: 0,
@@ -242,6 +248,8 @@ framework.scope(ServerScope).override(AuthProvider, resolver => {
     },
   };
 });
+configurePluginHostModule(framework);
+const frameworkProvider = framework.provider();
 
 // ------ some apis for native ------
 (window as any).getCurrentServerBaseUrl = () => {
@@ -354,6 +362,10 @@ const notifyAuthenticationError = (error: unknown, fallback: string) => {
 CapacitorApp.addListener('appUrlOpen', ({ url }) => {
   // try to close browser if it's open
   InAppBrowser.close().catch(e => console.error('Failed to close browser', e));
+
+  if (receivePluginCallback(url)) {
+    return;
+  }
 
   const urlObj = new URL(url);
 
@@ -488,6 +500,7 @@ export function App() {
             </AffineContext>
           </MobileModalConfigProvider>
         </I18nProvider>
+        <PluginStartup />
       </FrameworkRoot>
     </Suspense>
   );

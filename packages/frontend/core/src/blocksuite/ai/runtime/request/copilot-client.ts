@@ -19,11 +19,16 @@ import {
   type QueryResponse,
   type RequestOptions,
   updateCopilotSessionMutation,
+  withdrawCopilotMessageMutation,
 } from '@affine/graphql';
 import { getCurrentStore } from '@toeverything/infra';
 
 import {
+  AIProviderFailedError,
+  type AIProviderFailure,
+  AIUnavailableError,
   GeneralNetworkError,
+  NoAccessError,
   PaymentRequiredError,
   SelectedSourcesFailedError,
   SelectedSourcesLimitExceededError,
@@ -35,6 +40,7 @@ import {
 export enum Endpoint {
   Action = 'action',
   StreamObject = 'stream-object',
+  PluginText = 'plugin-stream',
   Images = 'images',
 }
 
@@ -55,6 +61,27 @@ function isAbortError(error: UserFriendlyError) {
   );
 }
 
+const PROVIDER_FAILURES: AIProviderFailure[] = [
+  'key',
+  'credit',
+  'limit',
+  'unavailable',
+  'unreachable',
+  'model',
+  'request',
+  'pictures',
+];
+
+/** A Stop is asked again soon, instead of waiting as long as other requests. */
+const STOP_TIMEOUT = 5_000;
+/** For a question that is only added to its chat. */
+const KEEP_TIMEOUT = 20_000;
+
+function responseStatus(error: UserFriendlyError) {
+  const cause = error.cause as { status?: unknown } | undefined;
+  return typeof cause?.status === 'number' ? cause.status : error.status;
+}
+
 function codeToError(error: UserFriendlyError) {
   if (error.name === 'COPILOT_SELECTED_SOURCES_PROCESSING') {
     return new SelectedSourcesProcessingError(error.message);
@@ -68,22 +95,87 @@ function codeToError(error: UserFriendlyError) {
   if (error.name === 'COPILOT_SELECTED_SOURCES_LIMIT_EXCEEDED') {
     return new SelectedSourcesLimitExceededError(error.message);
   }
+  if (error.name === 'NO_COPILOT_PROVIDER_AVAILABLE') {
+    return new AIUnavailableError('no-provider', error.message);
+  }
+  if (error.name === 'COPILOT_PROVIDER_SIDE_ERROR') {
+    // The server's own provider is not set up in the workspace.
+    const reason = PROVIDER_FAILURES.find(kind => kind === error.data?.kind);
+    if (reason) {
+      return new AIProviderFailedError(
+        error.data.provider === 'affine_cloud' &&
+          (reason === 'key' || reason === 'credit' || reason === 'model')
+          ? 'unavailable'
+          : reason
+      );
+    }
+  }
+  // The server has no error of its own for this.
+  if (
+    error.name === 'ACTION_FORBIDDEN' &&
+    error.message === 'Copilot is disabled.'
+  ) {
+    return new AIUnavailableError('off', error.message);
+  }
   switch (error.status) {
     case 401:
       return new UnauthorizedError();
     case 402:
       return new PaymentRequiredError();
+    case 403:
+      return new NoAccessError();
     default:
       return new GeneralNetworkError(
         error.code
           ? `${error.code}: ${error.message}\nIdentify: ${error.name}`
-          : error.message
+          : error.message,
+        error.isNetworkError()
       );
   }
 }
 
+export type AICreatedMessage = {
+  readonly sessionId: string;
+  readonly messageId: string;
+};
+
+/** Older servers cannot tell whether a message reached the chat. */
+export type AIWithdrawOutcome =
+  | 'withdrawn'
+  | 'accepted'
+  | 'unsupported'
+  /** The chat does not exist any more. */
+  | 'missing';
+
+/** What became of a question that was stopped before its chat had it. */
+export type AIKeepOutcome =
+  | 'kept'
+  /** It was withdrawn or is too old, or the server refuses it for good. */
+  | 'gone'
+  /** The chat does not exist, or belongs to somebody else. */
+  | 'missing'
+  /** The server is too old: it would answer the question. */
+  | 'unsupported';
+
+/** What the server knows about the last answer of a chat. */
+export type AIAnswerState = {
+  /** Whether the chat has the message that was asked about. */
+  readonly accepted?: boolean;
+  /** The message that is answered, unless it is answered again. */
+  readonly messageId?: string;
+  /** Undefined if the server is too old to stop it. */
+  readonly answerId?: string;
+  /** Undefined if no answer was asked for within a day, or it was cut off. */
+  readonly state?: 'running' | 'answered' | 'stopped' | 'failed';
+  readonly error?: Error;
+};
+
 export function resolveError(err: any) {
-  return codeToError(toUserFriendlyError(err));
+  const original = toUserFriendlyError(err);
+  const error = codeToError(original);
+  // Chat has one error for most failures. Plugins are told them apart.
+  error.cause = original;
+  return error;
 }
 
 export function handleError(src: any) {
@@ -103,11 +195,19 @@ export class CopilotClient {
       url: string,
       eventSourceInitDict?: EventSourceInit
     ) => EventSource,
-    readonly realtime?: Pick<NbstoreService['realtime'], 'request'>
+    readonly realtime?: Pick<NbstoreService['realtime'], 'request'>,
+    readonly fetch?: (
+      input: string,
+      init?: RequestInit & { timeout?: number }
+    ) => Promise<Response>
   ) {}
 
   async createSession(
-    options: OptionsField<typeof createCopilotSessionMutation>
+    options: OptionsField<typeof createCopilotSessionMutation>,
+    requestOptions?: Pick<
+      RequestOptions<typeof createCopilotSessionMutation>,
+      'signal' | 'timeout'
+    >
   ) {
     try {
       const res = await this.gql({
@@ -115,6 +215,8 @@ export class CopilotClient {
         variables: {
           options,
         },
+        signal: requestOptions?.signal,
+        timeout: requestOptions?.timeout,
       });
       return res.createCopilotSession;
     } catch (err) {
@@ -123,12 +225,14 @@ export class CopilotClient {
   }
 
   async createSessionWithHistory(
-    options: OptionsField<typeof createCopilotSessionWithHistoryMutation>
+    options: OptionsField<typeof createCopilotSessionWithHistoryMutation>,
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
         query: createCopilotSessionWithHistoryMutation,
         variables: { options },
+        signal,
       });
       return res.createCopilotSessionWithHistory;
     } catch (err) {
@@ -137,7 +241,8 @@ export class CopilotClient {
   }
 
   async updateSession(
-    options: OptionsField<typeof updateCopilotSessionMutation>
+    options: OptionsField<typeof updateCopilotSessionMutation>,
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
@@ -145,6 +250,7 @@ export class CopilotClient {
         variables: {
           options,
         },
+        signal,
       });
       return res.updateCopilotSession;
     } catch (err) {
@@ -152,13 +258,17 @@ export class CopilotClient {
     }
   }
 
-  async forkSession(options: OptionsField<typeof forkCopilotSessionMutation>) {
+  async forkSession(
+    options: OptionsField<typeof forkCopilotSessionMutation>,
+    signal?: AbortSignal
+  ) {
     try {
       const res = await this.gql({
         query: forkCopilotSessionMutation,
         variables: {
           options,
         },
+        signal,
       });
       return res.forkCopilotSession;
     } catch (err) {
@@ -173,6 +283,7 @@ export class CopilotClient {
       'timeout' | 'signal'
     >
   ) {
+    let messageId: unknown;
     try {
       const res = await this.gql({
         query: createCopilotMessageMutation,
@@ -182,9 +293,141 @@ export class CopilotClient {
         timeout: requestOptions?.timeout,
         signal: requestOptions?.signal,
       });
-      return res.createCopilotMessage;
+      messageId = res?.createCopilotMessage;
     } catch (err) {
       throw resolveError(err);
+    }
+    if (typeof messageId !== 'string' || !messageId.trim()) {
+      throw new GeneralNetworkError('AI message could not be saved.');
+    }
+    return messageId;
+  }
+
+  /** Decides an unknown delivery. A withdrawn message is safe to send again. */
+  async withdrawMessage(
+    { sessionId, messageId }: AICreatedMessage,
+    signal?: AbortSignal
+  ): Promise<AIWithdrawOutcome> {
+    let withdrawn: unknown;
+    try {
+      const res = await this.gql({
+        query: withdrawCopilotMessageMutation,
+        variables: { sessionId, messageId },
+        signal,
+      });
+      withdrawn = res?.withdrawCopilotMessage;
+    } catch (err) {
+      const error = toUserFriendlyError(err);
+      if (
+        error.name === 'GRAPHQL_BAD_REQUEST' &&
+        error.message.includes('Cannot query field "withdrawCopilotMessage"')
+      )
+        return 'unsupported';
+      if (error.name === 'COPILOT_SESSION_NOT_FOUND') return 'missing';
+      throw codeToError(error);
+    }
+    if (typeof withdrawn !== 'boolean')
+      throw new GeneralNetworkError(
+        'AI message delivery could not be checked.'
+      );
+    return withdrawn ? 'withdrawn' : 'accepted';
+  }
+
+  /**
+   * Without a reader the server goes on, so it has to hear of a Stop. One that
+   * is too old to know of it is left alone.
+   */
+  async stopAnswer(sessionId: string, answerId: string) {
+    await this.markStopped(sessionId, answerId);
+  }
+
+  /** False if the server does not know of Stop. */
+  private async markStopped(sessionId: string, answerId: string) {
+    if (!this.fetch) return false;
+    const query = this.paramsToQueryString({ answerId });
+    try {
+      await this.fetch(`/api/copilot/chat/${sessionId}/stop?${query}`, {
+        method: 'POST',
+        timeout: STOP_TIMEOUT,
+      });
+      return true;
+    } catch (err) {
+      const error = toUserFriendlyError(err);
+      if (responseStatus(error) !== 404) throw resolveError(error);
+      return false;
+    }
+  }
+
+  /**
+   * Adds a question to its chat without starting an answer. Older servers
+   * without `/keep` return HTTP 404 and are reported as `unsupported`.
+   */
+  async keepMessage({
+    sessionId,
+    messageId,
+  }: AICreatedMessage): Promise<AIKeepOutcome> {
+    if (!this.fetch) return 'unsupported';
+    const query = this.paramsToQueryString({ messageId });
+    try {
+      const response = await this.fetch(
+        `/api/copilot/chat/${sessionId}/keep?${query}`,
+        {
+          method: 'POST',
+          timeout: KEEP_TIMEOUT,
+          signal: AbortSignal.timeout(KEEP_TIMEOUT),
+        }
+      );
+      if (!response.ok) {
+        if (response.status === 404) return 'unsupported';
+        if ([400, 402, 403, 413, 422].includes(response.status)) return 'gone';
+        throw resolveError({
+          status: response.status,
+          code: 'INTERNAL_SERVER_ERROR',
+          type: 'INTERNAL_SERVER_ERROR',
+          name: 'INTERNAL_SERVER_ERROR',
+          message: 'AI message could not be saved.',
+        });
+      }
+      const body = (await response.json().catch(() => null)) as {
+        status?: unknown;
+      } | null;
+      if (
+        body?.status === 'kept' ||
+        body?.status === 'missing' ||
+        body?.status === 'gone'
+      ) {
+        return body.status;
+      }
+      throw new GeneralNetworkError('AI message could not be saved.');
+    } catch (err) {
+      if (err instanceof GeneralNetworkError) throw err;
+      const error = toUserFriendlyError(err);
+      const status = responseStatus(error);
+      if (status === 404) return 'unsupported';
+      if ([400, 402, 403, 413, 422].includes(status)) return 'gone';
+      throw resolveError(error);
+    }
+  }
+
+  /** Undefined if the server is too old to know, or the chat is gone. */
+  async getAnswer(
+    sessionId: string,
+    messageId?: string,
+    signal?: AbortSignal
+  ): Promise<AIAnswerState | undefined> {
+    const query = this.paramsToQueryString({ messageId });
+    try {
+      const response = await this.fetch?.(
+        `/api/copilot/chat/${sessionId}/answer?${query}`,
+        { signal }
+      );
+      if (!response) return;
+      const { error, ...answer } = await response.json();
+      return error ? { ...answer, error: resolveError(error) } : answer;
+    } catch (err) {
+      const error = toUserFriendlyError(err);
+      if (responseStatus(error) === 404) return;
+      throw resolveError(error);
     }
   }
 
@@ -223,7 +466,7 @@ export class CopilotClient {
       return res.currentUser?.copilot?.chats.edges.map(e => e.node);
     } catch (err) {
       const parsed = toUserFriendlyError(err);
-      if (isAbortError(parsed)) {
+      if (isAbortError(parsed) && signal?.aborted) {
         return [];
       }
       throw resolveError(parsed);
@@ -260,7 +503,8 @@ export class CopilotClient {
     docId?: string,
     options?: RequestOptions<
       typeof getCopilotHistoriesQuery
-    >['variables']['options']
+    >['variables']['options'],
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
@@ -271,12 +515,13 @@ export class CopilotClient {
           docId,
           options,
         },
+        signal,
       });
 
       return res.currentUser?.copilot?.chats.edges.map(e => e.node);
     } catch (err) {
       const parsed = toUserFriendlyError(err);
-      if (isAbortError(parsed)) {
+      if (isAbortError(parsed) && signal?.aborted) {
         return [];
       }
       throw resolveError(parsed);
@@ -289,7 +534,8 @@ export class CopilotClient {
     docId?: string,
     options?: RequestOptions<
       typeof getCopilotHistoryIdsQuery
-    >['variables']['options']
+    >['variables']['options'],
+    signal?: AbortSignal
   ) {
     try {
       const res = await this.gql({
@@ -300,29 +546,38 @@ export class CopilotClient {
           docId,
           options,
         },
+        signal,
       });
 
       return res.currentUser?.copilot?.chats.edges.map(e => e.node);
     } catch (err) {
       const parsed = toUserFriendlyError(err);
-      if (isAbortError(parsed)) {
+      if (isAbortError(parsed) && signal?.aborted) {
         return [];
       }
       throw resolveError(parsed);
     }
   }
 
-  async cleanupSessions(input: {
-    workspaceId: string;
-    docId: string | undefined;
-    sessionIds: string[];
-  }) {
+  async cleanupSessions(
+    input: {
+      workspaceId: string;
+      docId: string | undefined;
+      sessionIds: string[];
+    },
+    requestOptions?: Pick<
+      RequestOptions<typeof cleanupCopilotSessionMutation>,
+      'signal' | 'timeout'
+    >
+  ) {
     try {
       const res = await this.gql({
         query: cleanupCopilotSessionMutation,
         variables: {
           input,
         },
+        signal: requestOptions?.signal,
+        timeout: requestOptions?.timeout,
       });
       return res.cleanupCopilotSession;
     } catch (err) {
@@ -345,6 +600,7 @@ export class CopilotClient {
       runId,
       retry,
       byokLeaseId,
+      answerId,
     }: {
       sessionId: string;
       messageId?: string;
@@ -358,6 +614,7 @@ export class CopilotClient {
       runId?: string;
       retry?: boolean;
       byokLeaseId?: string;
+      answerId?: string;
     },
     endpoint = Endpoint.StreamObject
   ) {
@@ -377,6 +634,7 @@ export class CopilotClient {
       runId,
       retry,
       byokLeaseId,
+      answerId,
     });
     if (queryString) {
       url += `?${queryString}`;

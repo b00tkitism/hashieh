@@ -2,6 +2,7 @@ import { Loading, Scrollable } from '@affine/component';
 import { WorkspaceDetailSkeleton } from '@affine/component/setting-components';
 import type { ModalProps } from '@affine/component/ui/modal';
 import { Modal } from '@affine/component/ui/modal';
+import { useAvailableSettingTab } from '@affine/core/components/plugin-view/settings-tab';
 import {
   AuthService,
   DefaultServerService,
@@ -15,7 +16,7 @@ import type {
 import { GlobalContextService } from '@affine/core/modules/global-context';
 import { createIsland, type Island } from '@affine/core/utils/island';
 import { ServerDeploymentType } from '@affine/graphql';
-import { Trans, useTranslation } from '@affine/i18n';
+import { Trans, useI18n, useTranslation } from '@affine/i18n';
 import { ContactWithUsIcon } from '@blocksuite/icons/rc';
 import { FrameworkScope, useLiveData, useService } from '@toeverything/infra';
 import { debounce } from 'lodash-es';
@@ -33,6 +34,7 @@ import { flushSync } from 'react-dom';
 import { AccountSetting } from './account-setting';
 import { GeneralSetting } from './general-setting';
 import { IssueFeedbackModal } from './issue-feedback-modal';
+import { useReturnFocus } from './return-focus';
 import { SettingSidebar } from './setting-sidebar';
 import { StarAFFiNEModal } from './star-affine-modal';
 import * as style from './style.css';
@@ -71,6 +73,8 @@ const SettingModalInner = ({
     activeTab: initialActiveTab,
     scrollAnchor: initialScrollAnchor,
   });
+  const activeTab =
+    useAvailableSettingTab(settingState.activeTab) ?? 'appearance';
   const globalContextService = useService(GlobalContextService);
   const { i18n } = useTranslation('translation');
 
@@ -199,10 +203,7 @@ const SettingModalInner = ({
       key={`setting-modal-${currentServerId}-${currentLanguageKey}`}
       scope={currentServer.scope}
     >
-      <SettingSidebar
-        activeTab={settingState.activeTab}
-        onTabChange={onTabChange}
-      />
+      <SettingSidebar activeTab={activeTab} onTabChange={onTabChange} />
       <SubPageContext.Provider value={contextValue}>
         <Scrollable.Root>
           <Scrollable.Viewport
@@ -215,19 +216,19 @@ const SettingModalInner = ({
             <div className={style.centerContainer}>
               <div ref={modalContentRef} className={style.content}>
                 <Suspense fallback={<WorkspaceDetailSkeleton />}>
-                  {settingState.activeTab === 'account' &&
+                  {activeTab === 'account' &&
                   loginStatus === 'authenticated' ? (
                     <AccountSetting onChangeSettingState={setSettingState} />
-                  ) : isWorkspaceSetting(settingState.activeTab) ? (
+                  ) : isWorkspaceSetting(activeTab) ? (
                     <WorkspaceSetting
-                      activeTab={settingState.activeTab}
+                      activeTab={activeTab}
                       scrollAnchor={settingState.scrollAnchor}
                       onCloseSetting={onCloseSetting}
                       onChangeSettingState={setSettingState}
                     />
-                  ) : !isWorkspaceSetting(settingState.activeTab) ? (
+                  ) : !isWorkspaceSetting(activeTab) ? (
                     <GeneralSetting
-                      activeTab={settingState.activeTab}
+                      activeTab={activeTab}
                       onChangeSettingState={setSettingState}
                     />
                   ) : null}
@@ -276,12 +277,19 @@ export const SettingDialog = ({
   activeTab,
   scrollAnchor,
 }: DialogComponentProps<WORKSPACE_DIALOG_SCHEMA['setting']>) => {
+  const t = useI18n();
+  const returnFocus = useReturnFocus();
   return (
     <Modal
       width={1280}
       height={920}
       contentOptions={{
         ['data-testid' as string]: 'setting-modal',
+        ['data-yields-to-page' as string]: '',
+        'aria-label': t['com.affine.settingSidebar.title'](),
+        onCloseAutoFocus: returnFocus,
+        // The modal has no title to be named by.
+        'aria-labelledby': undefined,
         style: {
           maxHeight: '85vh',
           maxWidth: 'calc(100dvw - 100px)',
@@ -293,7 +301,7 @@ export const SettingDialog = ({
       open
       onOpenChange={() => close()}
       closeButtonOptions={{
-        style: { right: 14, top: 14 },
+        style: { insetInlineEnd: 14, top: 14 },
       }}
     >
       <Suspense fallback={<CenteredLoading />}>
