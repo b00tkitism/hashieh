@@ -1,4 +1,4 @@
-import { useConfirmModal } from '@affine/component';
+import { ModalConfigContext, useConfirmModal } from '@affine/component';
 import {
   AIAppEvents,
   AIChatRuntime,
@@ -23,12 +23,13 @@ import { useAIChatConfig } from '@affine/core/components/hooks/affine/use-ai-cha
 import { useAISpecs } from '@affine/core/components/hooks/affine/use-ai-specs';
 import { useAISubscribe } from '@affine/core/components/hooks/affine/use-ai-subscribe';
 import {
-  AIDraftService,
   AIModelService,
   AIToolsConfigService,
+  useAIDraft,
 } from '@affine/core/modules/ai-button';
 import {
   EventSourceService,
+  FetchService,
   GraphQLService,
   ServerRealtimeService,
   ServerService,
@@ -39,51 +40,82 @@ import { useSignalValue } from '@affine/core/modules/doc-info/utils';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
 import { PeekViewService } from '@affine/core/modules/peek-view';
 import { AppThemeService } from '@affine/core/modules/theme';
-import { WorkbenchService } from '@affine/core/modules/workbench';
+import { ViewService, WorkbenchService } from '@affine/core/modules/workbench';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
+import { getPluginAI } from '@affine-ext/host/ai';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
 import { DocModeProvider } from '@blocksuite/affine/shared/services';
 import { createSignalFromObservable } from '@blocksuite/affine/shared/utils';
 import type { Store } from '@blocksuite/affine/store';
 import { CenterPeekIcon, Logo1Icon } from '@blocksuite/icons/rc';
-import type { Signal } from '@preact/signals-core';
-import { useFramework, useService } from '@toeverything/infra';
+import { type Signal, signal } from '@preact/signals-core';
+import {
+  useFramework,
+  useLiveData,
+  useService,
+  useServiceOptional,
+} from '@toeverything/infra';
 import { html } from 'lit';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import * as styles from './chat.css';
 
 registerAIAppEffects();
 
-const shouldResetChatPanelOnUserInfoChange = ({
-  previousUserId,
-  nextUserId,
-}: {
-  previousUserId?: string | null;
-  nextUserId?: string | null;
-}) => previousUserId !== undefined && previousUserId !== nextUserId;
+export function useChatPreviewOpen(
+  chatContent: Pick<AIChatContent, 'isPreviewPanelOpen'> | null
+) {
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  useEffect(() => {
+    if (!chatContent) {
+      setIsPreviewOpen(false);
+      return;
+    }
+    const update = () => setIsPreviewOpen(chatContent.isPreviewPanelOpen);
+    update();
+    // Notes side by side have a chat each.
+    const subscription = AIAppEvents.previewPanelOpenChange.subscribe(
+      changed => {
+        if ((changed as unknown) === chatContent) update();
+      }
+    );
+    return () => subscription.unsubscribe();
+  }, [chatContent]);
+  return isPreviewOpen;
+}
 
 export interface SidebarTabProps {
   editor: AffineEditorContainer | null;
   doc: Store;
   onLoad?: ((component: HTMLElement) => void) | null;
+  surface?: 'sidebar' | 'mobile';
 }
 
 export const EditorChatPanel = ({
   editor,
   doc: fallbackDoc,
   onLoad,
+  surface = 'sidebar',
 }: SidebarTabProps) => {
   const framework = useFramework();
   const graphqlService = useService(GraphQLService);
   const eventSourceService = useService(EventSourceService);
+  const fetchService = useService(FetchService);
   const serverRealtimeService = useService(ServerRealtimeService);
   const workbench = useService(WorkbenchService).workbench;
   const workspace = useService(WorkspaceService).workspace;
   const t = useI18n();
 
   const { closeConfirmModal, openConfirmModal } = useConfirmModal();
+  const { onOpen: onHistoryOpen } = useContext(ModalConfigContext);
   const notificationService = useMemo(
     () => new NotificationServiceImpl(closeConfirmModal, openConfirmModal),
     [closeConfirmModal, openConfirmModal]
@@ -97,34 +129,50 @@ export const EditorChatPanel = ({
     reasoningConfig,
     playgroundConfig,
   } = useAIChatConfig();
-  const playgroundVisible = useSignalValue(playgroundConfig.visible) ?? false;
+  const playgroundVisible =
+    (useSignalValue(playgroundConfig.visible) ?? false) &&
+    surface === 'sidebar';
+  const rootRef = useRef<HTMLDivElement>(null);
+  const mobileWidth = useMemo(() => signal<number | undefined>(undefined), []);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (surface !== 'mobile' || !root) return;
+    const observer = new ResizeObserver(() => {
+      mobileWidth.value = root.clientWidth;
+    });
+    mobileWidth.value = root.clientWidth;
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [surface, mobileWidth]);
 
   const [isBodyProvided, setIsBodyProvided] = useState(false);
   const [isHeaderProvided, setIsHeaderProvided] = useState(false);
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
   const chatToolbarContainerRef = useRef<HTMLDivElement | null>(null);
   const chatTabsContainerRef = useRef<HTMLDivElement | null>(null);
-  const userIdRef = useRef<string | null | undefined>(undefined);
 
   const doc = editor?.doc ?? fallbackDoc;
   const host = editor?.host;
   const workspaceId = doc?.workspace.id;
+  const aiDraft = useAIDraft(workspaceId, doc.id);
   const requestService = useMemo(
     () =>
       createAIRequestService(
         graphqlService.gql,
         eventSourceService.eventSource,
         serverRealtimeService,
-        async docIds => {
+        async (docIds, signal) => {
           await Promise.all(
             [workspace.id, 'db$docProperties', ...docIds].map(docId =>
-              workspace.engine.doc.waitForSynced(docId)
+              workspace.engine.doc.waitForSynced(docId, signal)
             )
           );
-        }
+        },
+        fetchService.fetch
       ),
     [
       eventSourceService.eventSource,
+      fetchService.fetch,
       graphqlService.gql,
       serverRealtimeService,
       workspace,
@@ -165,30 +213,35 @@ export const EditorChatPanel = ({
     ) ?? null;
   useEffect(() => {
     if (!host || !workspaceId) return;
-    requestService.setActiveEditorFactory(
-      sessionId =>
-        new DelegatedEditorHost({
-          realtime: serverRealtimeService,
-          host,
-          sessionId,
-          workspaceId,
-          docId: doc.id,
-        })
-    );
-    if (session?.sessionId) {
-      void requestService
-        .activateEditor(session.sessionId)
-        .catch(console.error);
-    }
+    requestService.setActiveEditorFactory(sessionId => {
+      const chat = runtime
+        ?.getSnapshot()
+        .sessions.find(item => item.sessionId === sessionId);
+      // A pinned chat stays open beside other notes, which it does not read.
+      const isOfDoc = !chat || chat.docId === doc.id;
+      return new DelegatedEditorHost({
+        realtime: serverRealtimeService,
+        ...(isOfDoc && { host, docId: doc.id }),
+        sessionId,
+        workspaceId,
+        plugins: getPluginAI(),
+      });
+    });
     return () => requestService.setActiveEditorFactory(undefined);
   }, [
     doc.id,
     host,
+    runtime,
     serverRealtimeService,
     requestService,
-    session?.sessionId,
     workspaceId,
   ]);
+  const activeSessionId = session?.sessionId;
+  useEffect(() => {
+    if (!activeSessionId) return;
+    // Nobody can see the proposals of a chat that is not open.
+    return () => getPluginAI().endSession(activeSessionId);
+  }, [activeSessionId]);
   const appSidebarConfig = useMemo<AppSidebarConfig>(() => {
     return {
       getWidth: () =>
@@ -260,17 +313,19 @@ export const EditorChatPanel = ({
   const deleteSession = useCallback(
     async (sessionToDelete: BlockSuitePresets.AIRecentSession) => {
       if (!runtime) return;
+      const isScopeCurrent = runtime.captureScope();
       const confirm = await notificationService.confirm({
         title: t['com.affine.ai.chat-panel.session.delete.confirm.title'](),
         message: t['com.affine.ai.chat-panel.session.delete.confirm.message'](),
         confirmText: t['Delete'](),
         cancelText: t['Cancel'](),
       });
-      if (!confirm) return;
+      if (!confirm || !isScopeCurrent()) return;
       await runtime.dispatch({
         type: 'deleteSession',
         sessionId: sessionToDelete.sessionId,
       });
+      if (!isScopeCurrent()) return;
       notificationService.toast(
         t['com.affine.ai.chat-panel.session.delete.toast.success'](),
         {}
@@ -278,25 +333,6 @@ export const EditorChatPanel = ({
     },
     [notificationService, runtime, t]
   );
-
-  useEffect(() => {
-    userIdRef.current ??= AIAppEvents.userInfo.value?.id ?? null;
-    const subscription = AIAppEvents.userInfo.subscribe(userInfo => {
-      const nextUserId = userInfo?.id ?? null;
-      const shouldReset = shouldResetChatPanelOnUserInfoChange({
-        previousUserId: userIdRef.current,
-        nextUserId,
-      });
-      userIdRef.current = nextUserId;
-      if (!shouldReset) {
-        return;
-      }
-      runtime?.dispatch({ type: 'initialize' }).catch(console.error);
-    });
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [runtime]);
 
   const chatContent = useAIChatElement({
     containerRef: chatContainerRef,
@@ -322,13 +358,13 @@ export const EditorChatPanel = ({
       );
       content.affineThemeService = framework.get(AppThemeService);
       content.notificationService = notificationService;
-      content.aiDraftService = framework.get(AIDraftService);
+      content.aiDraftService = aiDraft;
       content.aiToolsConfigService = framework.get(AIToolsConfigService);
       content.aiModelService = framework.get(AIModelService);
       content.peekViewService = framework.get(PeekViewService);
       content.subscriptionService = framework.get(SubscriptionService);
       content.onAISubscribe = handleAISubscribe;
-      content.width = sidebarWidthSignal;
+      content.width = surface === 'mobile' ? mobileWidth : sidebarWidthSignal;
       content.onOpenDoc = (docId: string, sessionId?: string) => {
         openDoc(docId, sessionId).catch(console.error);
       };
@@ -352,13 +388,16 @@ export const EditorChatPanel = ({
         docId: doc.id,
         docDisplayConfig,
         notificationService,
+        onHistoryOpen,
         onOpenDoc: (docId: string, sessionId: string) => {
           openDoc(docId, sessionId).catch(console.error);
         },
         onSessionDelete: (
           sessionToDelete: BlockSuitePresets.AIRecentSession
         ) => {
-          deleteSession(sessionToDelete).catch(console.error);
+          deleteSession(sessionToDelete).catch(() => {
+            console.warn('AI chat session could not be deleted.');
+          });
         },
       });
     },
@@ -399,26 +438,16 @@ export const EditorChatPanel = ({
     return () => disposable.forEach(item => item?.unsubscribe());
   }, [chatContent, editor]);
 
-  const [autoResized, setAutoResized] = useState(false);
+  const isPreviewOpen = useChatPreviewOpen(chatContent);
+  const view = useServiceOptional(ViewService)?.view;
+  const isShown = useLiveData(view?.activeSidebarTab$)?.id === 'chat';
   useEffect(() => {
-    if (autoResized) {
-      return;
-    }
-    const subscription = AIAppEvents.previewPanelOpenChange.subscribe(open => {
-      if (!open) {
-        return;
-      }
-      const sidebarWidth = workbench.sidebarWidth$.value;
-      const minSidebarWidth = 1080;
-      if (!sidebarWidth || sidebarWidth < minSidebarWidth) {
-        workbench.setSidebarWidth(minSidebarWidth);
-        setAutoResized(true);
-      }
-    });
-    return () => {
-      subscription.unsubscribe();
-    };
-  }, [autoResized, workbench]);
+    if (!view || !isPreviewOpen || !isShown || surface === 'mobile') return;
+    // The preview opens by itself with every chat that has an artifact, so the
+    // width that the person chose comes back after it.
+    view.neededSidebarWidth$.next(1080);
+    return () => view.neededSidebarWidth$.next(0);
+  }, [isPreviewOpen, isShown, surface, view]);
 
   const openPlayground = useCallback(() => {
     if (!doc || !host) {
@@ -483,7 +512,7 @@ export const EditorChatPanel = ({
   const hasRuntimeSnapshot = !!snapshot;
 
   return (
-    <div className={styles.root}>
+    <div className={styles.root} ref={rootRef} data-chat-surface={surface}>
       {!hasRuntimeSnapshot ? (
         <div className={styles.loadingContainer}>
           <div className={styles.loading}>
@@ -496,15 +525,17 @@ export const EditorChatPanel = ({
       ) : (
         <div className={styles.container}>
           <div className={styles.header}>
-            <div className={styles.title}>
-              {isSynchronizing ? (
-                <span data-testid="chat-panel-embedding-progress">
-                  Synchronizing sources
-                </span>
-              ) : (
-                t['com.affine.ai.chat-panel.title']()
-              )}
-            </div>
+            {(surface === 'sidebar' || isSynchronizing) && (
+              <div className={styles.title}>
+                {isSynchronizing ? (
+                  <span data-testid="chat-panel-embedding-progress">
+                    Synchronizing sources
+                  </span>
+                ) : (
+                  t['com.affine.ai.chat-panel.title']()
+                )}
+              </div>
+            )}
             {playgroundVisible ? (
               <div className={styles.playground} onClick={openPlayground}>
                 <CenterPeekIcon />

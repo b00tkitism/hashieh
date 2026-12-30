@@ -15,13 +15,20 @@ import {
   getTextNodesFromElement,
   invalidateInlineRootTextCache,
 } from './text.js';
+import { isInToken, textPointBesideToken } from './token.js';
 
 export function nativePointToTextPoint(
   node: unknown,
   offset: number
 ): TextPoint | null {
-  if (isNativeTextInVText(node)) {
+  if (isNativeTextInVText(node) && !isInToken(node)) {
     return [node, offset];
+  }
+
+  const beside =
+    node instanceof Node ? textPointBesideToken(node, offset) : null;
+  if (beside) {
+    return beside;
   }
 
   if (isVElement(node)) {

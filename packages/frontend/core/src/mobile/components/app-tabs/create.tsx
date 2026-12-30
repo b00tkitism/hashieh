@@ -8,6 +8,7 @@ import track from '@affine/track';
 import { EditIcon } from '@blocksuite/icons/rc';
 import { useLiveData, useService } from '@toeverything/infra';
 
+import { MobileActionMenu } from '../plugin-actions';
 import { TabItem } from './tab-item';
 import type { AppTabCustomFCProps } from './type';
 
@@ -43,8 +44,11 @@ export const AppTabCreate = ({ tab }: AppTabCustomFCProps) => {
   );
 
   return (
-    <TabItem id={tab.key} onClick={createPage} label="New Page">
-      <EditIcon />
-    </TabItem>
+    <>
+      <TabItem id={tab.key} onClick={createPage} label="New Page">
+        <EditIcon />
+      </TabItem>
+      <MobileActionMenu surface="quick-create" />
+    </>
   );
 };

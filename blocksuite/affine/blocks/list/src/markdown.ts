@@ -6,9 +6,14 @@ import {
 } from '@blocksuite/affine-model';
 import { focusTextModel } from '@blocksuite/affine-rich-text';
 import type { AffineTextAttributes } from '@blocksuite/affine-shared/types';
-import { matchModels, toNumberedList } from '@blocksuite/affine-shared/utils';
+import {
+  getChildrenFor,
+  matchModels,
+  toNumberedList,
+} from '@blocksuite/affine-shared/utils';
 import type { BlockComponent } from '@blocksuite/std';
 import { InlineMarkdownExtension } from '@blocksuite/std/inline';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 export const ListMarkdownExtension =
   InlineMarkdownExtension<AffineTextAttributes>({
@@ -64,13 +69,13 @@ export const ListMarkdownExtension =
           {
             type: type,
             text: model.text?.clone(),
-            children: model.children,
+            children: getChildrenFor(model, ListBlockSchema.model.flavour),
             ...(type === 'todo' ? { checked } : {}),
           },
           parent,
           index
         );
-        store.deleteBlock(model, { deleteChildren: false });
+        deleteReplacedBlocks(model, id, { deleteChildren: false });
         focusTextModel(std, id);
       } else {
         let order = parseInt(match[2]);

@@ -1,12 +1,15 @@
 import { BlockSuiteError, ErrorCode } from '@blocksuite/global/exceptions';
-import { effect, signal } from '@preact/signals-core';
+import { effect, type Signal, signal } from '@preact/signals-core';
 import { createMutex } from 'lib0/mutex.js';
 import * as Y from 'yjs';
 
+import { holds } from '../../reactive/holds.js';
 import {
   Boxed,
   createYProxy,
   native2Y,
+  type ProxyOptions,
+  type Text,
   type UnRecord,
   y2Native,
 } from '../../reactive/index.js';
@@ -15,6 +18,30 @@ import type { Store } from '../store/store.js';
 import { BlockModel } from './block-model.js';
 import type { YBlock } from './types.js';
 import { internalPrimitives } from './zod.js';
+
+type PropListener = NonNullable<ProxyOptions<unknown>['onChange']>;
+
+/**
+ * A shared array or map has only one proxy, which the models of the same block
+ * in several stores share, but each model has its own signals.
+ */
+type SharedProp = {
+  listeners: Map<SyncController, PropListener>;
+  /** For the signals of all models, until the next change. */
+  copy?: { value: unknown };
+};
+const sharedProps = new WeakMap<object, SharedProp>();
+
+/** One copy serves every model. Many stores of a note may be open or unused. */
+function copyOf(value: unknown) {
+  const shared =
+    value instanceof Y.AbstractType ? sharedProps.get(value) : undefined;
+  if (!shared) {
+    return y2Native(value);
+  }
+  shared.copy ??= { value: y2Native(value) };
+  return shared.copy.value;
+}
 
 /**
  * @internal
@@ -35,11 +62,47 @@ export class SyncController {
 
   private readonly _mutex = createMutex();
 
+  /** What the signals got from the document, which so has it already. */
+  private readonly _synced = new Map<string, unknown>();
+
+  /** Signals of props with changes that Yjs is still reporting. */
+  private readonly _outdated = new Set<() => void>();
+
   private readonly _observeYBlockChanges = () => {
+    // Runs when all changes inside of this block have been reported.
+    this.yBlock.observeDeep(() => {
+      const updates = [...this._outdated];
+      this._outdated.clear();
+      updates.forEach(update => {
+        try {
+          update();
+        } catch (error) {
+          // Other blocks still have to hear of this transaction.
+          console.error('An error occurred while updating a prop:', error);
+        }
+      });
+    });
     this.yBlock.observe(event => {
+      if (this.model.isUnknown && !this.model.isFrame) {
+        // Without a schema, only the document says which props exist.
+        this.model.keys = [...this.yBlock.keys()]
+          .filter(key => key.startsWith('prop:'))
+          .map(key => key.replace('prop:', ''));
+      }
       event.keysChanged.forEach(key => {
         const type = event.changes.keys.get(key);
         if (!type) {
+          return;
+        }
+        const value = this.yBlock.get(key);
+        const keyName = key.replace('prop:', '');
+        // Told to read again: what the model has already is not news. A stashed
+        // prop is apart from the shared data until it is popped.
+        if (
+          event.transaction.origin?.force &&
+          (this._stashed.has(keyName) ||
+            holds((this.model.props as UnRecord)[keyName], value))
+        ) {
           return;
         }
         const isLocal =
@@ -50,25 +113,20 @@ export class SyncController {
             ? true
             : event.transaction.origin === this.yBlock.doc.clientID;
         if (type.action === 'update' || type.action === 'add') {
-          const value = this.yBlock.get(key);
-          const keyName = key.replace('prop:', '');
           const proxy = this._getPropsProxy(keyName, value);
           this._byPassUpdate(() => {
             // @ts-expect-error allow magic props
             this.model.props[keyName] = proxy;
-            const signalKey = `${keyName}$`;
-            this._mutex(() => {
-              if (signalKey in this.model.props) {
-                // @ts-expect-error allow magic props
-                this.model.props[signalKey].value = y2Native(value);
-              }
-            });
+            this._setSignal(
+              this.model.props as UnRecord,
+              keyName,
+              value instanceof Y.Text ? proxy : copyOf(value)
+            );
           });
           this.onChange?.(keyName, isLocal);
           return;
         }
         if (type.action === 'delete') {
-          const keyName = key.replace('prop:', '');
           this._byPassUpdate(() => {
             // @ts-expect-error allow magic props
             delete this.model.props[keyName];
@@ -85,6 +143,9 @@ export class SyncController {
   };
 
   private readonly _stashed = new Set<string | number>();
+
+  // See `texts` in ProxyOptions.
+  private readonly _texts = new WeakMap<Y.Text, Text>();
 
   readonly flavour: string;
 
@@ -128,7 +189,7 @@ export class SyncController {
 
   private _createModel(props: UnRecord) {
     const _mutex = this._mutex;
-    const schema = this.schema.flavourSchemaMap.get(this.flavour);
+    const schema = this.schema.resolve(this.flavour);
     if (!schema) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
@@ -144,6 +205,10 @@ export class SyncController {
         const dispose = effect(() => {
           const value = data.value;
           if (!this.model) return;
+          // In a batch or another effect, this runs when the mutex is free
+          // again. Writing the value back would replace all that is in it.
+          if (this._synced.has(key) && this._synced.get(key) === value) return;
+          this._synced.delete(key);
           _mutex(() => {
             // @ts-expect-error allow magic props
             this.model.props[key] = value;
@@ -182,7 +247,7 @@ export class SyncController {
           model.keys.includes(p)
         ) {
           if (this._stashed.has(p)) {
-            setValue(target, p, value);
+            this._setSignal(target, p, value);
             const result = Reflect.set(target, p, value, receiver);
             this.onChange?.(p, true);
             return result;
@@ -194,7 +259,7 @@ export class SyncController {
           }
           this.yBlock.set(`prop:${p}`, yValue);
           const proxy = this._getPropsProxy(p, yValue);
-          setValue(target, p, value);
+          this._setSignal(target, p, value);
           return Reflect.set(target, p, proxy, receiver);
         }
 
@@ -210,7 +275,7 @@ export class SyncController {
           model.keys.includes(p)
         ) {
           this.yBlock.delete(`prop:${p}`);
-          setValue(target, p, undefined);
+          this._setSignal(target, p, undefined);
         }
 
         return Reflect.deleteProperty(target, p);
@@ -218,26 +283,48 @@ export class SyncController {
     });
     model._props = proxy;
 
-    function setValue(target: UnRecord, p: string, value: unknown) {
-      _mutex(() => {
-        // @ts-expect-error allow magic props
-        target[`${p}$`].value = value;
-      });
-    }
     return model;
   }
 
+  private _setSignal(props: UnRecord, key: string, value: unknown) {
+    this._mutex(() => {
+      const data = props[`${key}$`] as Signal<unknown> | undefined;
+      if (data) {
+        this._synced.set(key, value);
+        data.value = value;
+      }
+    });
+  }
+
   private _getPropsProxy(name: string, value: unknown) {
+    const update = () =>
+      this._setSignal(this.model.props as UnRecord, name, copyOf(value));
+    const onChange: PropListener = (_, isLocal, transaction) => {
+      this.onChange?.(name, isLocal);
+      if (!transaction || value instanceof Y.Text) {
+        update();
+        return;
+      }
+      // The signal gets a copy of the whole prop. One for each change inside
+      // of it would freeze the app when many cells of a database change.
+      (transaction.origin?.outdated ?? this._outdated).add(update);
+    };
+    if (
+      !(value instanceof Y.Array || value instanceof Y.Map) ||
+      Boxed.is(value)
+    ) {
+      return createYProxy(value, { texts: this._texts, onChange });
+    }
+    const shared: SharedProp = sharedProps.get(value) ?? {
+      listeners: new Map(),
+    };
+    sharedProps.set(value, shared);
+    shared.listeners.set(this, onChange);
     return createYProxy(value, {
-      onChange: (_, isLocal) => {
-        this.onChange?.(name, isLocal);
-        const signalKey = `${name}$`;
-        if (signalKey in this.model.props) {
-          this._mutex(() => {
-            // @ts-expect-error allow magic props
-            this.model.props[signalKey].value = y2Native(value);
-          });
-        }
+      texts: this._texts,
+      onChange: (...change) => {
+        shared.copy = undefined;
+        [...shared.listeners.values()].forEach(listener => listener(...change));
       },
     });
   }
@@ -292,7 +379,7 @@ export class SyncController {
       );
     }
 
-    const schema = this.schema.flavourSchemaMap.get(flavour);
+    const schema = this.schema.resolve(flavour);
     if (!schema) {
       throw new BlockSuiteError(
         ErrorCode.ModelCRUDError,
@@ -306,13 +393,14 @@ export class SyncController {
       version = schema.version;
     }
 
-    // Set default props if not exists
+    // Set default props if not exists. Building a model must not write to the
+    // document when the schema supplies its defaults on read.
     if (defaultProps) {
       Object.entries(defaultProps).forEach(([key, value]) => {
         if (key in props) return;
 
         const yValue = native2Y(value);
-        if (value !== undefined) {
+        if (value !== undefined && !schema.model.lazyDefaults) {
           this.yBlock.set(`prop:${key}`, yValue);
         }
         props[key] = this._getPropsProxy(key, yValue);

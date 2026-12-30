@@ -5,8 +5,12 @@ import type {
 import { Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { z } from 'zod';
 
-import { OnEvent, PaginationInput } from '../../base';
+import { DocActionDenied, OnEvent, PaginationInput } from '../../base';
 import { DocRole, Models, PublicDocMode } from '../../models';
+import {
+  backendRuntimeErrorCode,
+  BackendRuntimeProvider,
+} from '../backend-runtime';
 import { DocReader } from '../doc/reader';
 import { PermissionAccess } from '../permission';
 import { registerRealtimeLiveQuery } from '../realtime/provider';
@@ -21,6 +25,69 @@ import { DocGrantsService } from './doc-grants';
 const docInput = z
   .object({ workspaceId: z.string(), docId: z.string() })
   .strict();
+
+@Injectable()
+export class DocTrashRealtimeProvider implements OnModuleInit {
+  constructor(
+    private readonly ac: PermissionAccess,
+    private readonly runtime: BackendRuntimeProvider,
+    @Optional() private readonly registry?: RealtimeRegistry
+  ) {}
+
+  onModuleInit() {
+    this.registry?.registerRequest({
+      name: 'doc.trash.review',
+      input: docInput,
+      handle: async (user, { workspaceId, docId }) => {
+        const access = this.ac.user(user.id);
+        await access.workspace(workspaceId).assert('Workspace.Sync');
+        const doc = access.doc(workspaceId, docId);
+        await doc.assert('Doc.Read');
+        await doc.assert('Doc.Delete');
+        try {
+          const revision = await this.runtime.executeDomainCommandV1({
+            command: 'apply_doc_lifecycle',
+            actorUserId: user.id,
+            workspaceId,
+            docId,
+            lifecycle: 'review_deletion',
+          });
+          return {
+            sharedTitle:
+              typeof revision.sharedTitle === 'string'
+                ? revision.sharedTitle
+                : null,
+            review: {
+              kind: 'delete_trashed',
+              accountId: user.id,
+              workspaceId,
+              docId,
+              trashedAt: Number(revision.trashedAt),
+              updatedAt: Number(revision.updatedAt),
+              rootUpdatedAt:
+                revision.rootUpdatedAt === null
+                  ? null
+                  : Number(revision.rootUpdatedAt),
+              reviewedAt: Number(revision.reviewedAt),
+            },
+          };
+        } catch (error) {
+          const code = backendRuntimeErrorCode(error);
+          if (code === 'doc_revision_conflict')
+            return { review: null, sharedTitle: null };
+          if (code === 'domain_permission_denied') {
+            throw new DocActionDenied({
+              action: 'Doc.Delete',
+              docId,
+              spaceId: workspaceId,
+            });
+          }
+          throw error;
+        }
+      },
+    });
+  }
+}
 
 @Injectable()
 export class DocShareRealtimeProvider implements OnModuleInit {

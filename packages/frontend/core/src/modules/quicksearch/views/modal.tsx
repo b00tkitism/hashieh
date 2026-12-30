@@ -1,3 +1,4 @@
+import { useI18n } from '@affine/i18n';
 import * as Dialog from '@radix-ui/react-dialog';
 import { assignInlineVars } from '@vanilla-extract/dynamic';
 import { useEffect } from 'react';
@@ -20,6 +21,7 @@ export const QuickSearchModal = ({
   open,
   children,
 }: React.PropsWithChildren<QuickSearchModalProps>) => {
+  const t = useI18n();
   const [{ status }, toggle] = useTransition({
     timeout: animationTimeout,
   });
@@ -35,9 +37,13 @@ export const QuickSearchModal = ({
             style={assignInlineVars({
               [styles.animationTimeout]: `${animationTimeout}ms`,
             })}
+            aria-describedby={undefined}
             className={styles.modalContent}
             data-state={status}
           >
+            <Dialog.Title className={styles.searchTitle}>
+              {t['Quick Search']()}
+            </Dialog.Title>
             {children}
           </Dialog.Content>
         </div>

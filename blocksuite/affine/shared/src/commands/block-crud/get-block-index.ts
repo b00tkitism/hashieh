@@ -18,13 +18,18 @@ export const getBlockIndexCommand: Command<
     return;
   }
 
-  const parentModel = ctx.std.store.getParent(path);
+  const { store } = ctx.std;
+  const model = store.getModelById(path);
+  const anchor = model && store.getAnchor(model);
+  const parentModel = anchor && store.getParent(anchor);
   if (!parentModel) return;
 
   const parentBlock = ctx.std.view.getBlock(parentModel.id);
   if (!parentBlock) return;
 
-  const blockIndex = parentBlock.childBlocks.findIndex(x => x.blockId === path);
+  const blockIndex = parentBlock.childBlocks.findIndex(
+    x => x.blockId === anchor.id
+  );
 
   next({
     blockIndex,

@@ -1,13 +1,15 @@
 import { Scrollable } from '@affine/component';
 import { PageDetailLoading } from '@affine/component/page-detail-skeleton';
-import { AIAppEvents, type AIChatParams } from '@affine/core/blocksuite/ai';
+import { forwardChatRequests } from '@affine/core/blocksuite/ai/provider/chat-request-routing';
 import type { AffineEditorContainer } from '@affine/core/blocksuite/block-suite-editor';
 import { EditorOutlineViewer } from '@affine/core/blocksuite/outline-viewer';
 import { AffineErrorBoundary } from '@affine/core/components/affine/affine-error-boundary';
 import { useGuard } from '@affine/core/components/guard';
+import { useEnableAI } from '@affine/core/components/hooks/affine/use-enable-ai';
 import { PageNotFound } from '@affine/core/desktop/pages/404';
 import { EditorService } from '@affine/core/modules/editor';
 import { DebugLogger } from '@affine/debug';
+import { PluginDocument } from '@affine-ext/host';
 import { DisposableGroup } from '@blocksuite/affine/global/disposable';
 import { Bound } from '@blocksuite/affine/global/gfx';
 import { RefNodeSlotsProvider } from '@blocksuite/affine/inlines/reference';
@@ -19,8 +21,7 @@ import {
   useServices,
 } from '@toeverything/infra';
 import clsx from 'clsx';
-import { lazy, Suspense, useCallback, useEffect } from 'react';
-import type { Subscription } from 'rxjs';
+import { lazy, Suspense, useCallback, useEffect, useMemo } from 'react';
 
 import { WorkbenchService } from '../../../workbench/services/workbench';
 import type { DocReferenceInfo } from '../../entities/peek-view';
@@ -72,7 +73,9 @@ function fitViewport(
 
 function DocPeekPreviewEditor({
   xywh,
+  previewRequestId,
 }: {
+  previewRequestId?: string;
   xywh?: `[${number},${number},${number},${number}]`;
 }) {
   const { editorService } = useServices({
@@ -80,7 +83,7 @@ function DocPeekPreviewEditor({
   });
   const editor = editorService.editor;
   const doc = editor.doc;
-  const workspace = editor.doc.workspace;
+  const enableAI = useEnableAI();
   const mode = useLiveData(editor.mode$);
   const defaultOpenProperty = useLiveData(editor.defaultOpenProperty$);
   const workbench = useService(WorkbenchService).workbench;
@@ -126,21 +129,24 @@ function DocPeekPreviewEditor({
   );
 
   useEffect(() => {
-    const disposables: Subscription[] = [];
-    const openHandler = (params: AIChatParams | null) => {
-      if (!params) {
-        return;
-      }
-      if (doc) {
+    if (!enableAI || isInTrash || previewRequestId) return;
+    return forwardChatRequests(
+      () => editorElement?.host,
+      () => {
         workbench.openDoc(doc.id);
         peekView.close();
-        // chat panel open is already handled in <DetailPageImpl />
       }
-    };
-    disposables.push(AIAppEvents.requestOpenWithChat.subscribe(openHandler));
-    disposables.push(AIAppEvents.requestSendWithChat.subscribe(openHandler));
-    return () => disposables.forEach(d => d.unsubscribe());
-  }, [doc, peekView, workbench, workspace.id]);
+    );
+  }, [
+    doc.id,
+    editorElement,
+    enableAI,
+    isInTrash,
+    mode,
+    peekView,
+    previewRequestId,
+    workbench,
+  ]);
 
   const openOutlinePanel = useCallback(() => {
     workbench.openDoc(doc.id);
@@ -151,19 +157,43 @@ function DocPeekPreviewEditor({
 
   const canEdit = useGuard('Doc_Update', doc.id);
 
-  const readonly = !canEdit || isInTrash;
+  // A requested preview has a read-only Store of the same Y.Doc. Changing
+  // the normal store would also change a mounted editor behind this dialog.
+  const page = useMemo(
+    () =>
+      previewRequestId
+        ? doc.blockSuiteDoc.doc.getStore({ readonly: true })
+        : doc.blockSuiteDoc,
+    [doc, previewRequestId]
+  );
+  const readonly = !!previewRequestId || !canEdit || isInTrash;
 
   return (
     <AffineErrorBoundary>
+      <PluginDocument
+        workspace={doc.workspace}
+        id={doc.id}
+        readonly={readonly}
+        reason={
+          isInTrash
+            ? 'trash'
+            : previewRequestId && canEdit
+              ? 'user-mode'
+              : 'permission'
+        }
+        overlay
+      />
       <Scrollable.Root>
         <Scrollable.Viewport
           className={clsx('affine-page-viewport', styles.affineDocViewport)}
         >
           <Suspense fallback={<PageDetailLoading />}>
             <BlockSuiteEditor
+              data-affine-editor-peek=""
+              data-plugin-doc-preview={previewRequestId}
               className={styles.editor}
               mode={mode}
-              page={doc.blockSuiteDoc}
+              page={page}
               readonly={readonly}
               onEditorReady={handleOnEditorReady}
               defaultOpenProperty={defaultOpenProperty}
@@ -186,9 +216,11 @@ function DocPeekPreviewEditor({
 export function DocPeekPreview({
   docRef,
   animating,
+  previewRequestId,
 }: {
   docRef: DocReferenceInfo;
   animating?: boolean;
+  previewRequestId?: string;
 }) {
   const {
     docId,
@@ -232,7 +264,7 @@ export function DocPeekPreview({
   return (
     <FrameworkScope scope={doc.scope}>
       <FrameworkScope scope={editor.scope}>
-        <DocPeekPreviewEditor xywh={xywh} />
+        <DocPeekPreviewEditor xywh={xywh} previewRequestId={previewRequestId} />
       </FrameworkScope>
     </FrameworkScope>
   );

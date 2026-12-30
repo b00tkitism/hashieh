@@ -29,9 +29,31 @@ pub(super) async fn create_reply(
   )
   .await?;
   let comment = lock_target(transaction, "comments", &comment).await?;
+  insert_reply(
+    authorizer,
+    transaction,
+    actor_user_id,
+    &comment,
+    content,
+    notification,
+    uuid::Uuid::new_v4().to_string(),
+  )
+  .await
+}
+
+/// The caller has authorized the actor and locked the parent thread.
+pub(super) async fn insert_reply(
+  authorizer: &PermissionAuthorizer,
+  transaction: &mut Transaction<'_, Postgres>,
+  actor_user_id: String,
+  comment: &super::comments::Target,
+  content: Value,
+  notification: CommentNotification,
+  id: String,
+) -> RuntimeResult<Value> {
   let row = sqlx::query(
     r#"INSERT INTO replies (id, workspace_id, doc_id, comment_id, user_id, content)
-       VALUES (gen_random_uuid()::text, $1, $2, $3, $4, $5)
+       VALUES ($6, $1, $2, $3, $4, $5) ON CONFLICT(id) DO NOTHING
        RETURNING jsonb_build_object(
          'sid', sid, 'id', id, 'workspaceId', workspace_id, 'docId', doc_id, 'commentId', comment_id,
          'userId', user_id, 'content', content, 'createdAt', created_at, 'updatedAt', updated_at,
@@ -43,9 +65,11 @@ pub(super) async fn create_reply(
   .bind(&comment.id)
   .bind(&actor_user_id)
   .bind(Json(content))
-  .fetch_one(&mut **transaction)
+  .bind(id)
+  .fetch_optional(&mut **transaction)
   .await
-  .map_err(|error| RuntimeError::database("create reply", error))?;
+  .map_err(|error| RuntimeError::database("create reply", error))?
+  .ok_or_else(super::reviewed_note::stale)?;
   let mut value = value(row, "decode created reply")?;
   let reply_id = value
     .get("id")
@@ -55,7 +79,7 @@ pub(super) async fn create_reply(
     authorizer,
     transaction,
     &actor_user_id,
-    &comment,
+    comment,
     Some(reply_id),
     notification,
   )
@@ -112,7 +136,7 @@ async fn mutate_reply(
   let target = lock_target(transaction, "replies", &target).await?;
   let row = sqlx::query(
     r#"UPDATE replies SET content=coalesce($2, content),
-         deleted_at=CASE WHEN $3 THEN now() ELSE deleted_at END, updated_at=now()
+         deleted_at=CASE WHEN $3 THEN now() ELSE deleted_at END, updated_at=greatest(clock_timestamp(), updated_at + interval '1 millisecond')
        WHERE id=$1 AND deleted_at IS NULL
        RETURNING jsonb_build_object(
          'sid', sid, 'id', id, 'workspaceId', workspace_id, 'docId', doc_id, 'commentId', comment_id,

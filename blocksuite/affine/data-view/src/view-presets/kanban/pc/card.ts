@@ -173,12 +173,14 @@ export class KanbanCard extends SignalWatcher(
         ],
       };
       const target = e.target as HTMLElement;
-      const ref = target.closest('affine-data-view-kanban-cell') ?? this;
+      const cell = target.closest('affine-data-view-kanban-cell');
+      const ref = cell ?? this;
       popCardMenu(
         this.kanbanViewLogic,
         popupTargetFromElement(ref),
         this.cardId,
-        selection
+        selection,
+        cell?.column.id
       );
     }
   };

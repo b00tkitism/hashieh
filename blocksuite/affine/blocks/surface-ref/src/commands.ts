@@ -2,7 +2,7 @@ import { EdgelessCRUDExtension } from '@blocksuite/affine-block-surface';
 import { type SurfaceRefProps } from '@blocksuite/affine-model';
 import type { Command } from '@blocksuite/std';
 import { GfxPrimitiveElementModel } from '@blocksuite/std/gfx';
-import type { BlockModel } from '@blocksuite/store';
+import { type BlockModel, deleteBlankLine } from '@blocksuite/store';
 
 export const insertSurfaceRefBlockCommand: Command<
   {
@@ -50,9 +50,7 @@ export const insertSurfaceRefBlockCommand: Command<
   );
   if (result.length === 0) return;
 
-  if (removeEmptyLine && targetModel.text?.length === 0) {
-    std.store.deleteBlock(targetModel);
-  }
+  if (removeEmptyLine) deleteBlankLine(targetModel, result[0]);
 
   next({
     insertedSurfaceRefBlockId: result[0],

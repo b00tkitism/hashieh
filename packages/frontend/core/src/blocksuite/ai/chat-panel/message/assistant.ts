@@ -70,7 +70,7 @@ export class ChatMessageAssistant extends WithDisposable(ShadowlessElement) {
   accessor session!: CopilotChatHistoryFragment | null | undefined;
 
   @property({ attribute: false })
-  accessor retry!: () => void;
+  accessor retry!: (asNew?: boolean) => void;
 
   @property({ attribute: 'data-testid', reflect: true })
   accessor testId = 'chat-message-assistant';
@@ -133,7 +133,7 @@ export class ChatMessageAssistant extends WithDisposable(ShadowlessElement) {
       }
       ${
         shouldRenderError
-          ? AIChatErrorRenderer(error, host, () => this.retry())
+          ? AIChatErrorRenderer(error, host, asNew => this.retry(asNew))
           : nothing
       }
       ${this.renderEditorActions()}

@@ -74,6 +74,12 @@ e2e('should mention user in a doc', async t => {
   });
   t.truthy(mentionId2);
 
+  // Later metadata may be private. Rendering a previously authorized notice
+  // must not fetch a new title after the recipient lost access.
+  await app.models.workspaceUser.delete(workspace.id, member.id);
+  await app.models.doc.upsertMeta(workspace.id, 'doc-id-1', {
+    title: 'Private after removal',
+  });
   await app.login(member);
   const result = await app.gql({
     query: listNotificationsQuery,

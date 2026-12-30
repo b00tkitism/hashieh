@@ -1056,6 +1056,7 @@ async fn authoritative_byok_and_mixed_owner_storage_use_current_facts() {
     .collect::<Vec<_>>();
   let eleventh_decision = runtime
     .reserve_workspace_seats_v1(crate::runtime::types::RuntimeSeatReservationInput {
+      membership_review: None,
       workspace_id: free_ws.clone(),
       actor_user_id: free_owner.clone(),
       targets: eleven_targets,
@@ -1160,6 +1161,7 @@ async fn license_seat_expansion_requires_a_current_signed_quantity() {
   assert!(
     runtime
       .reserve_workspace_review_seat_v1(RuntimeSeatReviewInput {
+        invite_link_id: None,
         workspace_id: workspace.clone(),
         target_user_id: reviewer.clone(),
         inviter_user_id: owner.clone(),
@@ -1169,6 +1171,7 @@ async fn license_seat_expansion_requires_a_current_signed_quantity() {
   );
   assert!(server.requests().is_empty());
   let invite = || RuntimeSeatReservationInput {
+    membership_review: None,
     workspace_id: workspace.clone(),
     actor_user_id: owner.clone(),
     targets: vec![RuntimeSeatReservationTarget {
@@ -1212,6 +1215,8 @@ async fn license_seat_expansion_requires_a_current_signed_quantity() {
   assert!(
     runtime
       .activate_workspace_seat_v1(RuntimeSeatActivationInput {
+        membership_review: None,
+        invite_link_id: None,
         workspace_id: workspace.clone(),
         actor_user_id: owner.clone(),
         target_user_id: reviewer,

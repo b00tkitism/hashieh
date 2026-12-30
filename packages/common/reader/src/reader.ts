@@ -767,6 +767,7 @@ export async function readAllBlocksFromDoc({
     } else if (flavour === 'affine:database') {
       const texts = [];
       const columnsObj = block.get('prop:columns');
+      const liveColumns = new Set<string>();
       const databaseTitle = block.get('prop:title');
       if (databaseTitle instanceof YText) {
         texts.push(databaseTitle.toString());
@@ -776,6 +777,8 @@ export async function readAllBlocksFromDoc({
           if (!(column instanceof YMap)) {
             continue;
           }
+          const columnId = column.get('id');
+          if (typeof columnId === 'string') liveColumns.add(columnId);
           if (typeof column.get('name') === 'string') {
             texts.push(column.get('name'));
           }
@@ -802,13 +805,16 @@ export async function readAllBlocksFromDoc({
 
       const databaseRefs: { refDocId: string; ref: string }[] = [];
       const cellsObj = block.get('prop:cells');
-      if (cellsObj instanceof YMap) {
-        for (const row of cellsObj.values()) {
-          if (!(row instanceof YMap)) {
+      // Row and column removal can retain old cells for Undo.
+      const rowIds = block.get('sys:children');
+      if (cellsObj instanceof YMap && rowIds instanceof YArray) {
+        for (const rowId of rowIds) {
+          const row = cellsObj.get(rowId);
+          if (!(row instanceof YMap) || !blocks.has(rowId)) {
             continue;
           }
-          for (const cell of row.values()) {
-            if (!(cell instanceof YMap)) {
+          for (const [columnId, cell] of row) {
+            if (!liveColumns.has(columnId) || !(cell instanceof YMap)) {
               continue;
             }
             const deltas = getTextDeltasFromCellValue(cell.get('value'));

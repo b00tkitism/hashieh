@@ -126,7 +126,7 @@ export class OutlineBlockPreview extends SignalWatcher(
   }
 
   override render() {
-    return html`<div class=${styles.outlineBlockPreview}>
+    return html`<div dir="auto" class=${styles.outlineBlockPreview}>
       ${this.renderBlockByFlavour()}
     </div>`;
   }

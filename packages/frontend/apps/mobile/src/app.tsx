@@ -1,3 +1,4 @@
+import { reloadWithoutWorker } from '@affine/core/bootstrap/lost-worker';
 import { AffineContext } from '@affine/core/components/context';
 import { AppFallback } from '@affine/core/mobile/components/app-fallback';
 import { configureMobileModules } from '@affine/core/mobile/modules';
@@ -14,9 +15,10 @@ import {
 import { PopupWindowProvider } from '@affine/core/modules/url';
 import { configureBrowserWorkbenchModule } from '@affine/core/modules/workbench';
 import { configureBrowserWorkspaceFlavours } from '@affine/core/modules/workspace-engine';
-import { getWorkerUrl } from '@affine/env/worker';
+import { canShareWorker, getWorkerUrl } from '@affine/env/worker';
 import { StoreManagerClient } from '@affine/nbstore/worker/client';
 import { setTelemetryTransport } from '@affine/track';
+import { configurePluginHostModule, PluginStartup } from '@affine-ext/host';
 import { Framework, FrameworkRoot, getCurrentStore } from '@toeverything/infra';
 import { OpClient } from '@toeverything/infra/op';
 import { Suspense } from 'react';
@@ -25,17 +27,18 @@ import { RouterProvider } from 'react-router-dom';
 let storeManagerClient: StoreManagerClient;
 
 const workerUrl = getWorkerUrl('nbstore');
-if (window.SharedWorker) {
-  const worker = new SharedWorker(workerUrl, { name: 'affine-shared-worker' });
+if (canShareWorker()) {
+  // An older tab may still have the previous worker URL open.
+  const worker = new SharedWorker(workerUrl, { name: workerUrl });
+  reloadWithoutWorker(worker, workerUrl);
   storeManagerClient = new StoreManagerClient(new OpClient(worker.port));
 } else {
   const worker = new Worker(workerUrl);
+  reloadWithoutWorker(worker, workerUrl);
   storeManagerClient = new StoreManagerClient(new OpClient(worker));
 }
 setTelemetryTransport(storeManagerClient.telemetry);
-window.addEventListener('beforeunload', () => {
-  storeManagerClient.dispose();
-});
+storeManagerClient.disposeWithPage();
 
 const framework = new Framework();
 configureCommonModules(framework);
@@ -134,6 +137,7 @@ framework.impl(VirtualKeyboardProvider, {
     };
   },
 });
+configurePluginHostModule(framework);
 const frameworkProvider = framework.provider();
 
 // setup application lifecycle events, and emit application start event
@@ -151,6 +155,7 @@ export function App() {
             <RouterProvider router={router} />
           </AffineContext>
         </I18nProvider>
+        <PluginStartup />
       </FrameworkRoot>
     </Suspense>
   );

@@ -6,6 +6,12 @@ import {
 } from '@affine/component';
 import type { DocCustomPropertyInfo } from '@affine/core/modules/db';
 import { WorkspacePropertyService } from '@affine/core/modules/workspace-property';
+import {
+  hasChoices,
+  optionKey,
+  propertyChoices,
+  propertyLabel,
+} from '@affine/core/modules/workspace-property/typed';
 import { Trans, useI18n } from '@affine/i18n';
 import { DeleteIcon, InvisibleIcon, ViewIcon } from '@blocksuite/icons/rc';
 import { useLiveData, useService } from '@toeverything/infra';
@@ -174,6 +180,57 @@ export const EditWorkspacePropertyMenuItems = ({
           {t[`com.affine.page-properties.property.${propertyType}`]()}
         </div>
       </div>
+      {!readonly && hasChoices(propertyInfo.type) && (
+        <div style={{ maxHeight: 160, overflowY: 'auto', paddingInline: 8 }}>
+          {propertyChoices(propertyInfo).map(({ id, name }) => (
+            <input
+              type="text"
+              key={id + ':' + name}
+              aria-label={
+                t['com.affine.page-properties.property.rename-choice']() +
+                ' ' +
+                name
+              }
+              maxLength={128}
+              defaultValue={name}
+              onKeyDown={event => {
+                event.stopPropagation();
+                if (event.key === 'Enter') event.currentTarget.blur();
+                if (event.key === 'Escape') {
+                  event.currentTarget.value = name;
+                  event.currentTarget.blur();
+                }
+              }}
+              onBlur={event => {
+                const next = propertyLabel.safeParse(event.currentTarget.value);
+                const current =
+                  workspacePropertyService.propertyInfo$(propertyId).value;
+                if (
+                  !current ||
+                  !next.success ||
+                  !propertyChoices(current).some(
+                    v => v.id === id && v.name === name
+                  )
+                ) {
+                  event.currentTarget.value = name;
+                  return;
+                }
+                if (next.data !== name)
+                  workspacePropertyService.updatePropertyInfo(propertyId, {
+                    [optionKey(id)]: next.data,
+                  });
+              }}
+              style={{
+                display: 'block',
+                width: '100%',
+                padding: 6,
+                color: 'inherit',
+                background: 'transparent',
+              }}
+            />
+          ))}
+        </div>
+      )}
       <MenuSeparator />
       <MenuItem
         prefixIcon={<ViewIcon />}

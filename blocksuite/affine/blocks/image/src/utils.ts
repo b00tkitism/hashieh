@@ -23,7 +23,7 @@ import {
 import { Bound, type IVec, Vec } from '@blocksuite/global/gfx';
 import { BlockSelection, type BlockStdScope } from '@blocksuite/std';
 import { GfxControllerIdentifier } from '@blocksuite/std/gfx';
-import type { BlockModel } from '@blocksuite/store';
+import { addBlockCopy, type BlockModel } from '@blocksuite/store';
 
 import {
   SURFACE_IMAGE_CARD_HEIGHT,
@@ -423,20 +423,11 @@ export function duplicate(block: ImageBlockComponent) {
     ...duplicateProps
   } = blockProps;
 
-  const { store } = model;
-  const parent = store.getParent(model);
-  if (!parent) {
+  const duplicateId = addBlockCopy(model, duplicateProps);
+  if (!duplicateId) {
     console.error(`Parent not found for block(${model.flavour}) ${model.id}`);
     return;
   }
-
-  const index = parent?.children.indexOf(model);
-  const duplicateId = store.addBlock(
-    model.flavour,
-    duplicateProps,
-    parent,
-    index + 1
-  );
 
   const editorHost = block.host;
   editorHost.updateComplete

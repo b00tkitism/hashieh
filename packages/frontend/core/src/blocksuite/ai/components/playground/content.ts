@@ -20,12 +20,11 @@ import { property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 
 import type { AppSidebarConfig } from '../../chat-panel/chat-config';
+import { PlaygroundAIChatSessionStrategy } from '../../runtime/chat';
 import {
-  AIChatRuntime,
-  type AIChatScope,
-  PlaygroundAIChatSessionStrategy,
-} from '../../runtime/chat';
-import { getAIRequestService } from '../../runtime/request';
+  type AIChatRequestScope,
+  AIChatScopeController,
+} from '../../runtime/chat/scope-controller';
 import type { SearchMenuConfig } from '../ai-chat-add-context';
 import type { DocDisplayConfig } from '../ai-chat-chips';
 import type { AIPlaygroundConfig, AIReasoningConfig } from '../ai-chat-input';
@@ -126,39 +125,50 @@ export class PlaygroundContent extends SignalWatcher(
 
   private isSending = false;
 
-  private createSessionRuntime(scope: AIChatScope) {
-    return new AIChatRuntime({
-      request: getAIRequestService(),
-      scope,
-      strategy: new PlaygroundAIChatSessionStrategy(),
-    });
-  }
+  private readonly elementListeners = new Map<HTMLElement, () => void>();
+  private addingChat: Promise<void> | null = null;
+  private readonly scopeController = new AIChatScopeController(
+    this,
+    () =>
+      this.doc && this.host
+        ? [this.doc, this.host, this.doc.workspace.id, this.doc.id]
+        : undefined,
+    scope => {
+      this.clearElementListeners();
+      this.rootSessionId = undefined;
+      this.sessions = [];
+      this.sharedInputValue = '';
+      this.addingChat = null;
+      this.isSending = false;
+      if (scope?.accountId)
+        this.getSessions(scope).catch(() => {
+          if (scope.isCurrent())
+            console.warn('AI playground history could not be loaded.');
+        });
+    }
+  );
 
-  private readonly getSessions = async () => {
+  private readonly getSessions = async (scope: AIChatRequestScope) => {
+    if (!scope.isCurrent()) return;
+    const doc = this.doc;
     const sessions =
-      (await getAIRequestService().getSessions(
-        this.doc.workspace.id,
-        this.doc.id,
-        { action: false }
+      (await scope.request.getSessions(
+        doc.workspace.id,
+        doc.id,
+        { action: false },
+        scope.signal
       )) || [];
+    if (!scope.isCurrent()) return;
     const rootSession = sessions?.findLast(session => !session.parentSessionId);
     if (!rootSession) {
-      const runtime = this.createSessionRuntime({
-        kind: 'playground',
-        workspaceId: this.doc.workspace.id,
-        docId: this.doc.id,
-      });
-      try {
-        const rootSession = await runtime.createSession();
-        if (rootSession) {
-          this.rootSessionId = rootSession.sessionId;
-          const forkSession = await this.forkSession(rootSession.sessionId);
-          if (forkSession) {
-            this.sessions = [forkSession];
-          }
+      const created = await this.forkSession(scope);
+      if (!scope.isCurrent()) return;
+      if (created) {
+        this.rootSessionId = created.sessionId;
+        const forkSession = await this.forkSession(scope, created.sessionId);
+        if (forkSession && scope.isCurrent()) {
+          this.sessions = [forkSession];
         }
-      } finally {
-        runtime.dispose();
       }
     } else {
       this.rootSessionId = rootSession.sessionId;
@@ -168,40 +178,75 @@ export class PlaygroundContent extends SignalWatcher(
       if (childSessions.length > 0) {
         this.sessions = childSessions;
       } else {
-        const forkSession = await this.forkSession(rootSession.sessionId);
-        if (forkSession) {
+        const forkSession = await this.forkSession(
+          scope,
+          rootSession.sessionId
+        );
+        if (forkSession && scope.isCurrent()) {
           this.sessions = [forkSession];
         }
       }
     }
   };
 
-  private readonly forkSession = async (parentSessionId: string) => {
-    const runtime = this.createSessionRuntime({
-      kind: 'playground',
-      workspaceId: this.doc.workspace.id,
-      docId: this.doc.id,
-      parentSessionId,
-    });
-    try {
-      return (await runtime.createSession()) ?? undefined;
-    } finally {
-      runtime.dispose();
-    }
+  private readonly forkSession = async (
+    scope: AIChatRequestScope,
+    parentSessionId?: string
+  ) => {
+    if (!scope.isCurrent()) return;
+    const session = await new PlaygroundAIChatSessionStrategy().createSession(
+      {
+        kind: 'playground',
+        workspaceId: this.doc.workspace.id,
+        docId: this.doc.id,
+        parentSessionId,
+      },
+      scope.request,
+      {},
+      scope.signal
+    );
+    return scope.isCurrent() ? (session ?? undefined) : undefined;
   };
 
   private readonly addChat = async () => {
-    if (!this.rootSessionId) {
+    const scope = this.scopeController.capture();
+    if (!scope?.accountId || !this.rootSessionId) {
       return;
     }
-    const forkSession = await this.forkSession(this.rootSessionId);
-    if (forkSession) {
-      this.sessions = [...this.sessions, forkSession];
+    if (this.addingChat) return this.addingChat;
+    const pending = this.forkSession(scope, this.rootSessionId)
+      .then(forkSession => {
+        if (forkSession && scope.isCurrent())
+          this.sessions = [...this.sessions, forkSession];
+      })
+      .catch(() => {
+        if (scope.isCurrent())
+          console.warn('AI playground chat could not be added.');
+      });
+    this.addingChat = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.addingChat === pending) this.addingChat = null;
     }
   };
 
+  private clearElementListeners() {
+    for (const dispose of this.elementListeners.values()) dispose();
+    this.elementListeners.clear();
+  }
+
+  private pruneElementListeners() {
+    for (const [element, dispose] of this.elementListeners) {
+      if (this.contains(element)) continue;
+      dispose();
+      this.elementListeners.delete(element);
+    }
+  }
+
   private setupTextareaSync() {
     const observer = new MutationObserver(() => {
+      this.pruneElementListeners();
       this.syncAllTextareas();
       this.syncAllSendButtons();
     });
@@ -209,7 +254,10 @@ export class PlaygroundContent extends SignalWatcher(
       childList: true,
       subtree: true,
     });
-    this._disposables.add(() => observer.disconnect());
+    this._disposables.add(() => {
+      observer.disconnect();
+      this.clearElementListeners();
+    });
     this.syncAllTextareas();
     this.syncAllSendButtons();
   }
@@ -230,12 +278,15 @@ export class PlaygroundContent extends SignalWatcher(
   }
 
   private setupTextareaListeners(textarea: HTMLTextAreaElement) {
-    if (textarea.dataset.synced) return;
+    if (this.elementListeners.has(textarea)) return;
+    const scope = this.scopeController.capture();
+    if (!scope?.accountId) return;
+    let pasteTimer: ReturnType<typeof setTimeout> | undefined;
 
     textarea.dataset.synced = 'true';
 
     const handleInput = (event: Event) => {
-      if (this.isUpdatingTextareas) return;
+      if (this.isUpdatingTextareas || !scope.isCurrent()) return;
 
       const target = event.target as HTMLTextAreaElement;
       const newValue = target.value;
@@ -248,10 +299,12 @@ export class PlaygroundContent extends SignalWatcher(
 
     // paste need delay to ensure the content is fully processed
     const handlePaste = (event: ClipboardEvent) => {
-      if (this.isUpdatingTextareas) return;
+      if (this.isUpdatingTextareas || !scope.isCurrent()) return;
 
       const target = event.target as HTMLTextAreaElement;
-      setTimeout(() => {
+      clearTimeout(pasteTimer);
+      pasteTimer = setTimeout(() => {
+        if (!scope.isCurrent() || !this.contains(target)) return;
         const newValue = target.value;
         if (newValue !== this.sharedInputValue) {
           this.sharedInputValue = newValue;
@@ -263,7 +316,9 @@ export class PlaygroundContent extends SignalWatcher(
     textarea.addEventListener('input', handleInput);
     textarea.addEventListener('paste', handlePaste);
 
-    this._disposables.add(() => {
+    this.elementListeners.set(textarea, () => {
+      clearTimeout(pasteTimer);
+      delete textarea.dataset.synced;
       textarea.removeEventListener('input', handleInput);
       textarea.removeEventListener('paste', handlePaste);
     });
@@ -305,26 +360,29 @@ export class PlaygroundContent extends SignalWatcher(
   }
 
   private setupSendButtonListener(button: HTMLElement) {
-    if (button.dataset.syncSetup) return;
+    if (this.elementListeners.has(button)) return;
+    const scope = this.scopeController.capture();
+    if (!scope?.accountId) return;
 
     button.dataset.syncSetup = 'true';
 
     const handleSendClick = async (_event: MouseEvent) => {
-      if (this.isSending) {
+      if (this.isSending || !scope.isCurrent()) {
         return;
       }
       this.isSending = true;
       try {
         await this.triggerOtherSendButtons(button);
       } finally {
-        this.isSending = false;
+        if (scope.isCurrent()) this.isSending = false;
       }
     };
 
     // oxlint-disable-next-line typescript/no-misused-promises
     button.addEventListener('click', handleSendClick);
 
-    this._disposables.add(() => {
+    this.elementListeners.set(button, () => {
+      delete button.dataset.syncSetup;
       // oxlint-disable-next-line typescript/no-misused-promises
       button.removeEventListener('click', handleSendClick);
     });
@@ -345,8 +403,8 @@ export class PlaygroundContent extends SignalWatcher(
         });
 
         button.dispatchEvent(clickEvent);
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.warn('AI playground message could not be sent.');
       }
     });
 
@@ -355,7 +413,6 @@ export class PlaygroundContent extends SignalWatcher(
 
   override connectedCallback() {
     super.connectedCallback();
-    this.getSessions().catch(console.error);
     this.setupTextareaSync();
   }
 

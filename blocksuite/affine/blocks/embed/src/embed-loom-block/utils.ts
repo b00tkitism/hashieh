@@ -51,16 +51,19 @@ export async function refreshEmbedLoomUrlData(
     description = null,
     image = null;
 
+  const { url } = embedLoomElement.model.props;
+  const stale = () =>
+    signal?.aborted || embedLoomElement.model.props.url !== url;
   try {
     embedLoomElement.loading = true;
 
     const queryUrlData = embedLoomElement.service?.queryUrlData;
     if (!queryUrlData) return;
 
-    const loomUrlData = await queryUrlData(embedLoomElement.model);
+    const loomUrlData = await queryUrlData(embedLoomElement.model, signal);
     ({ title = null, description = null, image = null } = loomUrlData);
 
-    if (signal?.aborted) return;
+    if (stale() || embedLoomElement.store.readonly) return;
 
     embedLoomElement.store.updateBlock(embedLoomElement.model, {
       title,
@@ -68,8 +71,8 @@ export async function refreshEmbedLoomUrlData(
       image,
     });
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) return;
+    if (stale() || isAbortError(error)) return;
   } finally {
-    embedLoomElement.loading = false;
+    if (!stale()) embedLoomElement.loading = false;
   }
 }

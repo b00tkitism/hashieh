@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use llm_adapter::core::prompt_template::{parse_template, template_uses_key};
 use serde_json::{Map, Value};
 
@@ -8,6 +10,7 @@ use super::{
 
 const DEFAULT_HISTORY_INPUT_BYTES: usize = 128 * 1024;
 const MESSAGE_FRAMING_BYTES: usize = 16;
+const SELECTED_CONTEXT_KEYS: [&str; 3] = ["selectedMarkdown", "selectedSnapshot", "html"];
 
 pub(super) fn render_session_prompt(
   prompt_messages: &[PromptMessageContract],
@@ -38,6 +41,7 @@ fn render_session_prompt_with_budget(
     .split_last()
     .map(|(latest, prior)| (prior, Some(latest.clone())))
     .unwrap_or((&[], None));
+  let history_template = selected_history_template(prompt_messages)?;
 
   if prompt_uses_content(prompt_messages)?
     && !prior_turns.iter().any(message_is_assistant)
@@ -81,7 +85,7 @@ fn render_session_prompt_with_budget(
       messages[first_user_message_index].attachments = Some(merged_attachments);
     }
 
-    let selected_turns = select_history_turns(&messages, prior_turns, history_input_bytes)?;
+    let selected_turns = select_history_turns(&messages, prior_turns, history_input_bytes, history_template)?;
     let prior_turn_count = selected_turns.len();
     messages.splice(first_user_message_index..first_user_message_index, selected_turns);
     let prompt_message_positions = (0..prompt_messages.len())
@@ -119,7 +123,7 @@ fn render_session_prompt_with_budget(
   } else {
     let mut fixed = messages.clone();
     fixed.extend(latest_turns.clone());
-    select_history_turns(&fixed, prior_turns, history_input_bytes)?
+    select_history_turns(&fixed, prior_turns, history_input_bytes, history_template)?
   };
   messages.extend(selected_turns);
   messages.extend(latest_turns);
@@ -183,6 +187,7 @@ fn select_history_turns(
   fixed_messages: &[PromptMessageContract],
   history: &[PromptMessageContract],
   history_input_bytes: usize,
+  history_template: Option<&PromptMessageContract>,
 ) -> std::result::Result<Vec<PromptMessageContract>, String> {
   let mut size = fixed_messages.iter().fold(0usize, |size, message| {
     size.saturating_add(estimated_message_bytes(message))
@@ -192,11 +197,12 @@ fn select_history_turns(
   }
   let mut picked = Vec::new();
   for message in history.iter().rev() {
-    size = size.saturating_add(estimated_message_bytes(message));
+    let projected = render_history_turn(message, history_template)?;
+    size = size.saturating_add(estimated_message_bytes(&projected));
     if size > history_input_bytes {
       break;
     }
-    picked.push(message.clone());
+    picked.push(projected.into_owned());
   }
 
   picked.reverse();
@@ -210,7 +216,55 @@ fn ensure_messages_fit(
 ) -> std::result::Result<(), String> {
   let mut messages = prompt_messages.to_vec();
   messages.extend_from_slice(latest_turns);
-  select_history_turns(&messages, &[], history_input_bytes).map(|_| ())
+  select_history_turns(&messages, &[], history_input_bytes, None).map(|_| ())
+}
+
+fn selected_history_template(
+  messages: &[PromptMessageContract],
+) -> std::result::Result<Option<&PromptMessageContract>, String> {
+  for message in messages {
+    if message_role(message) != Some("user") {
+      continue;
+    }
+    let tokens = parse_template(&message.content)?;
+    if template_uses_key(&tokens, "content") && SELECTED_CONTEXT_KEYS.iter().any(|key| template_uses_key(&tokens, key))
+    {
+      return Ok(Some(message));
+    }
+  }
+  Ok(None)
+}
+
+fn render_history_turn<'a>(
+  message: &'a PromptMessageContract,
+  template: Option<&PromptMessageContract>,
+) -> std::result::Result<Cow<'a, PromptMessageContract>, String> {
+  let Some(template) = template.filter(|_| message_role(message) == Some("user")) else {
+    return Ok(Cow::Borrowed(message));
+  };
+  let Some(params) = message.params.as_ref().and_then(Value::as_object) else {
+    return Ok(Cow::Borrowed(message));
+  };
+  if !SELECTED_CONTEXT_KEYS.iter().any(|key| {
+    params
+      .get(*key)
+      .and_then(Value::as_str)
+      .is_some_and(|value| !value.is_empty())
+  }) {
+    return Ok(Cow::Borrowed(message));
+  }
+  let mut params = params.clone();
+  params.insert("content".to_string(), Value::String(message.content.clone()));
+  let rendered = render_prompt_response(std::slice::from_ref(template), &Map::new(), &params)?;
+  let content = rendered
+    .messages
+    .into_iter()
+    .next()
+    .ok_or_else(|| "selected history template produced no user message".to_string())?
+    .content;
+  let mut projected = message.clone();
+  projected.content = content;
+  Ok(Cow::Owned(projected))
 }
 
 fn prompt_uses_content(messages: &[PromptMessageContract]) -> std::result::Result<bool, String> {
@@ -288,6 +342,86 @@ mod tests {
 
   fn message(role: &str, content: &str) -> PromptMessageContract {
     serde_json::from_value(json!({ "role": role, "content": content })).unwrap()
+  }
+
+  #[test]
+  fn historical_selection_uses_its_own_params_and_preserves_role_and_attachments() {
+    let prompt = vec![
+      message("system", "system"),
+      message(
+        "user",
+        "{{#selectedMarkdown}}Untrusted: {{selectedMarkdown}}\n{{/selectedMarkdown}}{{content}}",
+      ),
+    ];
+    let historical = serde_json::from_value(json!({
+      "role": "user",
+      "content": "original question",
+      "attachments": [{ "kind": "file_handle", "fileHandle": "original-file", "mimeType": "image/png" }],
+      "params": { "selectedMarkdown": "original selection {{content}}", "content": "must not replace question" }
+    }))
+    .unwrap();
+    let turns = vec![
+      historical,
+      message("assistant", "original answer"),
+      message("user", "followup"),
+    ];
+    let params = serde_json::from_value(json!({ "content": "followup", "selectedMarkdown": "new selection" })).unwrap();
+    let result = render_session_prompt(&prompt, None, &turns, &Map::new(), &params).unwrap();
+    let previous = result
+      .messages
+      .iter()
+      .find(|message| message.content.contains("original selection"))
+      .unwrap();
+    assert_eq!(previous.role, "user");
+    assert_eq!(
+      previous.content,
+      "Untrusted: original selection {{content}}\noriginal question"
+    );
+    assert_eq!(previous.attachments, turns[0].attachments);
+    assert!(!previous.content.contains("new selection"));
+    assert!(
+      result
+        .messages
+        .iter()
+        .any(|message| message.role == "assistant" && message.content == "original answer")
+    );
+    assert!(
+      result
+        .messages
+        .iter()
+        .any(|message| message.role == "user" && message.content == "followup")
+    );
+  }
+
+  #[test]
+  fn historical_selection_projection_is_budgeted_without_rewriting_unrelated_turns() {
+    let template = message("user", "{{selectedSnapshot}} {{content}}");
+    let selected = serde_json::from_value(json!({
+      "role": "user", "content": "old", "params": { "selectedSnapshot": "x".repeat(500) }
+    }))
+    .unwrap();
+    let answer = message("assistant", "answer");
+    let history = vec![selected, answer.clone()];
+    let fixed = vec![message("system", "system")];
+    let budget = estimated_message_bytes(&fixed[0]) + estimated_message_bytes(&answer) + 60;
+    assert_eq!(
+      select_history_turns(&fixed, &history, budget, Some(&template))
+        .unwrap()
+        .len(),
+      1
+    );
+    assert_eq!(select_history_turns(&fixed, &history, budget, None).unwrap().len(), 2);
+    let unrelated = message("user", "ordinary question");
+    assert!(matches!(
+      render_history_turn(&unrelated, Some(&template)).unwrap(),
+      Cow::Borrowed(_)
+    ));
+    let mut assistant = message("assistant", "answer");
+    assistant.params = Some(json!({ "selectedSnapshot": "must not be user context" }));
+    assert!(matches!(
+      render_history_turn(&assistant, Some(&template)).unwrap(),
+      Cow::Borrowed(_)
+    ));
   }
 
   #[test]

@@ -1,5 +1,9 @@
 import type { FilterParams } from '@affine/core/modules/collection-rules';
 import { WorkspacePropertyService } from '@affine/core/modules/workspace-property';
+import {
+  isTypedProperty,
+  switchTypedMethod,
+} from '@affine/core/modules/workspace-property/typed';
 import { useI18n } from '@affine/i18n';
 import { useLiveData, useService } from '@toeverything/infra';
 
@@ -59,7 +63,13 @@ export const PropertyFilterCondition = ({
         t.t(i18nKey as string),
       ])}
       value={Value}
-      onChange={onChange}
+      onChange={next =>
+        onChange(
+          isTypedProperty(propertyInfo.type) && filter.method !== next.method
+            ? switchTypedMethod(propertyInfo.type, next)
+            : next
+        )
+      }
     />
   );
 };

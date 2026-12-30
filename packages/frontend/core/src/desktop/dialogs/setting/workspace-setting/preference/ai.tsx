@@ -42,9 +42,10 @@ export const AiSetting = () => {
         desc={t['com.affine.settings.workspace.affine-ai.description']()}
       >
         <Switch
-          checked={!!workspaceEnableAi}
+          aria-label={t['com.affine.settings.workspace.affine-ai.label']()}
+          checked={workspaceEnableAi === true}
           onChange={toggleAi}
-          disabled={loading}
+          disabled={loading || workspaceEnableAi === null}
         />
       </SettingRow>
     </SettingWrapper>

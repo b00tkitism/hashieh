@@ -162,6 +162,8 @@ export const MobileMenu = ({
           withoutCloseButton={true}
           contentOptions={{
             className: clsx(className, styles.mobileMenuModal),
+            // It closes by itself after its items have run.
+            ['data-yields-to-page' as string]: '',
             ...otherContentOptions,
           }}
           contentWrapperStyle={contentWrapperStyle}

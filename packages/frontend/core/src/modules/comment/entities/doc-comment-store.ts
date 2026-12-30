@@ -105,8 +105,10 @@ export class DocCommentStore extends Entity<{
 
   async listComments({
     after,
+    first,
   }: {
     after?: string;
+    first?: number;
   }): Promise<DocCommentListResult> {
     const graphql = this.graphqlService;
     if (!graphql) {
@@ -117,6 +119,7 @@ export class DocCommentStore extends Entity<{
       variables: {
         pagination: {
           after,
+          first,
         },
         workspaceId: this.currentWorkspaceId,
         docId: this.props.docId,

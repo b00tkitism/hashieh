@@ -1,3 +1,7 @@
+import {
+  cancelRecordMove,
+  copyPluginData,
+} from '@affine-ext/host/workspace-data';
 import { Service } from '@toeverything/infra';
 import { applyUpdate } from 'yjs';
 
@@ -77,7 +81,15 @@ export class WorkspaceTransformService extends Service {
       }
     );
 
-    await this.destroy.deleteWorkspace(local.meta);
+    // Deleting the local workspace also deletes what plugins keep for it.
+    if (await copyPluginData(local.id, newMetadata.id, accountId)) {
+      try {
+        await this.destroy.deleteWorkspace(local.meta);
+      } catch (error) {
+        await cancelRecordMove(local.id, newMetadata.id);
+        throw error;
+      }
+    }
 
     return newMetadata;
   };
