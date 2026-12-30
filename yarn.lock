@@ -12,6 +12,39 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@affine-ext/host@workspace:*, @affine-ext/host@workspace:packages/frontend/plugin-host":
+  version: 0.0.0-use.local
+  resolution: "@affine-ext/host@workspace:packages/frontend/plugin-host"
+  dependencies:
+    "@affine/i18n": "workspace:*"
+    "@affine/realtime": "workspace:*"
+    "@blocksuite/affine": "workspace:*"
+    "@blocksuite/global": "workspace:*"
+    "@blocksuite/store": "workspace:*"
+    "@playwright/test": "npm:=1.58.2"
+    "@preact/signals-core": "npm:^1.8.0"
+    "@toeverything/infra": "workspace:*"
+    "@types/semver": "npm:^7"
+    ajv: "npm:^8.18.0"
+    electron: "npm:^43.8.3"
+    esbuild: "npm:^0.28.1"
+    fake-indexeddb: "npm:^6.0.0"
+    fflate: "npm:^0.8.3"
+    fractional-indexing: "npm:^3.2.0"
+    happy-dom: "npm:^21.0.0"
+    html2canvas: "npm:^1.4.1"
+    lit: "npm:^3.2.0"
+    pdf-lib: "npm:^1.17.1"
+    playwright: "npm:=1.58.2"
+    react: "npm:^19.2.1"
+    react-dom: "npm:^19.2.1"
+    rxjs: "npm:^7.8.2"
+    semver: "npm:^7.7.3"
+    yjs: "npm:^13.6.27"
+    zod: "npm:^3.25.76"
+  languageName: unknown
+  linkType: soft
+
 "@affine-test/affine-cloud-copilot@workspace:tests/affine-cloud-copilot":
   version: 0.0.0-use.local
   resolution: "@affine-test/affine-cloud-copilot@workspace:tests/affine-cloud-copilot"
@@ -223,6 +256,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/android@workspace:packages/frontend/apps/android"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
@@ -370,6 +404,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/core@workspace:packages/frontend/core"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/debug": "workspace:*"
     "@affine/electron-api": "workspace:*"
@@ -379,6 +414,7 @@ __metadata:
     "@affine/i18n": "workspace:*"
     "@affine/nbstore": "workspace:*"
     "@affine/reader": "workspace:*"
+    "@affine/realtime": "workspace:*"
     "@affine/templates": "workspace:*"
     "@affine/track": "workspace:*"
     "@atlaskit/pragmatic-drag-and-drop": "npm:^2.0.0"
@@ -517,6 +553,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/electron-renderer@workspace:packages/frontend/apps/electron-renderer"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/debug": "workspace:*"
@@ -545,6 +582,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/electron@workspace:packages/frontend/apps/electron"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine-tools/cli": "workspace:*"
     "@affine-tools/utils": "workspace:*"
     "@affine/auth": "workspace:*"
@@ -659,6 +697,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/ios@workspace:packages/frontend/apps/ios"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine-tools/cli": "workspace:*"
     "@affine-tools/utils": "workspace:*"
     "@affine/component": "workspace:*"
@@ -707,6 +746,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/mobile@workspace:packages/frontend/apps/mobile"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
@@ -810,6 +850,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/nbstore@workspace:packages/common/nbstore"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/error": "workspace:*"
     "@affine/graphql": "workspace:*"
     "@affine/reader": "workspace:*"
@@ -869,6 +910,7 @@ __metadata:
   resolution: "@affine/realtime@workspace:packages/common/realtime"
   dependencies:
     "@affine/graphql": "workspace:*"
+    zod: "npm:^3.25.76"
   languageName: unknown
   linkType: soft
 
@@ -1068,6 +1110,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@affine/web@workspace:packages/frontend/apps/web"
   dependencies:
+    "@affine-ext/host": "workspace:*"
     "@affine/component": "workspace:*"
     "@affine/core": "workspace:*"
     "@affine/env": "workspace:*"
@@ -3085,6 +3128,7 @@ __metadata:
     "@blocksuite/global": "workspace:*"
     "@blocksuite/icons": "npm:^2.2.17"
     "@blocksuite/std": "workspace:*"
+    "@blocksuite/store": "workspace:*"
     "@preact/signals-core": "npm:^1.8.0"
     "@toeverything/theme": "npm:^1.1.23"
     lit: "npm:^3.2.0"
@@ -33700,10 +33744,10 @@ __metadata:
 
 "yjs@patch:yjs@npm%3A13.6.21#~/.yarn/patches/yjs-npm-13.6.21-c9f1f3397c.patch":
   version: 13.6.21
-  resolution: "yjs@patch:yjs@npm%3A13.6.21#~/.yarn/patches/yjs-npm-13.6.21-c9f1f3397c.patch::version=13.6.21&hash=d02724"
+  resolution: "yjs@patch:yjs@npm%3A13.6.21#~/.yarn/patches/yjs-npm-13.6.21-c9f1f3397c.patch::version=13.6.21&hash=c56755"
   dependencies:
     lib0: "npm:^0.2.98"
-  checksum: 10/104c1b28e82f946410381ac21212374f60b29a4ac1f1dd7d2a01288fc84b5453f3029e6aca8f9d8642604a477e549af4087762afe9d9de319075f0194cf36ef5
+  checksum: 10/bee79b50add625d0fb6770db03bcc39bc6f89e1b9224d58adff1104887b3fd2efc664c685758621cce3a57951673f6b99a531267d99880ef4b3f94f96a3210fa
   languageName: node
   linkType: hard
 
