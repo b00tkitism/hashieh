@@ -1,6 +1,7 @@
 *.autogen.*
 dist
 e2e-dist-*
+e2e-ext-*
 
 resources/web-static
 
@@ -15,3 +16,5 @@ resources/web-static
 dev.json
 
 zip-out
+/bundled-plugins/
+/bundled-plugins.staging/
