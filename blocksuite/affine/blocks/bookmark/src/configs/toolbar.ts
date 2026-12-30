@@ -36,7 +36,13 @@ import {
   ResetIcon,
 } from '@blocksuite/icons/lit';
 import { BlockFlavourIdentifier, BlockSelection } from '@blocksuite/std';
-import { type ExtensionType, Slice, Text } from '@blocksuite/store';
+import {
+  addBlockCopy,
+  deleteReplacedBlocks,
+  type ExtensionType,
+  Slice,
+  Text,
+} from '@blocksuite/store';
 import { computed, signal } from '@preact/signals-core';
 import { html } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
@@ -122,9 +128,14 @@ const builtinToolbarConfig = {
 
             const text = new Text(yText);
 
-            ctx.store.addBlock('affine:paragraph', { text }, parent, index);
+            const blockId = ctx.store.addBlock(
+              'affine:paragraph',
+              { text },
+              parent,
+              index
+            );
 
-            ctx.store.deleteBlock(model);
+            deleteReplacedBlocks(model, blockId);
 
             // Clears
             ctx.reset();
@@ -204,7 +215,7 @@ const builtinToolbarConfig = {
 
             if (!blockId) return;
 
-            ctx.store.deleteBlock(model);
+            deleteReplacedBlocks(model, blockId);
 
             // Selects new block
             ctx.select('note', [
@@ -315,11 +326,7 @@ const builtinToolbarConfig = {
             const model = ctx.getCurrentModelByType(BookmarkBlockModel);
             if (!model) return;
 
-            const { flavour, parent } = model;
-            const props = getBlockProps(model);
-            const index = parent?.children.indexOf(model);
-
-            ctx.store.addBlock(flavour, props, parent, index);
+            addBlockCopy(model, getBlockProps(model), 'before');
           },
         },
       ],
@@ -433,7 +440,7 @@ const builtinSurfaceToolbarConfig = {
 
             ctx.command.exec(reassociateConnectorsCommand, { oldId, newId });
 
-            ctx.store.deleteBlock(model);
+            deleteReplacedBlocks(model, newId);
 
             // Selects new block
             ctx.gfx.selection.set({ editing: false, elements: [newId] });

@@ -40,9 +40,27 @@ export interface DocSyncDocState {
   syncing: boolean;
   retrying: boolean;
   errorMessage: string | null;
+  /** The name of that error, such as DOC_ACTION_DENIED. */
+  errorName?: string | null;
+  /**
+   * A remote no longer has this doc, or no longer grants access to it. `synced`
+   * is true then, because nothing is left to do.
+   */
+  removed?: boolean;
+}
+
+export interface WaitForSyncedOptions {
+  /**
+   * Reject with an error named DOC_REMOVED if a remote no longer accepts this
+   * doc. Without this, waiting ends as if everything had been delivered.
+   */
+  delivered?: boolean;
 }
 
 const RESET_SYNC_CONNECT_TIMEOUT_MS = 30_000;
+
+/** The name of the error of `createDoc` without a server that takes new docs. */
+export const DOC_CREATE_UNAVAILABLE = 'DOC_CREATE_UNAVAILABLE';
 
 export interface DocSync {
   readonly workspaceState$: Observable<PeerWorkspaceState | null>;
@@ -50,7 +68,11 @@ export interface DocSync {
   refreshWorkspaceState(): Promise<void>;
   readonly state$: Observable<DocSyncState>;
   docState$(docId: string): Observable<DocSyncDocState>;
-  waitForSynced(docId?: string, abort?: AbortSignal): Promise<void>;
+  waitForSynced(
+    docId?: string,
+    abort?: AbortSignal,
+    options?: WaitForSyncedOptions
+  ): Promise<void>;
   addPriority(id: string, priority: number): () => void;
   resetSync(): Promise<void>;
 }
@@ -112,12 +134,29 @@ export class DocSyncImpl implements DocSync {
 
   createDoc(docId: string) {
     const peer = this.peers.find(peer => peer.remote.workspaceStateScope);
-    if (!peer) throw new Error('Cloud document creation is unavailable');
+    if (!peer) {
+      const error = new Error('Cloud document creation is unavailable');
+      error.name = DOC_CREATE_UNAVAILABLE;
+      throw error;
+    }
     return peer.createDoc(docId);
   }
 
   async refreshWorkspaceState() {
     await Promise.all(this.peers.map(peer => peer.refreshWorkspaceState()));
+  }
+
+  refusedDelivery(
+    remote: DocStorage,
+    docId: string,
+    reason: string,
+    ticket?: string
+  ) {
+    return (
+      this.peers
+        .find(peer => peer.remote === remote)
+        ?.refusedDelivery(docId, reason, ticket) ?? null
+    );
   }
 
   private readonly _state$ = this.peers$.pipe(
@@ -184,17 +223,22 @@ export class DocSyncImpl implements DocSync {
     );
   }
 
-  private _docState$(docId: string): Observable<DocSyncDocState> {
+  private _docState$(
+    docId: string,
+    delivery = false
+  ): Observable<DocSyncDocState> {
     return this.peers$.pipe(
       switchMap(peers =>
         peers.length
-          ? combineLatest(peers.map(peer => peer.docState$(docId)))
+          ? combineLatest(peers.map(peer => peer.docState$(docId, delivery)))
           : of([])
       ),
       map(allPeers => {
+        const failed = allPeers.find(peer => peer.errorMessage);
         return {
-          errorMessage:
-            allPeers.find(peer => peer.errorMessage)?.errorMessage ?? null,
+          errorMessage: failed?.errorMessage ?? null,
+          errorName: failed?.errorName ?? null,
+          removed: allPeers.some(peer => peer.removed),
           retrying: allPeers.some(peer => peer.retrying),
           syncing: allPeers.some(peer => peer.syncing),
           synced: allPeers.every(peer => peer.synced),
@@ -213,17 +257,28 @@ export class DocSyncImpl implements DocSync {
     );
   }
 
-  async waitForSynced(docId?: string, abort?: AbortSignal): Promise<void> {
-    const source$: Observable<DocSyncDocState | DocSyncState> = docId
-      ? this._docState$(docId)
+  async waitForSynced(
+    docId?: string,
+    abort?: AbortSignal,
+    { delivered = false }: WaitForSyncedOptions = {}
+  ): Promise<void> {
+    const source$: Observable<DocSyncState | DocSyncDocState> = docId
+      ? this._docState$(docId, delivered)
       : this._state$;
-    await lastValueFrom(
+    const last = await lastValueFrom(
       source$.pipe(
         filter(state => state.synced),
         takeUntilAbort(abort),
         first()
       )
     );
+    if (delivered && 'removed' in last && last.removed) {
+      const error = new Error(
+        'The server no longer has this document, or access to it ended'
+      );
+      error.name = 'DOC_REMOVED';
+      throw error;
+    }
   }
 
   start() {

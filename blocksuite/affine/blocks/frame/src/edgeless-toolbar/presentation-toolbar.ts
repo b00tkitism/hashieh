@@ -77,6 +77,8 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       cursor: pointer;
       overflow: hidden;
       white-space: nowrap;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
       padding-right: 8px;
     }
@@ -115,7 +117,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
   `;
 
-  private _cachedIndex = -1;
+  _cachedIndex = -1;
 
   private _timer?: ReturnType<typeof setTimeout>;
 
@@ -134,7 +136,65 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
   }
 
   private get _frames(): FrameBlockModel[] {
-    return this.edgeless.std.get(EdgelessFrameManagerIdentifier).frames;
+    return (
+      this._state.source?.frames() ??
+      this.edgeless.std.get(EdgelessFrameManagerIdentifier).frames
+    );
+  }
+
+  /** The number of the frame, also while the hand tool moves the view. */
+  get indexNow() {
+    const { place } = this._state;
+    return place
+      ? findPlace(
+          place,
+          this._frames.map(({ id }) => id)
+        )
+      : this._currentFrameIndex;
+  }
+
+  /** Whether this editor, and not one beside it, fills the screen. */
+  private get _isFullScreen() {
+    const { fullscreenElement } = document;
+    return !!fullscreenElement && isInside(this.edgeless, fullscreenElement);
+  }
+
+  /**
+   * Call it for each change, as only the change tells whether the presentation
+   * was left. Something on a frame, such as a video, can fill the screen for a
+   * while, and the browser then leaves both at once.
+   */
+  private _followFullScreen() {
+    const { fullscreenElement } = document;
+    const { viewportElement } = this.edgeless.std.get(ViewportElementProvider);
+    const state = this._state;
+    const isFull = this._isFullScreen;
+    const hadPart = state.hasPart;
+    state.hasPart =
+      !!fullscreenElement &&
+      !isFull &&
+      (isInside(fullscreenElement, viewportElement) ||
+        isInside(fullscreenElement, this.edgeless));
+    if (hadPart && !state.hasPart && this._isPresenting) {
+      // It had the focus, and the editor does not get the keys back by itself.
+      this.edgeless.std.event.active = true;
+    }
+    if (state.hasPart || isFull === state.isFull) {
+      return;
+    }
+    // The size of the view follows a moment later.
+    const { run } = state;
+    setTimeout(() => {
+      // Another presentation can have started since, or this one has ended.
+      const isInUse = isFull
+        ? this._isPresenting || (this._isFullScreen && !leaving)
+        : this.edgeless.isConnected;
+      if (state.run === run && isInUse) {
+        state.toolbar?._moveToCurrentFrame(true);
+      }
+    }, 400);
+    state.isFull = isFull;
+    return isFull ? 'entered' : 'left';
   }
 
   get dense() {
@@ -173,17 +233,30 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     );
   }
 
-  private _exitPresentation() {
-    // When exit presentation mode, we need to set the tool to default or pan
-    // And exit fullscreen
+  /** The presentation ends with it: set the tool to default or pan. */
+  private _leaveTool() {
+    endPresentation(this._state);
     if (this.edgeless.store.readonly) {
       this.setEdgelessTool(PanTool, { panning: false });
     } else {
       this.setEdgelessTool(DefaultTool);
     }
+  }
 
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(console.error);
+  _exitPresentation() {
+    if (this._timer && this.isConnected) {
+      // The frame does not fit the full screen yet.
+      this._showFirst();
+      this._moveToCurrentFrame(true);
+    }
+    this._leaveTool();
+
+    // Not the full screen of something else, also if ours was refused.
+    if (
+      document.fullscreenElement &&
+      (this._isFullScreen || this._state.isFull)
+    ) {
+      leaveFullScreen();
     }
 
     // Reset the flag when fully exiting presentation mode
@@ -241,7 +314,17 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     }
   }
 
+  /** The frame to begin with is shown once the screen is full, or earlier. */
+  private _showFirst() {
+    if (this._timer) {
+      clearTimeout(this._timer);
+      this._timer = undefined;
+      this._currentFrameIndex = this._cachedIndex;
+    }
+  }
+
   private _nextFrame() {
+    this._showFirst();
     const frames = this._frames;
     const min = 0;
     const max = frames.length - 1;
@@ -249,10 +332,13 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       toast(this.host, 'You have reached the last frame');
     } else {
       this._currentFrameIndex = clamp(this._currentFrameIndex + 1, min, max);
+      // Full screen can still be on its way.
+      this._cachedIndex = this._currentFrameIndex;
     }
   }
 
   private _previousFrame() {
+    this._showFirst();
     const frames = this._frames;
     const min = 0;
     const max = frames.length - 1;
@@ -260,6 +346,8 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       toast(this.host, 'You have reached the first frame');
     } else {
       this._currentFrameIndex = clamp(this._currentFrameIndex - 1, min, max);
+      // Full screen can still be on its way.
+      this._cachedIndex = this._currentFrameIndex;
     }
   }
 
@@ -270,15 +358,45 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
    */
   private _toggleFullScreen() {
     if (document.fullscreenElement) {
-      document.exitFullscreen().catch(console.error);
+      leaveFullScreen();
       this._fullScreenMode = false;
     } else {
       const { viewportElement } = this.edgeless.std.get(
         ViewportElementProvider
       );
-      launchIntoFullscreen(viewportElement);
+      launchIntoFullscreen(viewportElement, () => {
+        // The presentation can have ended before the browser was ready.
+        if (!this._isPresenting && document.fullscreenElement) {
+          leaveFullScreen();
+        }
+      });
       this._fullScreenMode = true;
     }
+  }
+
+  get _state() {
+    let state = states.get(this.edgeless);
+    if (!state) {
+      const created: PresentationState = { hasEnded: true, run: 0 };
+      states.set(this.edgeless, created);
+      // The editor can close during a pause.
+      this.edgeless.disposables.add(() => created.pause?.abort());
+      return created;
+    }
+    return state;
+  }
+
+  /**
+   * Whether frames are shown. While the hand tool moves the view, this toolbar
+   * is not on the page, and only the end of a presentation tells them apart.
+   */
+  private get _isPresenting() {
+    const toolType = this.gfx.tool.currentToolOption$.peek()?.toolType;
+    return (
+      this.edgeless.isConnected &&
+      !this._state.hasEnded &&
+      (toolType === PresentTool || toolType === PanTool)
+    );
   }
 
   override connectedCallback(): void {
@@ -295,14 +413,66 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             | ToolOptions<PresentTool>
             | undefined;
 
+          const state = this._state;
+          // The browser tells a moment later that full screen was left.
+          const wasLeft = state.isFull && !document.fullscreenElement;
+          if (opts?.restoredAfterPan && (state.hasEnded || wasLeft)) {
+            // It was ended while the hand tool moved the view.
+            this._exitPresentation();
+            return;
+          }
+          // Not the one above, which never shows a frame.
+          state.toolbar = this;
+          if (state.place && !opts?.restoredAfterPan) {
+            // The hand tool was chosen for good, and this is another one.
+            endPresentation(state);
+          }
+          if (state.hasEnded) {
+            state.hasEnded = false;
+            state.source = undefined;
+            state.place = undefined;
+            state.isFull = this._isFullScreen;
+            state.hasPart = false;
+            state.run++;
+          }
           const isAlreadyFullscreen = !!document.fullscreenElement;
 
-          if (!isAlreadyFullscreen) {
+          if (leaving) {
+            // The last presentation ends only now. Do not end this one with it.
+            this._fullScreenMode = false;
+            leaving
+              .then(() => {
+                if (
+                  this.isConnected &&
+                  this._isPresenting &&
+                  !document.fullscreenElement
+                ) {
+                  this._toggleFullScreen();
+                }
+              })
+              .catch(console.error);
+          } else if (!isAlreadyFullscreen) {
             this._toggleFullScreen();
           } else {
             this._fullScreenMode = true;
           }
 
+          const { place } = state;
+          if (place) {
+            // The toolbar before the pause was another element.
+            const ids = this._frames.map(({ id }) => id);
+            const index = findPlace(place, ids);
+            state.place = undefined;
+            this._currentFrameIndex = index;
+            if (place.isChosen || ids[index] !== place.ids[place.index]) {
+              // Another frame than the one on the screen.
+              queueMicrotask(() => {
+                if (this.isConnected) {
+                  this._moveToCurrentFrame(true);
+                }
+              });
+            }
+          }
           this._cachedIndex = this._currentFrameIndex;
           this._navigatorMode = opts?.mode ?? this._navigatorMode;
 
@@ -337,9 +507,59 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
               store.setStorage('presentNoFrameToastShown', false);
             }
           }
+        } else if (currentToolOption?.toolType !== PanTool) {
+          endPresentation(this._state);
         }
         this.requestUpdate();
       })
+    );
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    const state = this._state;
+    if (!state.hasEnded && this.edgeless.isConnected) {
+      state.place ??= {
+        ids: this._frames.map(({ id }) => id),
+        index: this._currentFrameIndex,
+      };
+      this._watchPause();
+    }
+  }
+
+  /**
+   * While the hand tool moves the view, there is no toolbar that could hear of
+   * the end. The tool comes back all the same once the key is released.
+   */
+  private _watchPause() {
+    const { currentToolOption$ } = this.gfx.tool;
+    const state = this._state;
+    const controller = new AbortController();
+    state.pause?.abort();
+    state.pause = controller;
+    const stop = effect(() => {
+      const toolType = currentToolOption$.value?.toolType;
+      if (toolType !== PanTool) {
+        if (toolType !== PresentTool) {
+          endPresentation(state);
+        }
+        controller.abort();
+      }
+    });
+    controller.signal.addEventListener('abort', stop);
+    if (controller.signal.aborted) {
+      stop();
+      return;
+    }
+    document.addEventListener(
+      'fullscreenchange',
+      () => {
+        if (this._followFullScreen() === 'left' && !leaving) {
+          controller.abort();
+          this._leaveTool();
+        }
+      },
+      { signal: controller.signal }
     );
   }
 
@@ -357,25 +577,21 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
     );
 
     _disposables.addFromEvent(document, 'fullscreenchange', () => {
-      if (document.fullscreenElement) {
-        this._timer = setTimeout(() => {
-          this._currentFrameIndex = this._cachedIndex;
-        }, 400);
+      const change = this._followFullScreen();
+      if (!change) {
+        this.slots.fullScreenToggled.next();
+        return;
+      }
+      if (change === 'entered') {
+        this._timer = setTimeout(() => this._showFirst(), 400);
       } else {
         clearTimeout(this._timer);
-        if (
-          this.edgelessTool.toolType === PresentTool &&
-          this._fullScreenMode
-        ) {
-          if (this.edgeless.store.readonly) {
-            this.setEdgelessTool(PanTool, { panning: false });
-          } else {
-            this.setEdgelessTool(DefaultTool);
-          }
+        this._timer = undefined;
+        if (this._isPresenting && this._fullScreenMode) {
+          this._leaveTool();
         }
       }
 
-      setTimeout(() => this._moveToCurrentFrame(true), 400);
       this.slots.fullScreenToggled.next();
     });
 
@@ -412,6 +628,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
             ? nothing
             : html`<span
                 style="color: ${cssVar('textPrimaryColor')}"
+                dir="auto"
                 class="edgeless-frame-navigator-title"
                 @click=${() => this._moveToCurrentFrame()}
               >
@@ -518,7 +735,7 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
       return true;
     },
   })
-  private accessor _currentFrameIndex = 0;
+  accessor _currentFrameIndex = 0;
 
   private accessor _fullScreenMode = true;
 
@@ -541,9 +758,109 @@ export class PresentationToolbar extends EdgelessToolbarToolMixin(
   accessor settingMenuShow = false;
 }
 
-function launchIntoFullscreen(element: Element) {
+/**
+ * Set while the browser leaves full screen, which takes a moment. Each
+ * presentation has its own toolbar, so this is not a part of one.
+ */
+let leaving: Promise<void> | undefined;
+
+/**
+ * What outlives a toolbar, as each use of the hand tool replaces it. Editors
+ * can be side by side.
+ */
+type PresentationState = {
+  /** Whether the last presentation was ended, and not only paused. */
+  hasEnded: boolean;
+  /** Whether the editor filled the screen after the last change. */
+  isFull?: boolean;
+  /** Whether something on a frame does. */
+  hasPart?: boolean;
+  /** Counts the presentations of this editor. */
+  run: number;
+  /** The newest one. During a pause it is off the page. */
+  toolbar?: PresentationToolbar;
+  /** Shows these frames in place of all, until another one starts. */
+  source?: { frames(): FrameBlockModel[]; onEnd(): void };
+  /** Where the next toolbar goes on. */
+  place?: Place;
+  /** Runs while the hand tool moves the view. */
+  pause?: AbortController;
+};
+const states = new WeakMap<object, PresentationState>();
+
+/** Frames can be deleted or moved during a pause, so a number is not enough. */
+type Place = {
+  ids: string[];
+  index: number;
+  /** Chosen during the pause, so that it is not on the screen yet. */
+  isChosen?: boolean;
+};
+
+/** The same frame. If it is gone, the next one that is left, or the last. */
+function findPlace({ ids, index }: Place, now: string[]) {
+  const order = [...ids.keys()];
+  for (const at of [
+    ...order.slice(index),
+    ...order.slice(0, index).reverse(),
+  ]) {
+    // A plugin can show a frame more than once.
+    const found = now.flatMap((id, i) => (id === ids[at] ? [i] : []));
+    if (found.length) {
+      return found.reduce((a, b) =>
+        Math.abs(b - index) < Math.abs(a - index) ? b : a
+      );
+    }
+  }
+  return 0;
+}
+
+function isInside(inner: Node, outer: Node) {
+  let node: Node | null = inner;
+  while (node && node !== outer) {
+    node = node instanceof ShadowRoot ? node.host : node.parentNode;
+  }
+  return !!node;
+}
+
+function endPresentation(state: PresentationState) {
+  if (!state.hasEnded) {
+    state.hasEnded = true;
+    state.source?.onEnd();
+  }
+}
+
+function leaveFullScreen() {
+  const controller = new AbortController();
+  // The browser can settle the call before it tells that the state changed.
+  const left = new Promise<void>((resolve, reject) => {
+    document.addEventListener(
+      'fullscreenchange',
+      () => {
+        if (document.fullscreenElement) {
+          // A video on the canvas was in full screen above it.
+          document.exitFullscreen().catch(reject);
+        } else {
+          // First let the toolbars hear of it.
+          setTimeout(resolve);
+        }
+      },
+      { signal: controller.signal }
+    );
+    document.exitFullscreen().catch(reject);
+  })
+    .catch(console.error)
+    .then(() => {
+      controller.abort();
+      if (leaving === left) {
+        leaving = undefined;
+      }
+    });
+  leaving = left;
+}
+
+function launchIntoFullscreen(element: Element, onEntered: () => void) {
   if (element.requestFullscreen) {
-    element.requestFullscreen().catch(console.error);
+    element.requestFullscreen().then(onEntered).catch(console.error);
   } else if (
     'mozRequestFullScreen' in element &&
     element.mozRequestFullScreen instanceof Function

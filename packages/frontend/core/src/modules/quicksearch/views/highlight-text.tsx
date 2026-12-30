@@ -29,7 +29,7 @@ export const HighlightText = ({ text = '', end, start }: HighlightProps) => {
   );
 
   return (
-    <span className={styles.highlightText}>
+    <span dir="auto" className={styles.highlightText}>
       {parts.map((part, index) =>
         typeof part === 'string' ? (
           <Fragment key={part}>{part}</Fragment>

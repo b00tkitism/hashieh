@@ -17,6 +17,17 @@ interface LegacyDocProperties {
   system?: Record<string, { value: unknown } | undefined>;
 }
 
+function mergeNoteProperties(
+  legacy: Record<string, string>,
+  stored?: DocProperties | null
+) {
+  // A cleared width means "follow my preference", including on a note
+  // with an old full-width override. Other nullable fields still fall back.
+  const data = { ...legacy, ...omitBy(stored, isNil) };
+  if (stored?.pageWidth === null) delete data.pageWidth;
+  return data;
+}
+
 export class DocPropertiesStore extends Store {
   constructor(
     private readonly workspaceService: WorkspaceService,
@@ -33,11 +44,10 @@ export class DocPropertiesStore extends Store {
   }
 
   getDocProperties(id: string) {
-    return {
-      ...this.upgradeLegacyDocProperties(this.getLegacyDocProperties(id)),
-      ...omitBy(this.dbService.db.docProperties.get(id), isNil),
-      // db always override legacy, but nil value should not override
-    };
+    return mergeNoteProperties(
+      this.upgradeLegacyDocProperties(this.getLegacyDocProperties(id)),
+      this.dbService.db.docProperties.get(id)
+    );
   }
 
   watchDocProperties(id: string) {
@@ -47,13 +57,7 @@ export class DocPropertiesStore extends Store {
       ),
       this.dbService.db.docProperties.get$(id),
     ]).pipe(
-      map(
-        ([legacy, db]) =>
-          ({
-            ...legacy,
-            ...omitBy(db, isNil), // db always override legacy, but nil value should not override
-          }) as DocProperties
-      )
+      map(([legacy, db]) => mergeNoteProperties(legacy, db) as DocProperties)
     );
   }
 

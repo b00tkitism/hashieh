@@ -14,6 +14,7 @@ import {
 } from '../../base';
 import {
   CleanupSessionOptions,
+  EPHEMERAL_SESSION_ACTION,
   ListSessionOptions,
   Models,
   type UpdateChatSession,
@@ -31,6 +32,23 @@ import {
   type ChatSessionOptions,
   type ChatSessionState,
 } from './types';
+
+type AppendTurnInput = {
+  sessionId: string;
+  userId: string;
+  workspaceId: string;
+  personal?: boolean;
+  turn: Turn;
+  compatSubmissionId?: string;
+  uncharged?: boolean;
+  focus?: ChatSessionState['focus'];
+  artifacts?: Array<{
+    artifactId: string;
+    role: string;
+    displayName?: string;
+    metadata?: Record<string, unknown>;
+  }>;
+};
 
 export class ChatSession {
   private readonly renderPromptSession: (
@@ -103,7 +121,14 @@ export class ChatSession {
   finish(params: PromptParams): PromptMessage[] {
     return this.renderPromptSession(
       this.state.prompt,
-      this.state.turns.map(turn => promptMessageFromTurn(turn)),
+      this.state.turns
+        .map(turn => promptMessageFromTurn(turn))
+        // An answer that was stopped can hold thoughts and tools alone. No
+        // provider takes a message without content.
+        .filter(
+          ({ role, content, attachments }) =>
+            role !== 'assistant' || content.trim() || attachments?.length
+        ),
       params,
       this.state.sessionId
     );
@@ -287,6 +312,22 @@ export class ChatSessionService {
     // validate prompt compatibility with session type
     this.models.copilotSession.checkSessionPrompt(options, prompt);
 
+    if (options.ephemeral) {
+      if (options.pinned || prompt.action) {
+        throw new CopilotSessionInvalidInput(
+          'An ephemeral session cannot be pinned or run an action'
+        );
+      }
+      return await this.store.create({
+        ...options,
+        sessionId,
+        prompt: { ...prompt, action: EPHEMERAL_SESSION_ACTION },
+        title: null,
+        messages: [],
+        parentSessionId: null,
+      });
+    }
+
     return await this.store.create(
       {
         ...options,
@@ -405,6 +446,34 @@ export class ChatSessionService {
     return await this.store.cleanup(options);
   }
 
+  /** Reserves an unused session for a request that must not be kept. */
+  async claimEphemeral(sessionId: string, userId: string) {
+    if (!(await this.models.copilotSession.claimEphemeral(sessionId, userId))) {
+      throw new CopilotSessionNotFound();
+    }
+  }
+
+  /** Call it right before sending. A deleted session is not sent. */
+  async chargeEphemeral(sessionId: string, userId: string) {
+    if (
+      !(await this.models.copilotSession.chargeEphemeral(sessionId, userId))
+    ) {
+      throw new CopilotSessionNotFound();
+    }
+  }
+
+  /** Never fails, because the cleanup job covers what is left. */
+  async discardEphemeral(sessionId: string, userId: string) {
+    try {
+      await this.models.copilotSession.discardEphemeral({ sessionId, userId });
+    } catch (error) {
+      this.logger.warn(
+        `Ephemeral session ${sessionId} is left to the cleanup job`,
+        error
+      );
+    }
+  }
+
   async getMessage(
     sessionId: string,
     userId: string,
@@ -423,22 +492,113 @@ export class ChatSessionService {
     return message;
   }
 
-  async appendTurn(input: {
-    sessionId: string;
-    userId: string;
-    workspaceId: string;
-    personal?: boolean;
-    turn: Turn;
-    compatSubmissionId?: string;
-    focus?: ChatSessionState['focus'];
-    artifacts?: Array<{
-      artifactId: string;
-      role: string;
-      displayName?: string;
-      metadata?: Record<string, unknown>;
-    }>;
-  }) {
+  async appendTurn(input: AppendTurnInput) {
     return await this.store.appendTurn(input);
+  }
+
+  /**
+   * Turns a submission into a user turn at most once, and never after it was
+   * withdrawn. Preparing a turn can outlast the submission mutex, so both are
+   * decided under a database lock that ends with the transaction.
+   */
+  @Transactional()
+  async acceptSubmission(
+    input: AppendTurnInput & { compatSubmissionId: string },
+    isSubmitted: () => Promise<boolean>
+  ) {
+    const { compatSubmissionId, sessionId, userId, workspaceId } = input;
+    await this.store.lockSubmission(compatSubmissionId);
+    const existing = await this.store.findTurnByCompatSubmissionId(
+      sessionId,
+      userId,
+      workspaceId,
+      compatSubmissionId
+    );
+    if (existing) return existing;
+    if (!(await isSubmitted())) {
+      throw new CopilotMessageNotFound({ messageId: compatSubmissionId });
+    }
+    return await this.store.appendTurn(input);
+  }
+
+  /**
+   * Like `acceptSubmission`, and also reports whether this call appended the
+   * turn and whether that turn is currently the latest message in the DB.
+   */
+  @Transactional()
+  async keepSubmission(
+    input: AppendTurnInput & { compatSubmissionId: string },
+    isSubmitted: () => Promise<boolean>
+  ): Promise<{ turn: Turn; created: boolean; isLatestTurn: boolean }> {
+    const { compatSubmissionId, sessionId, userId, workspaceId } = input;
+    await this.store.lockSubmission(compatSubmissionId);
+    const existing = await this.store.findTurnByCompatSubmissionId(
+      sessionId,
+      userId,
+      workspaceId,
+      compatSubmissionId
+    );
+    if (existing) {
+      return {
+        turn: existing,
+        created: false,
+        isLatestTurn:
+          !!existing.id &&
+          (await this.store.isLatestTurn(
+            sessionId,
+            userId,
+            workspaceId,
+            existing.id
+          )),
+      };
+    }
+    if (!(await isSubmitted())) {
+      throw new CopilotMessageNotFound({ messageId: compatSubmissionId });
+    }
+    const turn = await this.store.appendTurn(input);
+    const isLatestTurn =
+      !!turn.id &&
+      (await this.store.isLatestTurn(sessionId, userId, workspaceId, turn.id));
+    return { turn, created: true, isLatestTurn };
+  }
+
+  async isLatestTurn(
+    sessionId: string,
+    userId: string,
+    workspaceId: string,
+    turnId?: string
+  ) {
+    if (!turnId) return false;
+    return await this.store.isLatestTurn(
+      sessionId,
+      userId,
+      workspaceId,
+      turnId
+    );
+  }
+
+  /** Returns false when the submission is already part of the chat. */
+  @Transactional()
+  async withdrawSubmission(
+    input: {
+      sessionId: string;
+      userId: string;
+      workspaceId: string;
+      compatSubmissionId: string;
+    },
+    withdraw: () => Promise<void>
+  ) {
+    const { compatSubmissionId, sessionId, userId, workspaceId } = input;
+    await this.store.lockSubmission(compatSubmissionId);
+    const existing = await this.store.findTurnByCompatSubmissionId(
+      sessionId,
+      userId,
+      workspaceId,
+      compatSubmissionId
+    );
+    if (existing) return false;
+    await withdraw();
+    return true;
   }
 
   async findTurnByCompatSubmissionId(

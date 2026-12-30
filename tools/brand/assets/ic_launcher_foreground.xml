@@ -1,0 +1,11 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- The mark of brand/icon.svg, inside the 66dp that every launcher shows. -->
+    <group android:scaleX="0.62" android:scaleY="0.62" android:translateX="21.76" android:translateY="20.52">
+        <path android:strokeColor="#FFFFFF" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:strokeWidth="11" android:pathData="M27,33H63C42,38 27,48 27,63C27,80 46,85 63,79"/>
+        <path android:strokeColor="#FF6A45" android:strokeLineCap="round"
+            android:strokeWidth="6" android:pathData="M79,27V81"/>
+    </group>
+</vector>

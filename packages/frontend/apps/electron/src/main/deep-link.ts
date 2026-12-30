@@ -1,5 +1,10 @@
 import path from 'node:path';
 
+import {
+  isPluginAddress,
+  receiveNativeAction,
+  receivePluginCallback,
+} from '@affine-ext/host/desktop';
 import type { App } from 'electron';
 
 import { buildType, isDev } from './config';
@@ -108,6 +113,18 @@ async function handleAffineUrl(url: string) {
   await showMainWindow();
 
   logger.info('open affine url', summarizeDeepLink(url));
+  // A plugin's sign-in ends here. Its address holds a code of another service,
+  // so it must never load in a tab or reach a log.
+  if (isPluginAddress(url)) {
+    if (
+      BUILD_CONFIG.enablePlugins &&
+      !receiveNativeAction(url, protocol) &&
+      !receivePluginCallback(url)
+    ) {
+      logger.warn('Ignored a malformed plugin address');
+    }
+    return;
+  }
   const urlObj = new URL(url);
 
   if (urlObj.hostname === 'authentication') {

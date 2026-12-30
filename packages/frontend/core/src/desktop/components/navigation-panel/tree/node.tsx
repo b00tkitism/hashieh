@@ -466,7 +466,9 @@ export const NavigationPanelTreeNode = ({
       </div>
 
       <div className={styles.itemMain}>
-        <div className={styles.itemContent}>{rawName}</div>
+        <div dir="auto" className={clsx(styles.itemContent, 'text-line')}>
+          {rawName}
+        </div>
         {postfix}
         <div
           className={styles.postfix}

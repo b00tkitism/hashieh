@@ -11,6 +11,16 @@ export class CurrentUserDBEditorSettingProvider
   implements EditorSettingProvider
 {
   private readonly currentUserDB$;
+  private readonly server;
+
+  get storage() {
+    const db = this.currentUserDB$.value;
+    return {
+      server: this.server,
+      db,
+      device: db ? undefined : this.globalState.editorSettings,
+    };
+  }
   fallback = new GlobalStateEditorSettingProvider(this.globalState);
 
   constructor(
@@ -23,6 +33,7 @@ export class CurrentUserDBEditorSettingProvider
     if (!affineCloudServer) {
       throw new Error('affine-cloud server not found');
     }
+    this.server = affineCloudServer;
     const userDBService = affineCloudServer.scope.get(UserDBService);
     this.currentUserDB$ = userDBService.currentUserDB.db$;
   }
@@ -74,6 +85,15 @@ const storageKey = 'editor-setting';
 class GlobalStateEditorSettingProvider implements EditorSettingProvider {
   constructor(public readonly globalState: GlobalState) {}
   set(key: string, value: string): void {
+    const device = this.globalState.editorSettings;
+    if (device) {
+      // Patch a single field in the owning process. A different window
+      // may have updated another setting since the last broadcast.
+      device
+        .set(key, value)
+        .catch(() => console.error('Failed to save editor setting'));
+      return;
+    }
     const all = this.globalState.get<Record<string, string>>(storageKey) ?? {};
     const after = {
       ...all,

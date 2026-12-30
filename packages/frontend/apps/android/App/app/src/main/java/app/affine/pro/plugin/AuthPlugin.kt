@@ -36,10 +36,6 @@ import org.json.JSONObject
 import timber.log.Timber
 import java.security.KeyStore
 import java.security.MessageDigest
-import java.text.ParsePosition
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
@@ -94,6 +90,18 @@ internal class AuthSessionBroker(
     suspend fun store(endpoint: String, response: String) = lock(endpoint).withLock {
         invalidate(endpoint)
         write(endpoint, parsePair(response))
+    }
+
+    /** A local sign-in check for an offline page. Never refresh or return credentials. */
+    suspend fun recordSession(endpoint: String): Pair<String, Long>? = lock(endpoint).withLock {
+        val pair = read(endpoint) ?: return@withLock null
+        val stored = JSONObject(pair.json)
+        val session = stored.getJSONObject("session")
+        RecordLogin.snapshot(
+            session.opt("id") as? String ?: return@withLock null,
+            stored.getString("refreshExpiresAt"),
+            session.getString("absoluteExpiresAt"),
+        )
     }
 
     suspend fun validAccessToken(endpoint: String): String? {
@@ -303,23 +311,16 @@ internal class AuthSessionBroker(
             endpoint
         }
 
-        private fun isIso8601(value: String): Boolean = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-        ).any { pattern ->
-            val position = ParsePosition(0)
-            val parsed = SimpleDateFormat(pattern, Locale.US).apply {
-                isLenient = false
-                timeZone = TimeZone.getTimeZone("UTC")
-            }.parse(value, position)
-            parsed != null && position.index == value.length
-        }
+        private fun isIso8601(value: String): Boolean = RecordLogin.utcMillis(value) != null
     }
 }
 
+// Use one refresh lock and sign-out epoch for the WebView and native alerts.
+internal val nativeAuthBroker by lazy { AuthSessionBroker() }
+
 @CapacitorPlugin(name = "Auth")
 class AuthPlugin : Plugin() {
-    private val broker = AuthSessionBroker()
+    private val broker get() = nativeAuthBroker
 
     @PluginMethod fun getValidAccessToken(call: PluginCall) = bridge(call) {
         JSObject().put("token", broker.validAccessToken(call.getStringEnsure("endpoint")))
@@ -396,6 +397,7 @@ class AuthPlugin : Plugin() {
             if (response.code >= 400) throw authServerException(response.code, text)
             text
         }
+        RecordPushReceiver.signOut(context.applicationContext, AuthSessionBroker.canonical(endpoint))
         broker.store(endpoint, tokenResponse)
         CookieStore.clearAuthCookies(endpoint.toHttpUrl().host)
         JSObject().put("ok", true)
@@ -458,13 +460,18 @@ private class AndroidAuthCredentialStorage : AuthCredentialStorage {
     }
 
     override suspend fun delete(endpoint: String) {
-        AFFiNEApp.context().authDataStore.del(key(AuthSessionBroker.canonical(endpoint)))
+        val origin = AuthSessionBroker.canonical(endpoint)
+        try {
+            AFFiNEApp.context().authDataStore.del(key(origin))
+        } finally {
+            RecordPushReceiver.signOut(AFFiNEApp.context(), origin)
+        }
     }
 
     private fun key(endpoint: String) = "auth-token:$endpoint"
 }
 
-internal class TokenCipher {
+internal open class TokenCipher {
     fun encrypt(endpoint: String, plaintext: String): String {
         return runCatching { encryptWithAlias(alias(endpoint), plaintext) }.getOrElse {
             reset(endpoint)
@@ -472,7 +479,7 @@ internal class TokenCipher {
         }
     }
 
-    private fun encryptWithAlias(alias: String, plaintext: String): String {
+    protected open fun encryptWithAlias(alias: String, plaintext: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey(alias))
         return listOf(
@@ -481,7 +488,11 @@ internal class TokenCipher {
         ).joinToString(":")
     }
 
-    fun decrypt(endpoint: String, encoded: String): String? = runCatching {
+    fun decrypt(endpoint: String, encoded: String): String? =
+        runCatching { decryptOrThrow(endpoint, encoded) }.getOrNull()
+
+    /** Throws AEADBadTagException if the value was encrypted with another key. */
+    open fun decryptOrThrow(endpoint: String, encoded: String): String {
         val parts = encoded.split(":")
         require(parts.size == 3 && parts[0] == "v1")
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -489,8 +500,8 @@ internal class TokenCipher {
             Cipher.DECRYPT_MODE, secretKey(alias(endpoint)),
             GCMParameterSpec(128, Base64.decode(parts[1], Base64.NO_WRAP)),
         )
-        String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)))
-    }.getOrNull()
+        return String(cipher.doFinal(Base64.decode(parts[2], Base64.NO_WRAP)))
+    }
 
     fun reset(endpoint: String) {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

@@ -1,4 +1,5 @@
 import { UserFriendlyError } from '@affine/error';
+import { RemovedDataClient } from '@affine/nbstore/worker/client';
 import {
   backoffRetry,
   effect,
@@ -104,6 +105,11 @@ export class AuthSession extends Entity {
   private async getSession(): Promise<AuthSessionInfo | null> {
     try {
       const session = await this.store.fetchSession();
+      if (!session?.user || session.user.id !== this.account$.value?.id) {
+        // The browser can have removed the sign-in together with notes that
+        // now exist only in open pages. A change of account would close them.
+        await RemovedDataClient.current?.settled();
+      }
 
       if (session?.user) {
         const account = {

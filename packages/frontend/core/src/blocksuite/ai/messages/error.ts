@@ -12,11 +12,20 @@ import { property } from 'lit/decorators.js';
 import {
   AIAppEvents,
   type AIError,
+  AIProviderFailedError,
+  aiRole,
+  AIUnavailableError,
+  GeneralNetworkError,
+  NoAccessError,
+  NoAnswerYetError,
   PaymentRequiredError,
+  QuestionMovedError,
+  RequestTimeoutError,
   SelectedSourcesFailedError,
   SelectedSourcesLimitExceededError,
   SelectedSourcesProcessingError,
   SelectedSourcesUnavailableError,
+  SentSourcesChangedError,
   UnauthorizedError,
 } from '../provider';
 
@@ -96,15 +105,19 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
         display: flex;
         align-items: center;
         justify-content: flex-end;
+        gap: 8px;
         width: 100%;
       }
       .action-button {
         cursor: pointer;
+        min-width: 44px;
+        min-height: 44px;
         color: ${unsafeCSSVarV2('text/primary')};
         background: ${unsafeCSSVarV2('button/secondary')};
         border-radius: 8px;
         border: 1px solid ${unsafeCSSVarV2('button/innerBlackBorder')};
         padding: 4px 12px;
+        font-family: inherit;
         font-size: var(--affine-font-xs);
         font-style: normal;
         font-weight: 500;
@@ -127,7 +140,7 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
       <div class="content">
         <div class="icon">${InformationIcon()}</div>
         <div class="text-container">
-          <div>${this.text}</div>
+          <div role="alert" dir="auto">${this.text}</div>
           ${
             this.showDetailPanel
               ? html`<div class="detail-container">
@@ -161,7 +174,20 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
       ${
         this.showAction
           ? html`<div class="action">
-              <span
+              ${
+                this.onRetry
+                  ? html`<button
+                      type="button"
+                      class="action-button"
+                      @click=${this.onRetry}
+                      data-testid="ai-error-retry-button"
+                    >
+                      ${I18n['com.affine.ai.error.retry']()}
+                    </button>`
+                  : nothing
+              }
+              <button
+                type="button"
                 class="action-button"
                 @click=${this.onClick}
                 data-testid="ai-error-action-button"
@@ -174,7 +200,7 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
                       </affine-tooltip>`
                     : nothing
                 }
-              </span>
+              </button>
             </div>`
           : nothing
       }
@@ -201,6 +227,9 @@ export class AIErrorWrapper extends SignalWatcher(WithDisposable(LitElement)) {
 
   @property({ attribute: false })
   accessor showAction: boolean = true;
+
+  @property({ attribute: false })
+  accessor onRetry: (() => void) | undefined;
 
   @property({ attribute: 'data-testid', reflect: true })
   accessor testId = 'ai-error';
@@ -229,6 +258,8 @@ type ErrorProps = {
   actionTooltip?: string;
   onClick?: () => void;
   showAction?: boolean;
+  /** For a second button, beside an action that leads elsewhere. */
+  onRetry?: () => void;
 };
 
 const generalErrorText =
@@ -247,14 +278,112 @@ const GeneralErrorRenderer = (props: ErrorProps = {}) => {
     .actionTooltip=${props.actionTooltip ?? 'support@toeverything.info'}
     .onClick=${props.onClick ?? contactSupport}
     .showAction=${props.showAction ?? true}
+    .onRetry=${props.onRetry}
   ></ai-error-wrapper>`;
 };
+
+const PROVIDER_TEXTS = {
+  key: 'com.affine.ai.error.key',
+  credit: 'com.affine.ai.error.credit',
+  limit: 'com.affine.ai.error.limit',
+  unavailable: 'com.affine.ai.error.unavailable',
+  unreachable: 'com.affine.ai.error.unreachable',
+  model: 'com.affine.ai.error.model',
+  request: 'com.affine.ai.error.request',
+  pictures: 'com.affine.ai.error.pictures',
+} as const;
+
+const MEMBER_TEXTS = {
+  key: 'com.affine.ai.error.key.member',
+  credit: 'com.affine.ai.error.credit.member',
+  unreachable: 'com.affine.ai.error.unreachable.member',
+  model: 'com.affine.ai.error.model.member',
+  request: 'com.affine.ai.error.request.member',
+} as const;
+
+/** What a person can do about the failure, if that is known. */
+export function aiErrorAdvice(
+  error?: Error
+):
+  | { text: string; settings?: 'off' | 'provider'; canRetry?: false }
+  | undefined {
+  const role = aiRole.value;
+  if (error instanceof AIUnavailableError) {
+    if (error.reason === 'off') {
+      return { text: I18n['com.affine.ai.error.off'](), settings: 'off' };
+    }
+    if (role === 'manager') {
+      return {
+        text: I18n['com.affine.ai.error.noProvider'](),
+        settings: 'provider',
+      };
+    }
+    return {
+      text:
+        role === 'local'
+          ? I18n['com.affine.ai.error.noProvider.local']()
+          : I18n['com.affine.ai.error.noProvider.member'](),
+    };
+  }
+  if (error instanceof AIProviderFailedError) {
+    const { reason } = error;
+    if (role !== 'manager' && reason in MEMBER_TEXTS) {
+      return {
+        text: I18n[MEMBER_TEXTS[reason as keyof typeof MEMBER_TEXTS]](),
+      };
+    }
+    return {
+      text: I18n[PROVIDER_TEXTS[reason]](),
+      settings:
+        role === 'manager' && ['key', 'model'].includes(reason)
+          ? 'provider'
+          : undefined,
+      ...(reason === 'pictures' && { canRetry: false }),
+    };
+  }
+  if (error instanceof NoAccessError) {
+    return { text: I18n['com.affine.ai.error.noAccess']() };
+  }
+  if (error instanceof NoAnswerYetError) {
+    return { text: I18n['com.affine.ai.error.noAnswer']() };
+  }
+  if (error instanceof QuestionMovedError) {
+    return { text: I18n['com.affine.ai.error.moved'](), canRetry: false };
+  }
+  if (error instanceof RequestTimeoutError) {
+    return { text: I18n['com.affine.ai.error.timeout']() };
+  }
+  if (error instanceof GeneralNetworkError && error.disconnected) {
+    return { text: I18n['com.affine.ai.error.connection']() };
+  }
+  return undefined;
+}
 
 export function AIChatErrorRenderer(
   error: AIError,
   host?: EditorHost | null,
-  retry?: () => void
+  retryMessage?: (asNew?: boolean) => void
 ) {
+  const advice = aiErrorAdvice(error);
+  const retry =
+    retryMessage && advice?.canRetry !== false
+      ? () => retryMessage()
+      : undefined;
+  if (advice) {
+    const { text, settings } = advice;
+    return GeneralErrorRenderer({
+      text,
+      actionText: settings
+        ? I18n['com.affine.ai.error.openSettings']()
+        : I18n['com.affine.ai.error.retry'](),
+      actionTooltip: '',
+      onClick: settings
+        ? () => AIAppEvents.requestAISettings.next({ reason: settings })
+        : retry,
+      showAction: !!(settings || retry),
+      onRetry: settings && retry,
+    });
+  }
   if (error instanceof PaymentRequiredError) {
     return PaymentRequiredErrorRenderer(host);
   } else if (error instanceof UnauthorizedError) {
@@ -283,15 +412,29 @@ export function AIChatErrorRenderer(
       onClick: retry,
       showAction: !!retry,
     });
+  } else if (error instanceof SentSourcesChangedError) {
+    return GeneralErrorRenderer({
+      text: I18n['com.affine.ai.error.sentSourcesChanged'](),
+      actionText: I18n['com.affine.ai.error.sendAsNew'](),
+      actionTooltip: '',
+      onClick: retryMessage && (() => retryMessage(true)),
+      showAction: !!retryMessage,
+    });
   } else if (error instanceof SelectedSourcesLimitExceededError) {
     return GeneralErrorRenderer({
       text: I18n['com.affine.ai.error.selectedSourcesLimitExceeded'](),
       showAction: false,
     });
   } else {
-    return GeneralErrorRenderer({
-      errorMessage: error.message,
-    });
+    return GeneralErrorRenderer(
+      retry
+        ? {
+            actionText: I18n['com.affine.ai.error.retry'](),
+            actionTooltip: '',
+            onClick: retry,
+          }
+        : {}
+    );
   }
 }
 

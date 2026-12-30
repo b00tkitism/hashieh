@@ -32,6 +32,8 @@ const expandDropIndicator = keyframes({
 export const splitViewPanel = style({
   flexShrink: 0,
   flexGrow: fallbackVar(size, '1'),
+  flexBasis: 0,
+  minWidth: 0,
   position: 'relative',
   order: panelOrder,
   display: 'flex',

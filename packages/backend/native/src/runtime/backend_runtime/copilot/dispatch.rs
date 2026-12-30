@@ -21,10 +21,10 @@ use zeroize::Zeroizing;
 use super::{COPILOT_REQUEST_TIMEOUT, EmbeddingProviderError, RuntimeError, RuntimeResult};
 use crate::{
   llm::{
-    LlmImageRequestContract, built_in_default_reasoning_effort,
+    CopilotRouteCheckOutput, LlmImageRequestContract, built_in_default_reasoning_effort,
     byok::{ByokEndpoint, CredentialEnvelopeKey},
     route::{
-      AuthorizedProviderProfile, AuthorizedRouteTargets, CatalogSlot, CredentialRef, RouteOperation,
+      AuthorizedProviderProfile, AuthorizedRouteTargets, CatalogSlot, CredentialRef, ProfileSource, RouteOperation,
       with_request_requirements,
     },
   },
@@ -203,6 +203,35 @@ fn classify_embedding_backend_error(error: BackendError) -> EmbeddingProviderErr
   }
 }
 
+/// Names who pays for a request. The candidates of one plan never differ in
+/// whether that is the user.
+pub(super) fn route_payer(
+  profiles: &[AuthorizedProviderProfile],
+  targets: &AuthorizedRouteTargets,
+) -> RuntimeResult<CopilotRouteCheckOutput> {
+  let (source, provider) = match targets {
+    AuthorizedRouteTargets::Managed(managed) => ("affine_cloud", managed.provider.as_str().to_string()),
+    AuthorizedRouteTargets::Byok(candidates) => {
+      let profile = candidates
+        .first()
+        .and_then(|candidate| profiles.get(candidate.profile_index))
+        .ok_or_else(|| RuntimeError::invalid_state("invalid authorized route profile"))?;
+      (source_name(profile.source), profile.provider.clone())
+    }
+  };
+  Ok(CopilotRouteCheckOutput {
+    source: source.to_string(),
+    provider,
+  })
+}
+
+fn source_name(source: ProfileSource) -> &'static str {
+  match source {
+    ProfileSource::Server => "server",
+    ProfileSource::Local => "local",
+  }
+}
+
 pub(super) fn compile_execution(
   config: &BackendRuntimeConfig,
   slot: CatalogSlot,
@@ -264,10 +293,7 @@ pub(super) fn compile_execution(
           Ok((
             RouteIdentity {
               profile_id: profile.profile_id.clone(),
-              source: match profile.source {
-                crate::llm::route::ProfileSource::Server => "server",
-                crate::llm::route::ProfileSource::Local => "local",
-              },
+              source: source_name(profile.source),
               provider: profile.provider.clone(),
               model: target.wire_model().to_string(),
             },
@@ -590,6 +616,11 @@ mod tests {
     )
     .unwrap();
     let targets = AuthorizedRouteTargets::Managed(target);
+    let payer = route_payer(&[], &targets).unwrap();
+    assert_eq!(
+      (payer.source.as_str(), payer.provider.as_str()),
+      ("affine_cloud", "openai")
+    );
     let credential =
       super::super::resolve_managed_credential(&targets, &super::super::ManagedTokenProviderCache::default())
         .await
@@ -725,6 +756,8 @@ mod tests {
       }) else {
         panic!("default-endpoint BYOK route should resolve");
       };
+      let payer = route_payer(&profiles, &targets).unwrap();
+      assert_eq!((payer.source.as_str(), payer.provider.as_str()), ("server", provider));
       let execution = compile_execution(&config, slot, request, &profiles, &targets, None).unwrap();
       let client = FailedClient {
         attempts: std::cell::Cell::new(0),

@@ -14,7 +14,9 @@ import type {
   ReadwiseCrawlingData,
   ReadwiseHighlight,
   ReadwiseResponse,
+  ReadwiseReview,
 } from '../type';
+import { reviewBudget, reviewPage } from './readwise-page';
 
 export class ReadwiseCrawler extends Entity {
   public crawling$ = new LiveData(false);
@@ -37,7 +39,8 @@ export class ReadwiseCrawler extends Entity {
     token: string;
     lastImportedAt?: string;
     pageCursor?: string;
-    signal?: AbortSignal;
+    signal: AbortSignal;
+    budget?: ReturnType<typeof reviewBudget>;
   }) {
     const queryParams = new URLSearchParams();
     if (options.pageCursor) {
@@ -54,7 +57,9 @@ export class ReadwiseCrawler extends Entity {
         signal: options.signal,
       }
     );
-    const responseJson = (await response.json()) as ReadwiseResponse;
+    const responseJson = options.budget
+      ? await reviewPage(response, options.budget, options.signal)
+      : ((await response.json()) as ReadwiseResponse);
 
     const highlights: ReadwiseHighlight[] = [];
     const books: ReadwiseBookMap = {};
@@ -79,7 +84,7 @@ export class ReadwiseCrawler extends Entity {
   }
 
   crawl = effect(
-    switchMap(() => {
+    switchMap((review: ReadwiseReview | null) => {
       return new Observable<ReadwiseCrawlingData>(sub => {
         const token = this.readwiseStore.getSetting('token');
         const lastImportedAt = this.readwiseStore.getSetting('lastImportedAt');
@@ -94,21 +99,47 @@ export class ReadwiseCrawler extends Entity {
 
         let abortController: AbortController | null = null;
 
-        const fetchNextPage = (pageCursor?: number) => {
-          abortController = new AbortController();
-          this.fetchHighlights({
-            token,
-            lastImportedAt,
-            pageCursor: pageCursor?.toString(),
-            signal: abortController.signal,
-          })
+        const budget = review ? reviewBudget() : undefined;
+        let pages = 0;
+        const fetchNextPage = (pageCursor?: number | string) => {
+          const controller = new AbortController();
+          abortController = controller;
+          const request = async () => {
+            if (
+              review &&
+              (!review.active() ||
+                ++pages > 10 ||
+                !(await review.authorize()) ||
+                !review.active())
+            )
+              throw new Error('Review unavailable');
+            controller.signal.throwIfAborted();
+            return this.fetchHighlights({
+              token,
+              budget,
+              lastImportedAt,
+              pageCursor: pageCursor?.toString(),
+              signal: review
+                ? AbortSignal.any([
+                    controller.signal,
+                    review.signal,
+                    AbortSignal.timeout(30000),
+                  ])
+                : controller.signal,
+            });
+          };
+          request()
             .then(({ highlights, books, nextPageCursor }) => {
+              if (sub.closed) return;
+              if (review && !review.active())
+                throw new Error('Review unavailable');
               allHighlights.push(...highlights);
               Object.assign(allBooks, books);
 
               const complete = !nextPageCursor;
 
               sub.next({
+                scope: review?.signal,
                 highlights: allHighlights,
                 books: allBooks,
                 complete,

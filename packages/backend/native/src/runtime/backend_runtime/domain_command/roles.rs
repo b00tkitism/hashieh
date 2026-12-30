@@ -182,14 +182,37 @@ pub(super) async fn transition_doc(
     return Err(RuntimeError::invalid_input("doc_role_target_changed"));
   }
 
+  write_doc_role(
+    transaction,
+    &actor_user_id,
+    &workspace_id,
+    &doc_id,
+    &target_user_id,
+    current_role,
+    new_role,
+  )
+  .await
+}
+
+// The normal and the reviewed paths share one update after locking,
+// permission evaluation and comparison of the existing direct role.
+pub(super) async fn write_doc_role(
+  transaction: &mut Transaction<'_, Postgres>,
+  actor_user_id: &str,
+  workspace_id: &str,
+  doc_id: &str,
+  target_user_id: &str,
+  current_role: Option<DocRole>,
+  new_role: Option<DocRole>,
+) -> RuntimeResult<Value> {
   if new_role == Some(DocRole::Owner) {
     sqlx::query(
       "UPDATE doc_grants SET role='manager', updated_at=now() WHERE workspace_id=$1 AND doc_id=$2 AND \
        principal_type='user' AND role='owner' AND principal_id<>$3",
     )
-    .bind(&workspace_id)
-    .bind(&doc_id)
-    .bind(&target_user_id)
+    .bind(workspace_id)
+    .bind(doc_id)
+    .bind(target_user_id)
     .execute(&mut **transaction)
     .await
     .map_err(|error| RuntimeError::database("demote previous doc owner", error))?;
@@ -201,11 +224,11 @@ pub(super) async fn transition_doc(
          ON CONFLICT (workspace_id, doc_id, principal_type, principal_id)
          DO UPDATE SET role=EXCLUDED.role, granted_by=EXCLUDED.granted_by, updated_at=now()"#,
     )
-    .bind(&workspace_id)
-    .bind(&doc_id)
-    .bind(&target_user_id)
+    .bind(workspace_id)
+    .bind(doc_id)
+    .bind(target_user_id)
     .bind(role.as_str())
-    .bind(&actor_user_id)
+    .bind(actor_user_id)
     .execute(&mut **transaction)
     .await
     .map_err(|error| RuntimeError::database("transition doc grant", error))?;
@@ -213,9 +236,9 @@ pub(super) async fn transition_doc(
     sqlx::query(
       "DELETE FROM doc_grants WHERE workspace_id=$1 AND doc_id=$2 AND principal_type='user' AND principal_id=$3",
     )
-    .bind(&workspace_id)
-    .bind(&doc_id)
-    .bind(&target_user_id)
+    .bind(workspace_id)
+    .bind(doc_id)
+    .bind(target_user_id)
     .execute(&mut **transaction)
     .await
     .map_err(|error| RuntimeError::database("revoke doc grant", error))?;

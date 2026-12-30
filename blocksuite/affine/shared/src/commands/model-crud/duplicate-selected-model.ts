@@ -33,7 +33,9 @@ export const duplicateSelectedModelsCommand: Command<{
       index = parentModel.children.length;
     }
   } else {
-    const model = selectedModels[selectedModels.length - 1];
+    const model = std.store.getAnchor(
+      selectedModels[selectedModels.length - 1]
+    );
     parentModel = std.store.getParent(model.id) ?? undefined;
     if (!parentModel) return;
     index = parentModel.children.findIndex(x => x.id === model.id) + 1;

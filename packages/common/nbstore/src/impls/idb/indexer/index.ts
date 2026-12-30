@@ -222,6 +222,7 @@ export class IndexedDBIndexerStorage extends IndexerStorageBase {
   // Get the current indexer version
   // increase this number to re-index all docs
   async indexVersion(): Promise<number> {
-    return 2;
+    // Drop retained cells from removed database columns and rows.
+    return 3;
   }
 }

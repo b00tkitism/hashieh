@@ -6,8 +6,15 @@ import {
   yjsObserveDeep,
 } from '@toeverything/infra';
 import dayjs from 'dayjs';
+import { isEqual } from 'lodash-es';
 import { nanoid } from 'nanoid';
-import { distinctUntilChanged, map, type Observable, switchMap } from 'rxjs';
+import {
+  combineLatest,
+  distinctUntilChanged,
+  map,
+  type Observable,
+  switchMap,
+} from 'rxjs';
 import { Array as YArray } from 'yjs';
 
 import type { FilterParams } from '../../collection-rules';
@@ -33,6 +40,15 @@ export class CollectionStore extends Store {
 
   private get workspaceSettingYMap() {
     return this.rootYDoc.getMap('setting');
+  }
+
+  // Rules change independently of the name and the manually included
+  // notes. Replacing the list item for a rule-only edit would create a
+  // duplicate and hide concurrent edits made on another device.
+  private get ruleChanges() {
+    return this.rootYDoc.getMap<CollectionInfo['rules']>(
+      'affine:collection-rules'
+    );
   }
 
   watchCollectionDataReady() {
@@ -82,29 +98,34 @@ export class CollectionStore extends Store {
   }
 
   watchCollectionInfo(id: string): Observable<CollectionInfo | null> {
-    return yjsGetPath(this.workspaceSettingYMap, 'collections').pipe(
-      switchMap(yjsObserve),
-      map(meta => {
-        if (meta instanceof YArray) {
-          // meta is YArray, `for-of` is faster then `for`
-          for (const doc of meta) {
-            if (doc && doc.id === id) {
-              return doc;
-            }
+    return combineLatest([
+      yjsGetPath(this.workspaceSettingYMap, 'collections').pipe(
+        switchMap(yjsObserve)
+      ),
+      yjsObserve(this.ruleChanges).pipe(
+        map(() => this.ruleChanges.get(id)),
+        distinctUntilChanged()
+      ),
+    ]).pipe(
+      // A single transaction may replace a list entry and its rules. Read
+      // both from the current document whichever observer fired first.
+      map(() => {
+        const list = this.workspaceSettingYMap.get('collections');
+        if (list instanceof YArray) {
+          for (const row of list) {
+            if (row?.id === id)
+              return {
+                row: row as LegacyCollectionInfo,
+                rules: this.ruleChanges.get(id),
+              };
           }
-          return null;
-        } else {
-          return null;
         }
+        return null;
       }),
-      switchMap(yjsObserveDeep),
-      map(yjs => {
-        if (yjs) {
-          return this.migrateCollectionInfo(yjs as LegacyCollectionInfo);
-        } else {
-          return null;
-        }
-      })
+      distinctUntilChanged(
+        (a, b) => a?.row === b?.row && a?.rules === b?.rules
+      ),
+      map(value => (value ? this.migrateCollectionInfo(value.row) : null))
     );
   }
 
@@ -144,10 +165,45 @@ export class CollectionStore extends Store {
     for (let i = 0; i < yArray.length; i++) {
       const collection = yArray.get(i);
       if (collection.id === id) {
-        yArray.delete(i);
+        this.rootYDoc.transact(() => {
+          yArray.delete(i);
+          if (!yArray.toArray().some(row => row.id === id))
+            this.ruleChanges.delete(id);
+        });
         return;
       }
     }
+  }
+
+  /** Submit only changes made while this editor was open. A rule or
+   * name edited by both people requires another look. Manual selections
+   * can be combined one note at a time. */
+  saveDraft(initial: CollectionInfo, draft: CollectionInfo) {
+    const rows = this.workspaceSettingYMap.get('collections');
+    if (initial.id !== draft.id || !(rows instanceof YArray)) return false;
+    const stored = rows.toArray().find(row => row.id === initial.id);
+    if (!stored) return false;
+    const current = this.migrateCollectionInfo(stored);
+    const patch: Partial<CollectionInfo> = {};
+    if (initial.name !== draft.name && draft.name !== current.name) {
+      if (initial.name !== current.name) return false;
+      patch.name = draft.name;
+    }
+    if (
+      !isEqual(initial.rules, draft.rules) &&
+      !isEqual(current.rules, draft.rules)
+    ) {
+      if (!isEqual(initial.rules, current.rules)) return false;
+      patch.rules = draft.rules;
+    }
+    const before = new Set(initial.allowList);
+    const after = new Set(draft.allowList);
+    const ids = new Set(current.allowList);
+    for (const id of before) if (!after.has(id)) ids.delete(id);
+    for (const id of after) if (!before.has(id)) ids.add(id);
+    if (!isEqual([...ids], current.allowList)) patch.allowList = [...ids];
+    if (Object.keys(patch).length) this.updateCollectionInfo(initial.id, patch);
+    return true;
   }
 
   updateCollectionInfo(id: string, info: Partial<Omit<CollectionInfo, 'id'>>) {
@@ -163,14 +219,17 @@ export class CollectionStore extends Store {
     for (const collection of yArray) {
       if (collection.id === id) {
         this.rootYDoc.transact(() => {
+          if (info.rules) this.ruleChanges.set(id, info.rules);
+          if (info.name === undefined && info.allowList === undefined) return;
           yArray.delete(collectionIndex, 1);
-          const migratedCollectionInfo = this.migrateCollectionInfo(collection);
+          // Preserve all fields of a legacy record, including filters we
+          // cannot convert. A name or selection edit must never erase them.
           yArray.insert(collectionIndex, [
             {
-              id: collection.id,
-              name: info.name ?? migratedCollectionInfo.name,
-              rules: info.rules ?? migratedCollectionInfo.rules,
-              allowList: info.allowList ?? migratedCollectionInfo.allowList,
+              ...collection,
+              name: info.name ?? collection.name,
+              allowList: info.allowList ?? collection.allowList,
+              ...(info.rules ? { rules: info.rules } : {}),
             },
           ]);
         });
@@ -181,16 +240,36 @@ export class CollectionStore extends Store {
     }
   }
 
+  /** Stable source for each rule revision. A failed migration has no
+   * editable revision, even if the native UI fell back to an empty list. */
+  ruleSource(
+    stored: LegacyCollectionInfo,
+    rules: CollectionInfo['rules']
+  ): object | undefined {
+    if (!Array.isArray(rules?.filters)) return;
+    if (this.ruleChanges.has(stored.id)) {
+      return this.ruleChanges.get(stored.id) === rules ? rules : undefined;
+    }
+    if ('rules' in stored) return stored.rules === rules ? rules : undefined;
+    const list = stored.filterList;
+    if (list === undefined) return stored;
+    if (Array.isArray(list) && list.length === rules.filters.length)
+      return list;
+    return;
+  }
+
   migrateCollectionInfo(
     legacyCollectionInfo: LegacyCollectionInfo
   ): CollectionInfo {
+    const changes = this.ruleChanges.get(legacyCollectionInfo.id);
     if ('rules' in legacyCollectionInfo && legacyCollectionInfo.rules) {
-      return legacyCollectionInfo as CollectionInfo;
+      const current = legacyCollectionInfo as CollectionInfo;
+      return changes ? { ...current, rules: changes } : current;
     }
     return {
       id: legacyCollectionInfo.id,
       name: legacyCollectionInfo.name,
-      rules: {
+      rules: changes ?? {
         filters: legacyCollectionInfo.filterList
           ? this.migrateFilterList(legacyCollectionInfo.filterList)
           : [],
