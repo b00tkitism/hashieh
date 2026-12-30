@@ -553,6 +553,7 @@ export class BackendRuntimeCoreOperations {
   }
 
   async reserveWorkspaceSeatsV1(input: {
+    membershipReview?: unknown;
     workspaceId: string;
     actorUserId: string;
     targets: Array<{ email: string }>;
@@ -562,7 +563,20 @@ export class BackendRuntimeCoreOperations {
     );
   }
 
+  async getWorkspaceInviteLink(workspaceId: string) {
+    return this.measured('getWorkspaceInviteLink', rt =>
+      rt.getWorkspaceInviteLink(workspaceId)
+    );
+  }
+  async getWorkspaceInviteLinkById(inviteId: string) {
+    return this.measured('getWorkspaceInviteLinkById', rt =>
+      rt.getWorkspaceInviteLinkById(inviteId)
+    );
+  }
+
   async activateWorkspaceSeatV1(input: {
+    membershipReview?: unknown;
+    inviteLinkId?: string;
     workspaceId: string;
     actorUserId: string;
     targetUserId: string;
@@ -574,6 +588,7 @@ export class BackendRuntimeCoreOperations {
   }
 
   async reserveWorkspaceReviewSeatV1(input: {
+    inviteLinkId?: string;
     workspaceId: string;
     targetUserId: string;
     inviterUserId: string;

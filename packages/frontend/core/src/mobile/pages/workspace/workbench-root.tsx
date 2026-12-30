@@ -66,10 +66,12 @@ export const MobileWorkbenchRoot = ({ routes }: { routes: RouteObject[] }) => {
   const location = useLocation();
   const basename = location.pathname.match(/\/workspace\/[^/]+/g)?.[0] ?? '/';
 
-  useBindWorkbenchToBrowserRouter(workbench, basename);
+  const backInBrowser = useBindWorkbenchToBrowserRouter(workbench, basename);
 
   useEffect(() => {
     workbench.updateBasename(basename);
+    workbench.routerReady$.next(true);
+    return () => workbench.routerReady$.next(false);
   }, [basename, workbench]);
 
   useEffect(() => {
@@ -107,13 +109,24 @@ export const MobileWorkbenchRoot = ({ routes }: { routes: RouteObject[] }) => {
         ? () => {
             const source = backCoordinator.popSource(workspaceId);
             if (!source) return false;
+            if (
+              viewLocation.pathname.startsWith('/plugin/') &&
+              backInBrowser(source.location)
+            ) {
+              // POP consumes this source only on success. A declined dirty
+              // view keeps both the source and the current browser address.
+              backCoordinator.pushSource(source);
+              return true;
+            }
             view.replace(source.location);
+            if (view.history.location === viewLocation)
+              backCoordinator.pushSource(source);
             return true;
           }
         : undefined,
       up: () => view.replace('/home'),
     });
-  }, [backCoordinator, view, viewLocation, workspaceId]);
+  }, [backCoordinator, backInBrowser, view, viewLocation, workspaceId]);
 
   useEffect(() => {
     setHomeCache(current => {

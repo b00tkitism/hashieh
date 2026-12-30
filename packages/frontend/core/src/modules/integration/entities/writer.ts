@@ -106,6 +106,10 @@ export class IntegrationWriter extends Entity {
   }
 
   public async applyTags(docId: string, tags?: string[]) {
+    this.applyReviewTags(docId, tags);
+  }
+
+  public applyReviewTags(docId: string, tags?: string[]) {
     if (!tags?.length) return;
     tags.forEach(tag => {
       this.tagService.tagList.tagByTagId$(tag).value?.tag(docId);

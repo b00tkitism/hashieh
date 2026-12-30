@@ -34,8 +34,10 @@ export const dedentBlock: Command<{
     blockId = sel?.blockId;
   }
   if (!blockId) return;
-  const model = std.store.getBlock(blockId)?.model;
-  if (!model) return;
+  const block = std.store.getBlock(blockId)?.model;
+  if (!block) return;
+  // A custom block and the line around it are one. That line has what is below.
+  const model = store.getMirror(block) ?? block;
 
   const parent = store.getParent(model);
   const grandParent = parent && store.getParent(parent);

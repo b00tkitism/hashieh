@@ -8,7 +8,10 @@ import {
 } from '@affine/core/modules/quicksearch';
 import { ExternalLinksQuickSearchSession } from '@affine/core/modules/quicksearch/impls/external-links';
 import { JournalsQuickSearchSession } from '@affine/core/modules/quicksearch/impls/journals';
+import type { QuickSearchSession } from '@affine/core/modules/quicksearch/providers/quick-search-provider';
+import type { QuickSearchItem } from '@affine/core/modules/quicksearch/types/item';
 import { track } from '@affine/track';
+import { pluginLinkSuggestions } from '@affine-ext/host';
 import {
   BookmarkSlashMenuConfigIdentifier,
   insertLinkByQuickSearchCommand,
@@ -19,17 +22,62 @@ import {
   QuickSearchExtension,
   type QuickSearchResult,
 } from '@blocksuite/affine/shared/services';
+import type { EditorHost } from '@blocksuite/affine/std';
 import { type ExtensionType } from '@blocksuite/affine/store';
 import type {
   SlashMenuConfig,
   SlashMenuItem,
 } from '@blocksuite/affine/widgets/slash-menu';
-import type { FrameworkProvider } from '@toeverything/infra';
+import { type FrameworkProvider, LiveData } from '@toeverything/infra';
 import { pick } from 'lodash-es';
+
+function editorLinks(
+  editor: EditorHost | undefined,
+  service: QuickSearchService,
+  insertNow: ((id: string) => void) | undefined
+): QuickSearchSession<'editor-link', void> {
+  const items$ = new LiveData<QuickSearchItem<'editor-link', void>[]>([]);
+  let pending: AbortController | undefined;
+  return {
+    items$,
+    query(query) {
+      pending?.abort();
+      items$.next([]);
+      if (!editor || !insertNow) return;
+      pending = new AbortController();
+      const { signal } = pending;
+      pluginLinkSuggestions(editor, query, signal, items => {
+        items$.next(
+          items.map(item => ({
+            id: item.id,
+            source: 'editor-link',
+            label: item.title,
+            group: { ...item.group, score: -1 },
+            beforeSubmit() {
+              if (!signal.aborted)
+                item.choose(docId => {
+                  if (signal.aborted) return;
+                  // Closing a query runs provider cleanup, which can move
+                  // selection. Let the native command consume its anchor first.
+                  insertNow(docId);
+                  if (!signal.aborted) service.quickSearch.hide();
+                });
+              return false;
+            },
+          }))
+        );
+      });
+    },
+    dispose() {
+      pending?.abort();
+      items$.next([]);
+    },
+  };
+}
 
 export function patchQuickSearchService(framework: FrameworkProvider) {
   const QuickSearch = QuickSearchExtension({
-    async openQuickSearch() {
+    async openQuickSearch(editor, insertNow) {
       let searchResult: QuickSearchResult = null;
       searchResult = await new Promise((resolve, reject) =>
         framework.get(QuickSearchService).quickSearch.show(
@@ -40,6 +88,7 @@ export function patchQuickSearchService(framework: FrameworkProvider) {
             framework.createEntity(LinksQuickSearchSession),
             framework.createEntity(ExternalLinksQuickSearchSession),
             framework.createEntity(JournalsQuickSearchSession),
+            editorLinks(editor, framework.get(QuickSearchService), insertNow),
           ],
           result => {
             if (result === null) {

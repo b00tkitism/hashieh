@@ -5,6 +5,9 @@ import type { GlobalCache, GlobalState } from '../providers/global';
 
 export class ElectronGlobalState implements GlobalState {
   constructor(private readonly electronApi: DesktopApiService) {}
+  get editorSettings() {
+    return this.electronApi.sharedStorage.globalState.editorSettings;
+  }
 
   keys(): string[] {
     return this.electronApi.sharedStorage.globalState.keys();

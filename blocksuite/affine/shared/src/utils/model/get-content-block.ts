@@ -19,13 +19,17 @@ import { matchModels } from './checker.js';
  *  - paragraph <- when invoked here, the traverse order will be above
  * ```
  *
- * NOTE: this method will just return blocks with `content` role
+ * NOTE: this method will just return blocks with `content` role, and skips
+ * blocks of absent plugins because they have no view. A block with a mirror
+ * stands for both, see `Store.getMirror`
  */
 export function getPrevContentBlock(
   editorHost: EditorHost,
   model: BlockModel
 ): BlockModel | null {
-  const getPrev = (model: BlockModel) => {
+  const getPrev = (block: BlockModel) => {
+    // The mirror of a block is not shown, so it is not a block before it.
+    const model = block.store.getMirror(block) ?? block;
     const parent = model.store.getParent(model);
     if (!parent) return null;
 
@@ -43,7 +47,9 @@ export function getPrevContentBlock(
 
       if (!prev) return null;
 
-      while (prev.children.length > 0) {
+      // Nothing inside a hidden block is visible either. `iterate` continues
+      // from the hidden block to the one before it.
+      while (!prev.isUnknown && prev.children.length > 0) {
         prev = prev.children[prev.children.length - 1];
       }
       return prev;
@@ -74,7 +80,14 @@ export function getPrevContentBlock(
 
     const prev = getPrev(model);
     if (prev) {
-      if (prev.role === 'content' && !matchModels(prev, [FrameBlockModel])) {
+      // Such a block has no place of its own. Its text is in the line around it.
+      const framed = prev.isFrame && prev.store.getMirror(prev);
+      if (framed) return framed;
+      if (
+        prev.role === 'content' &&
+        !prev.isUnknown &&
+        !matchModels(prev, [FrameBlockModel])
+      ) {
         return prev;
       }
 
@@ -100,7 +113,7 @@ export function getPrevContentBlock(
  *   - paragraph <- 4
  * ```
  *
- * NOTE: this method will skip the `affine:note` block
+ * NOTE: this method will skip the `affine:note` block and blocks of absent plugins
  */
 export function getNextContentBlock(
   editorHost: EditorHost,
@@ -114,8 +127,10 @@ export function getNextContentBlock(
   map[model.id] = true;
 
   const doc = model.store;
-  if (model.children.length) {
-    return model.children[0];
+  const shown = (block: BlockModel) => doc.getMirrored(block) ?? block;
+  const firstChild = model.firstChild();
+  if (firstChild) {
+    return shown(firstChild);
   }
   let currentBlock: typeof model | null = model;
   while (currentBlock) {
@@ -132,7 +147,7 @@ export function getNextContentBlock(
 
         return getNextContentBlock(editorHost, nextSibling);
       }
-      return nextSibling;
+      return shown(nextSibling);
     }
     currentBlock = doc.getParent(currentBlock);
   }

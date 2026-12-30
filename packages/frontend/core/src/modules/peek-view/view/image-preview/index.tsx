@@ -1,6 +1,7 @@
 import { Divider, Loading, toast } from '@affine/component';
 import { Button, IconButton } from '@affine/component/ui/button';
 import { useAsyncCallback } from '@affine/core/components/hooks/affine-async-hooks';
+import { ImageAttachmentActions } from '@affine/core/components/plugin-menu/attachment';
 import type { ImageBlockModel } from '@blocksuite/affine/model';
 import type { BlockModel, Workspace } from '@blocksuite/affine/store';
 import {
@@ -14,7 +15,7 @@ import {
   PlusIcon,
   ViewBarIcon,
 } from '@blocksuite/icons/rc';
-import { useService } from '@toeverything/infra';
+import { LiveData, useLiveData, useService } from '@toeverything/infra';
 import clsx from 'clsx';
 import type { ImgHTMLAttributes, ReactElement } from 'react';
 import {
@@ -53,6 +54,8 @@ export interface ImagePreviewData {
 export interface ImagePreviewProps extends ImagePreviewData {
   onClose: () => void;
   blobId?: string;
+  sourceModel?: ImageBlockModel;
+  previewRequestId?: string;
 }
 
 async function copyImageToClipboard(url: string) {
@@ -85,6 +88,8 @@ export const GenericImagePreviewModal = ({
   total,
   onClose,
   blobId,
+  sourceModel,
+  previewRequestId,
 }: ImagePreviewProps): ReactElement => {
   const zoomRef = useRef<HTMLDivElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
@@ -127,7 +132,7 @@ export const GenericImagePreviewModal = ({
     const onCopyEvent = (event: ClipboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      copyHandler();
+      if (!previewRequestId) copyHandler();
     };
 
     document.addEventListener('keyup', handleKeyUp);
@@ -136,7 +141,7 @@ export const GenericImagePreviewModal = ({
       document.removeEventListener('keyup', handleKeyUp);
       document.removeEventListener('copy', onCopyEvent);
     };
-  }, [copyHandler, image]);
+  }, [copyHandler, image, previewRequestId]);
 
   return (
     <div
@@ -185,6 +190,12 @@ export const GenericImagePreviewModal = ({
           </p>
         ) : null}
         <div className={styles.imagePreviewActionBarStyle}>
+          {sourceModel && (
+            <ImageAttachmentActions
+              model={sourceModel}
+              previewRequestId={previewRequestId}
+            />
+          )}
           <IconButton
             data-testid="previous-image-button"
             tooltip="Previous"
@@ -231,20 +242,24 @@ export const GenericImagePreviewModal = ({
             icon={<PlusIcon />}
             onClick={zoomIn}
           />
-          <Divider size="thinner" orientation="vertical" />
-          <IconButton
-            data-testid="download-button"
-            tooltip="Download"
-            icon={<DownloadIcon />}
-            onClick={downloadHandler}
-          />
-          <IconButton
-            data-testid="copy-to-clipboard-button"
-            tooltip="Copy to clipboard"
-            icon={<CopyIcon />}
-            onClick={copyHandler}
-          />
-          {image.onDelete && (
+          {!previewRequestId && (
+            <>
+              <Divider size="thinner" orientation="vertical" />
+              <IconButton
+                data-testid="download-button"
+                tooltip="Download"
+                icon={<DownloadIcon />}
+                onClick={downloadHandler}
+              />
+              <IconButton
+                data-testid="copy-to-clipboard-button"
+                tooltip="Copy to clipboard"
+                icon={<CopyIcon />}
+                onClick={copyHandler}
+              />
+            </>
+          )}
+          {image.onDelete && !previewRequestId && (
             <>
               <Divider size="thinner" orientation="vertical" />
               <IconButton
@@ -264,29 +279,30 @@ export const GenericImagePreviewModal = ({
 
 // Adapter layer
 export type ImagePreviewModalProps = {
+  previewRequestId?: string;
   docId: string;
   blockId: string;
 };
 
 const useImageBlob = (
   docCollection: Workspace,
+  workspaceId: string,
   docId: string,
-  blockId: string
+  model: ImageBlockModel | null
 ) => {
+  const sourceId = useLiveData(
+    useMemo(
+      () => (model ? LiveData.fromSignal(model.props.sourceId$) : null),
+      [model]
+    )
+  );
   const { data, error, isLoading } = useSWR(
-    ['workspace', 'image', docId, blockId],
+    sourceId
+      ? ['workspace', workspaceId, 'image', docId, model?.id, sourceId]
+      : null,
     {
-      fetcher: async ([_, __, pageId, blockId]) => {
-        const page = docCollection.getDoc(pageId)?.getStore();
-        const block = page?.getBlock(blockId);
-        if (!block) {
-          return null;
-        }
-        const blockModel = block.model as ImageBlockModel;
-        return await docCollection.blobSync.get(
-          blockModel.props.sourceId as string
-        );
-      },
+      fetcher: async () =>
+        sourceId ? await docCollection.blobSync.get(sourceId) : null,
       suspense: false,
     }
   );
@@ -297,6 +313,7 @@ const useImageBlob = (
 const ImagePreviewModalImpl = ({
   docId,
   blockId,
+  previewRequestId,
   onBlockIdChange,
   onClose,
 }: ImagePreviewModalProps & {
@@ -308,7 +325,7 @@ const ImagePreviewModalImpl = ({
   const docCollection = workspace.docCollection;
   const blockModel = useMemo(() => {
     const block = blocksuiteDoc?.getBlock(blockId);
-    if (!block) {
+    if (block?.model.flavour !== 'affine:image') {
       return null;
     }
     return block.model as ImageBlockModel;
@@ -318,15 +335,18 @@ const ImagePreviewModalImpl = ({
     data: blobData,
     error,
     isLoading,
-  } = useImageBlob(docCollection, docId, blockId);
+  } = useImageBlob(docCollection, workspace.id, docId, blockModel);
 
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ data: Blob; url: string } | null>(
+    null
+  );
+  const blobUrl = preview?.data === blobData ? preview?.url : null;
 
   useEffect(() => {
     let blobUrl = null;
     if (blobData) {
       blobUrl = URL.createObjectURL(blobData);
-      setBlobUrl(blobUrl);
+      setPreview({ data: blobData, url: blobUrl });
     }
     return () => {
       if (blobUrl) {
@@ -362,11 +382,12 @@ const ImagePreviewModalImpl = ({
       index,
       url: blobUrl,
       caption: blockModel.props.caption,
-      onDelete: !blockModel.store.readonly
-        ? () => {
-            handleDelete();
-          }
-        : undefined,
+      onDelete:
+        !previewRequestId && !blockModel.store.readonly
+          ? () => {
+              handleDelete();
+            }
+          : undefined,
       previous: prevBlock
         ? () => {
             onBlockIdChange(prevBlock.id);
@@ -385,7 +406,7 @@ const ImagePreviewModalImpl = ({
   const imageData: ImageData = createImageData(cursor);
 
   const handleDelete = () => {
-    if (!blocksuiteDoc) {
+    if (previewRequestId || !blocksuiteDoc || blocksuiteDoc.readonly) {
       return;
     }
 
@@ -419,6 +440,8 @@ const ImagePreviewModalImpl = ({
       image={imageData}
       onClose={onClose}
       blobId={blockId}
+      sourceModel={blockModel}
+      previewRequestId={previewRequestId}
     />
   );
 };

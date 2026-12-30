@@ -99,6 +99,12 @@ export const linkedDocPopoverStyles = css`
 export const mobileLinkedDocMenuStyles = css`
   :host {
     height: 220px;
+    max-height: calc(100dvh - var(--linked-menu-bottom, 0px) - 48px);
+    inset-inline: 0;
+    bottom: var(--linked-menu-bottom, 0px);
+    z-index: var(--affine-z-index-popover);
+    box-sizing: border-box;
+    overscroll-behavior: contain;
     width: 100%;
     position: fixed;
     overflow-y: auto;
@@ -127,6 +133,17 @@ export const mobileLinkedDocMenuStyles = css`
     border-top: 0.5px solid ${unsafeCSSVarV2('layer/insideBorder/border')};
   }
 
+  section {
+    width: 100%;
+    flex-shrink: 0;
+  }
+  .heading {
+    font-size: var(--affine-font-xs);
+    color: var(--affine-text-secondary-color);
+    padding: 8px 20px 0;
+    overflow-wrap: anywhere;
+  }
+
   .mobile-linked-doc-menu-item {
     display: flex;
     width: 100%;
@@ -151,7 +168,8 @@ export const mobileLinkedDocMenuStyles = css`
     .text {
       overflow: hidden;
       color: ${unsafeCSSVarV2('text/primary')};
-      text-align: justify;
+      text-align: -webkit-match-parent;
+      text-align: match-parent;
       text-overflow: ellipsis;
 
       font-family: -apple-system, BlinkMacSystemFont, sans-serif;

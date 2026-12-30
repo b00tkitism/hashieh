@@ -3,8 +3,10 @@ import {
   IconButton,
   Modal,
   startViewTransition,
+  useConfirmModal,
 } from '@affine/component';
 import { getStoreManager } from '@affine/core/blocksuite/manager/store';
+import { askWorkspaceData } from '@affine/core/components/hooks/affine/workspace-data-prompt';
 import { useAsyncCallback } from '@affine/core/components/hooks/affine-async-hooks';
 import { useNavigateHelper } from '@affine/core/components/hooks/use-navigate-helper';
 import {
@@ -109,6 +111,7 @@ type ImportFunctionArgs = {
   importAffineFile: () => Promise<WorkspaceMetadata | undefined>;
   importService?: ImportService;
   context: ImportRunContext;
+  confirmWorkspaceData: () => Promise<boolean>;
 };
 
 function toImportErrorState(error: unknown): ImportErrorState {
@@ -392,16 +395,39 @@ const importConfigs: Record<ImportType, ImportConfig> = {
   },
   snapshot: {
     fileOptions: { acceptType: 'Zip', multiple: false },
-    importFunction: async ({ docCollection, files }) => {
+    importFunction: async ({ docCollection, files, confirmWorkspaceData }) => {
       const file = files.length === 1 ? files[0] : null;
       if (!file) {
         throw new Error('Expected a single zip file for snapshot import');
       }
+      const warnings: ImportWarning[] = [];
       const docIds = (
         await ZipTransformer.importDocs(
           docCollection,
           getAFFiNEWorkspaceSchema(),
-          await snapshotFile(file)
+          await snapshotFile(file),
+          (flavours, docs, workspaceData) => {
+            if (flavours.length) {
+              warnings.push({
+                code: 'skipped_block',
+                message: `Skipped unsupported blocks: ${flavours.join(', ')}`,
+              });
+            }
+            if (docs) {
+              warnings.push({
+                code: 'skipped_doc',
+                message: `Skipped ${docs} document snapshot(s) that could not be imported`,
+              });
+            }
+            if (workspaceData) {
+              warnings.push({
+                code: 'skipped_workspace_data',
+                message:
+                  'Skipped the plugin data for the whole workspace because it could not be read',
+              });
+            }
+          },
+          confirmWorkspaceData
         )
       )
         .filter((doc): doc is NonNullable<typeof doc> => doc !== undefined)
@@ -409,6 +435,7 @@ const importConfigs: Record<ImportType, ImportConfig> = {
 
       return {
         docIds,
+        warnings,
       };
     },
   },
@@ -696,6 +723,7 @@ export const ImportDialog = ({
     };
   }, [globalDialogService]);
 
+  const { openConfirmModal } = useConfirmModal();
   const handleImport = useAsyncCallback(
     async (type: ImportType) => {
       setImportError(null);
@@ -746,6 +774,13 @@ export const ImportDialog = ({
           files,
           importAffineFile: handleImportAffineFile,
           importService,
+          confirmWorkspaceData: () =>
+            askWorkspaceData(
+              openConfirmModal,
+              'import',
+              t,
+              abortController.signal
+            ),
           context: {
             signal: abortController.signal,
             onProgress: progress => {
@@ -787,7 +822,7 @@ export const ImportDialog = ({
         logger.error('Failed to import', error);
       }
     },
-    [docCollection, handleImportAffineFile, importService, t]
+    [docCollection, handleImportAffineFile, importService, openConfirmModal, t]
   );
 
   const finishImport = useCallback(() => {

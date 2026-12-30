@@ -5,6 +5,7 @@ import {
   type DocClocks,
   DocStorageBase,
   type DocUpdate,
+  type LocalTrashReview,
 } from '../../storage';
 import { NativeDBConnection, type SqliteNativeDBOptions } from './db';
 
@@ -31,11 +32,22 @@ export class SqliteDocStorage extends DocStorageBase<SqliteNativeDBOptions> {
     const createForPeer =
       update.createForPeer ??
       (update.intent === 'create' ? this.options.creationPeer : undefined);
-    const timestamp = await this.db.pushUpdate(
-      update.docId,
-      update.bin,
-      createForPeer
-    );
+    let timestamp: Date;
+    try {
+      timestamp = await this.db.pushUpdate(
+        update.docId,
+        update.bin,
+        createForPeer
+      );
+    } catch (error) {
+      // The desktop and mobile bridges only preserve the native message.
+      if (error instanceof Error && error.message.includes('DOC_DELETED')) {
+        throw Object.assign(new Error('Document was deleted'), {
+          name: 'DOC_DELETED',
+        });
+      }
+      throw error;
+    }
 
     this.emit(
       'update',
@@ -55,6 +67,23 @@ export class SqliteDocStorage extends DocStorageBase<SqliteNativeDBOptions> {
   override async deleteDoc(docId: string) {
     await this.db.deleteDoc(docId);
     this.emit('delete', docId);
+  }
+
+  async deleteLocalTrash(review: LocalTrashReview, rootUpdate: Uint8Array) {
+    if (!this.db.deleteLocalTrash)
+      throw new Error('Unsupported device Trash review');
+    const timestamp = await this.db.deleteLocalTrash(
+      review.docId,
+      this.spaceId,
+      new Date(review.updatedAt),
+      new Date(review.rootUpdatedAt),
+      rootUpdate
+    );
+    if (timestamp) {
+      this.emit('update', { docId: this.spaceId, bin: rootUpdate, timestamp });
+      this.emit('delete', review.docId);
+    }
+    return timestamp;
   }
 
   override async getDocTimestamps(after?: Date) {

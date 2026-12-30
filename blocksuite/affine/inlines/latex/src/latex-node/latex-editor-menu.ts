@@ -129,10 +129,24 @@ export class LatexEditorMenu extends SignalWatcher(
 
     const doc = new Y.Doc();
     this.yText = doc.getText('latex');
-    this.yText.insert(0, this.latexSignal.value);
+    let committed = this.latexSignal.value;
+    this.yText.insert(0, committed);
 
+    // Every keystroke writes the whole formula. Retire this draft when
+    // someone else changes the model so it cannot overwrite a newer value.
+    this.disposables.add(
+      effect(() => {
+        if (this.latexSignal.value !== committed) this.abortController.abort();
+      })
+    );
     const yTextObserver = () => {
+      if (this.abortController.signal.aborted) return;
+      if (this.latexSignal.peek() !== committed) {
+        this.abortController.abort();
+        return;
+      }
       const text = this.yText.toString();
+      committed = text;
       this.latexSignal.value = text;
 
       this._updateHighlightTokens(text);

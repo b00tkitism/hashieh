@@ -40,7 +40,7 @@ const ExperimentalFeaturesPrompt = ({
     <div className={styles.promptRoot} data-testid="experimental-prompt">
       <div className={styles.promptTitle}>
         {t[
-          'com.affine.settings.workspace.experimental-features.prompt-header'
+          'com.affine.settings.workspace.experimental-features.header.plugins'
         ]()}
       </div>
       <div className={styles.promptArt}>

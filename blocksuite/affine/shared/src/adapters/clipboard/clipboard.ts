@@ -27,6 +27,15 @@ export type FileSnapshot = {
 export class ClipboardAdapter extends BaseAdapter<string> {
   static MIME = 'BLOCKSUITE/SNAPSHOT';
 
+  static async encodeSnapshot(
+    snapshot: SliceSnapshot,
+    files: Map<string, Blob>,
+    onError?: (message: string) => void
+  ) {
+    const blobs = await encodeClipboardBlobs(files, onError);
+    return JSON.stringify({ snapshot, blobs });
+  }
+
   private readonly _onError = (message: string) => {
     const notification = this.provider.getOptional(NotificationProvider);
     if (!notification) return;
@@ -63,16 +72,12 @@ export class ClipboardAdapter extends BaseAdapter<string> {
         'ClipboardAdapter.fromSliceSnapshot: assets is not found'
       );
     }
-    const map = assets.getAssets();
-    const blobs: Record<string, FileSnapshot> = await encodeClipboardBlobs(
-      map,
-      this._onError
-    );
     return {
-      file: JSON.stringify({
+      file: await ClipboardAdapter.encodeSnapshot(
         snapshot,
-        blobs,
-      }),
+        assets.getAssets(),
+        this._onError
+      ),
       assetsIds: [],
     };
   }

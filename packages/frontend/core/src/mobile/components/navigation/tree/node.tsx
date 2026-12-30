@@ -6,6 +6,7 @@ import { WorkbenchLink } from '@affine/core/modules/workbench';
 import { extractEmojiIcon } from '@affine/core/utils';
 import { ArrowDownSmallIcon, MoreHorizontalIcon } from '@blocksuite/icons/rc';
 import { assignInlineVars } from '@vanilla-extract/dynamic';
+import clsx from 'clsx';
 import {
   type AriaAttributes,
   type AriaRole,
@@ -149,7 +150,9 @@ export const NavigationPanelTreeNode = ({
           </div>
         )}
 
-        <div className={styles.itemContent}>{name}</div>
+        <div dir="auto" className={clsx(styles.itemContent, 'text-line')}>
+          {name}
+        </div>
 
         {postfix}
       </div>

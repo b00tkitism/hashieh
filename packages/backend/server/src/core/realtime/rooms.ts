@@ -45,6 +45,13 @@ export function realtimeWorkspaceAccessRoom(workspaceId: string) {
   return realtimeWorkspaceRoom(workspaceId, 'access');
 }
 
+export function realtimePersonalAccessRoom(
+  workspaceId: string,
+  userId: string
+) {
+  return 'workspace-access:' + JSON.stringify([workspaceId, userId]);
+}
+
 export function realtimeWorkspaceConfigRoom(workspaceId: string) {
   return realtimeWorkspaceRoom(workspaceId, 'config');
 }

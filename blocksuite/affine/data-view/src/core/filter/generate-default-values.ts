@@ -1,5 +1,6 @@
 import type { Variable } from '../expression/index.js';
 import type { DVJSON } from '../property/types.js';
+import { filterLiteral } from './date.js';
 import { filterMatcher } from './filter-fn/matcher.js';
 import type { FilterGroup, SingleFilter } from './types.js';
 
@@ -31,7 +32,7 @@ export function generateDefaultValues(
       if (!condition) continue;
       const filterConfig = filterMatcher.getFilterByName(condition.function);
       if (filterConfig?.defaultValue) {
-        const argValues = condition.args.map(arg => arg.value);
+        const argValues = condition.args.map(filterLiteral);
         const defaultValue = filterConfig.defaultValue(argValues);
         if (defaultValue != null) {
           defaultValues[propertyId] = defaultValue;
