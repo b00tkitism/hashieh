@@ -14,9 +14,18 @@ use super::{
   RuntimeDocBlobRefsResult, RuntimeError, RuntimeResult, StorageOperation, StorageRuntime, load_current_doc_bounded_in,
   load_workspace_doc_states_in, lock_current_doc_read, merge_current_doc_with_limits, napi_error,
 };
-use crate::runtime::{HEAVY_PARSE_SEMAPHORE, collect_parse_memory};
+use crate::runtime::{
+  HEAVY_PARSE_SEMAPHORE, collect_parse_memory,
+  plugin_blob_refs::{OwnKeys, PLUGIN_PARSER_VERSION, PluginFiles},
+};
 
-pub(in crate::runtime) const PARSER_VERSION: i32 = 4;
+// Cleanup deletes files on the word of results with exactly this number, and
+// parses a document again if its results have any other. So a number must never
+// mean two parsers. AFFiNE counts 1, 2, 3 and knows nothing about plugins; ours
+// has its number in the last six digits and that of plugin_blob_refs.rs before
+// them. The column is an INTEGER, which leaves room for 2,146 plugin versions.
+const AFFINE_PARSER_VERSION: i32 = 4;
+pub(in crate::runtime) const PARSER_VERSION: i32 = PLUGIN_PARSER_VERSION * 1_000_000 + AFFINE_PARSER_VERSION;
 pub(super) const CHECKPOINT_KIND: &str = "doc_blob_refs_v4";
 pub(in crate::runtime) const MAX_SOURCE_BINARY_BYTES: i64 = 64 * 1024 * 1024;
 pub(in crate::runtime) fn blob_source_limits(workspace_root: bool) -> y_octo::ReadLimits {
@@ -311,7 +320,7 @@ async fn upsert_projection_state(
   status: &str,
   error_code: Option<&str>,
 ) -> RuntimeResult<()> {
-  sqlx::query(
+  let attempts = sqlx::query_scalar::<_, i32>(
     r#"
     INSERT INTO doc_blob_ref_projections
       (workspace_id, doc_id, source_revision, parser_version, status, indexed_at, error_code, error_summary, source_fingerprint, attempt_count)
@@ -330,6 +339,7 @@ async fn upsert_projection_state(
             ELSE doc_blob_ref_projections.attempt_count
           END,
           updated_at = CURRENT_TIMESTAMP
+    RETURNING attempt_count
     "#,
   )
   .bind(workspace_id)
@@ -340,9 +350,12 @@ async fn upsert_projection_state(
   .bind(error_code)
   .bind(error_code)
   .bind(source_fingerprint)
-  .execute(connection)
+  .fetch_one(connection)
   .await
   .map_err(|err| RuntimeError::database("Doc blob refs projection state write failed", err))?;
+  if let (Some(code), 1) = (error_code, attempts) {
+    eprintln!("[storage] no files of workspace {workspace_id:?} are deleted: {code} in document {doc_id:?}");
+  }
   Ok(())
 }
 
@@ -502,24 +515,22 @@ async fn insert_refs(
   Ok(written)
 }
 
-fn extract_refs(blob: Vec<u8>, workspace_root: bool) -> Result<Vec<ExtractedRef>, &'static str> {
+fn extract_refs(blob: Vec<u8>, workspace_root: bool, own: OwnKeys) -> Result<Vec<ExtractedRef>, &'static str> {
   use affine_doc_loader::blob_refs::BlobRefProjectionError as Error;
 
   let bytes = blob.len();
   let refs = (|| {
+    let mut plugins = PluginFiles::new(own);
     if workspace_root {
-      return crate::runtime::extract_workspace_avatar_keys_with_limits(blob, crate::doc::LEGACY_ROOT_READ_LIMITS).map(
-        |keys| {
-          keys
-            .into_iter()
-            .map(|key| ExtractedRef {
-              blob_key: key.into_string(),
-              block_id: "meta".to_string(),
-              flavour: "workspace:avatar".to_string(),
-            })
-            .collect()
-        },
-      );
+      plugins.read(&blob, true)?;
+      let avatar =
+        crate::runtime::extract_workspace_avatar_keys_with_limits(blob, crate::doc::LEGACY_ROOT_READ_LIMITS)?;
+      let avatar = avatar.into_iter().map(|key| ExtractedRef {
+        blob_key: key.into_string(),
+        block_id: "meta".to_string(),
+        flavour: "workspace:avatar".to_string(),
+      });
+      return Ok(plugins.into_refs().chain(avatar).collect());
     }
     let doc = decode_blob_doc(blob)?;
     let mut refs = Vec::new();
@@ -565,6 +576,8 @@ fn extract_refs(blob: Vec<u8>, workspace_root: bool) -> Result<Vec<ExtractedRef>
         }
       }
     }
+    plugins.read_document(&doc)?;
+    refs.extend(plugins.into_refs());
     Ok(refs)
   })();
   collect_parse_memory(bytes);
@@ -890,6 +903,7 @@ async fn rebuild_locked(
     source
   };
   let revision = source.revision.expect("source revision exists");
+  let mut own = OwnKeys::default();
   let mut previous = source.previous.clone();
   let (_, _, ledger) = projection_fingerprint_parts(previous.as_deref());
   let mut indexed: HistoryLedger = ledger
@@ -961,43 +975,49 @@ async fn rebuild_locked(
     let (batch, rest) = remaining.split_at(batch_count);
     remaining = rest;
     let (timestamps, sizes): (Vec<_>, Vec<_>) = batch.iter().copied().unzip();
-    let blobs = sqlx::query_as::<_, (DateTime<Utc>, Vec<u8>)>(
-      "SELECT h.timestamp,h.blob FROM snapshot_histories h
+    let parsed = loop {
+      let blobs = sqlx::query_as::<_, (DateTime<Utc>, Vec<u8>)>(
+        "SELECT h.timestamp,h.blob FROM snapshot_histories h
        JOIN unnest($3::timestamptz[],$4::integer[]) AS expected(timestamp,bytes) USING (timestamp)
        WHERE h.workspace_id=$1 AND h.guid=$2 AND h.expired_at>CURRENT_TIMESTAMP
          AND octet_length(h.blob)=expected.bytes
        ORDER BY h.timestamp",
-    )
-    .bind(workspace_id)
-    .bind(doc_id)
-    .bind(timestamps)
-    .bind(sizes)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(|error| RuntimeError::database("load blob projection history batch", error))?;
-    #[cfg(test)]
-    {
-      stats.history_rows_read += blobs.len();
-    }
-    let parsed = crate::blocking::spawn(Arc::clone(&permit), move || {
-      blobs
-        .into_iter()
-        .map(|(ts, blob)| {
-          let bytes = blob.len() as i32;
-          let refs = extract_refs(blob, workspace_root).map(|mut refs| {
-            let block_id = format!("hist:{}", ts.timestamp_micros());
-            for reference in &mut refs {
-              reference.block_id.clone_from(&block_id);
-              reference.flavour = "history:blob".to_string();
-            }
-            refs
-          });
-          (ts.timestamp_micros(), bytes, refs)
-        })
-        .collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|error| RuntimeError::invalid_state(format!("history blob projection failed: {error}")))?;
+      )
+      .bind(workspace_id)
+      .bind(doc_id)
+      .bind(&timestamps)
+      .bind(&sizes)
+      .fetch_all(&mut *connection)
+      .await
+      .map_err(|error| RuntimeError::database("load blob projection history batch", error))?;
+      #[cfg(test)]
+      {
+        stats.history_rows_read += blobs.len();
+      }
+      let keys = own.clone();
+      let parsed = crate::blocking::spawn(Arc::clone(&permit), move || {
+        blobs
+          .into_iter()
+          .map(|(ts, blob)| {
+            let bytes = blob.len() as i32;
+            let refs = extract_refs(blob, workspace_root, keys.clone()).map(|mut refs| {
+              let block_id = format!("hist:{}", ts.timestamp_micros());
+              for reference in &mut refs {
+                reference.block_id.clone_from(&block_id);
+                reference.flavour = "history:blob".to_string();
+              }
+              refs
+            });
+            (ts.timestamp_micros(), bytes, refs)
+          })
+          .collect::<Vec<_>>()
+      })
+      .await
+      .map_err(|error| RuntimeError::invalid_state(format!("history blob projection failed: {error}")))?;
+      if !own.read_again(connection, workspace_id).await? {
+        break parsed;
+      }
+    };
     for (timestamp, bytes, result) in parsed {
       match result {
         Ok(found) => {
@@ -1044,8 +1064,17 @@ async fn rebuild_locked(
     }
   }
 
-  let current =
-    match load_current_doc_bounded_in(connection, workspace_id, doc_id, max_current_bytes, MAX_SOURCE_UPDATES).await {
+  let current = loop {
+    let keys = own.clone();
+    let current = match load_current_doc_bounded_in(
+      connection,
+      workspace_id,
+      doc_id,
+      max_current_bytes,
+      MAX_SOURCE_UPDATES,
+    )
+    .await
+    {
       Ok((snapshot, updates)) => crate::blocking::spawn(Arc::clone(&permit), move || {
         let doc =
           merge_current_doc_with_limits(snapshot, updates, &blob_source_limits(workspace_root)).map_err(|error| {
@@ -1054,13 +1083,17 @@ async fn rebuild_locked(
               _ => "invalid_binary_corrupt",
             }
           })?;
-        doc.map_or_else(|| Ok(Vec::new()), |doc| extract_refs(doc.blob, workspace_root))
+        doc.map_or_else(|| Ok(Vec::new()), |doc| extract_refs(doc.blob, workspace_root, keys))
       })
       .await
       .map_err(|error| RuntimeError::invalid_state(format!("current blob projection failed: {error}")))?,
       Err(RuntimeError::CurrentDocLimit) => Err("source_too_large"),
       Err(error) => return Err(error),
     };
+    if !own.read_again(connection, workspace_id).await? {
+      break current;
+    }
+  };
 
   let current = match current {
     Ok(mut refs) => {
@@ -1463,7 +1496,7 @@ mod tests {
       let expected = affine_doc_loader::blob_refs::extract_blob_refs(blob.clone())
         .map(keys)
         .map_err(super::super::blob_ref_projection_error_code);
-      let actual = extract_refs(blob, false).map(keys);
+      let actual = extract_refs(blob, false, OwnKeys::default()).map(keys);
       assert_eq!(actual, expected, "{name}");
     }
   }
@@ -1471,11 +1504,11 @@ mod tests {
   #[test]
   fn streaming_blob_extractor_accepts_twenty_one_mib_and_rejects_oversized_source() {
     let blob = block_doc("affine:attachment", false, false, 21 * 1024 * 1024);
-    let refs = extract_refs(blob, false).unwrap();
+    let refs = extract_refs(blob, false, OwnKeys::default()).unwrap();
     assert_eq!(refs.len(), 1);
     assert_eq!(refs[0].blob_key, "attachment");
     assert_eq!(
-      extract_refs(vec![0; MAX_SOURCE_BINARY_BYTES as usize + 1], false).err(),
+      extract_refs(vec![0; MAX_SOURCE_BINARY_BYTES as usize + 1], false, OwnKeys::default()).err(),
       Some("blob_ref_source_too_large"),
     );
   }

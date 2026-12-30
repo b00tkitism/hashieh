@@ -13,6 +13,7 @@ import { memo, useCallback, useContext, useEffect, useMemo } from 'react';
 
 import { EmptyDocs } from '../../affine/empty';
 import { ListFloatingToolbar } from '../../page-list/components/list-floating-toolbar';
+import { PluginMenuButtons } from '../../plugin-menu';
 import { SystemPropertyTypes } from '../../system-property-types';
 import { WorkspacePropertyTypes } from '../../workspace-property-types';
 import { DocExplorerContext } from '../context';
@@ -271,6 +272,15 @@ export const DocsExplorer = ({
           onDelete={disableMultiDelete ? undefined : handleMultiDelete}
           onRestore={onRestore ? handleMultiRestore : undefined}
           onClose={handleCloseFloatingToolbar}
+          actions={
+            onRestore ? undefined : (
+              <PluginMenuButtons
+                menu="docs.context"
+                docIds={selectedDocIds}
+                onRun={handleCloseFloatingToolbar}
+              />
+            )
+          }
           content={
             <Trans
               i18nKey="com.affine.page.toolbar.selected"

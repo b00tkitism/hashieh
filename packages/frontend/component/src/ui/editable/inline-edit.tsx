@@ -186,7 +186,8 @@ export const InlineEdit = ({
       <div
         onClick={onClick}
         onDoubleClick={onDoubleClick}
-        className={clsx(styles.inlineEdit)}
+        dir="auto"
+        className={clsx(styles.inlineEdit, 'text-line')}
       >
         {displayValue}
 

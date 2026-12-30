@@ -53,7 +53,9 @@ export class CenterPeek extends ShadowlessElement {
   accessor content: TemplateResult | undefined = undefined;
 }
 
-export const popSideDetail = (template: TemplateResult) => {
+export const popSideDetail = (
+  createTemplate: (close: () => void) => TemplateResult
+) => {
   return new Promise<void>(res => {
     const modal = createModal(document.body);
     const close = () => {
@@ -61,7 +63,7 @@ export const popSideDetail = (template: TemplateResult) => {
       res();
     };
     const sideContainer = new CenterPeek();
-    sideContainer.content = template;
+    sideContainer.content = createTemplate(close);
     sideContainer.close = close;
     modal.onclick = e => e.target === modal && close();
     modal.append(sideContainer);

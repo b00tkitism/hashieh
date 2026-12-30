@@ -35,7 +35,7 @@ import {
 import { Bound } from '@blocksuite/global/gfx';
 import { ResetIcon } from '@blocksuite/icons/lit';
 import { BlockSelection } from '@blocksuite/std';
-import { Text } from '@blocksuite/store';
+import { deleteReplacedBlocks, Text } from '@blocksuite/store';
 import { computed } from '@preact/signals-core';
 import { html, nothing } from 'lit';
 import { property, queryAsync, state } from 'lit/decorators.js';
@@ -154,7 +154,7 @@ export class EmbedLinkedDocBlockComponent extends EmbedBlockComponent<EmbedLinke
       index
     );
 
-    store.deleteBlock(this.model);
+    deleteReplacedBlocks(this.model, blockId);
 
     this.std.selection.setGroup('note', [
       this.std.selection.create(BlockSelection, { blockId }),
@@ -179,7 +179,7 @@ export class EmbedLinkedDocBlockComponent extends EmbedBlockComponent<EmbedLinke
     });
     const text = new Text(yText);
 
-    store.addBlock(
+    const blockId = store.addBlock(
       'affine:paragraph',
       {
         text,
@@ -188,7 +188,7 @@ export class EmbedLinkedDocBlockComponent extends EmbedBlockComponent<EmbedLinke
       index
     );
 
-    store.deleteBlock(this.model);
+    deleteReplacedBlocks(this.model, blockId);
   };
 
   referenceInfo$ = computed(() => {
@@ -392,7 +392,7 @@ export class EmbedLinkedDocBlockComponent extends EmbedBlockComponent<EmbedLinke
           @click=${this._handleClick}
           @dblclick=${this._handleDoubleClick}
         >
-          <div class="affine-embed-linked-doc-content">
+          <div dir="auto" class="affine-embed-linked-doc-content">
             <div class="affine-embed-linked-doc-content-title">
               <div class="affine-embed-linked-doc-content-title-icon">
                 ${icon}
@@ -443,7 +443,7 @@ export class EmbedLinkedDocBlockComponent extends EmbedBlockComponent<EmbedLinke
                     <div class="affine-embed-linked-doc-content-date">
                       <span>Updated</span>
 
-                      <span>${dateText}</span>
+                      <span dir="auto">${dateText}</span>
                     </div>
                   `
             }

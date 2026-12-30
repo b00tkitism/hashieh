@@ -46,7 +46,13 @@ export interface PeekViewTarget {
   docRef?: DocReferenceInfo;
 }
 
-export interface DocPeekViewInfo {
+/** A request-scoped peek may carry private extension content. */
+interface RequestedPreview {
+  previewRequestId?: string;
+  previewLabel?: string;
+}
+
+export interface DocPeekViewInfo extends RequestedPreview {
   type: 'doc';
   docRef: DocReferenceInfo;
 }
@@ -57,11 +63,14 @@ export type ImageListPeekViewInfo = {
 };
 
 export type ImagePeekViewInfo = {
+  /** A read-only viewer request, distinct even when showing the same file. */
+  previewRequestId?: string;
   type: 'image';
   docRef: DocReferenceInfo;
 };
 
 export type AttachmentPeekViewInfo = {
+  previewRequestId?: string;
   type: 'attachment';
   docRef: DocReferenceInfo & { filetype?: string };
 };
@@ -73,7 +82,7 @@ export type AIChatBlockPeekViewInfo = {
   model: AIChatBlockModel;
 };
 
-export type CustomTemplatePeekViewInfo = {
+export type CustomTemplatePeekViewInfo = RequestedPreview & {
   type: 'template';
   template: TemplateResult;
 };
@@ -238,8 +247,11 @@ export class PeekViewEntity extends Entity {
     value: false,
   });
 
+  private endRequest?: () => void;
+
   constructor(private readonly workbenchService: WorkbenchService) {
     super();
+    this.disposables.push(() => this.endRequest?.());
   }
 
   active$ = this._active$.distinctUntilChanged();
@@ -264,7 +276,7 @@ export class PeekViewEntity extends Entity {
       resolvedInfo = resolvePeekInfoFromPeekTarget(target, template);
     }
 
-    if (!resolvedInfo) {
+    if (!resolvedInfo || abortSignal?.aborted) {
       return;
     }
 
@@ -276,37 +288,44 @@ export class PeekViewEntity extends Entity {
       this.workbenchService.workbench.openDoc(active.info.docRef);
     }
 
+    // A replacement may reuse the same target. Only this request owns
+    // cancellation, and a close must release its listener immediately.
+    this.endRequest?.();
+    if (abortSignal) {
+      const abortListener = () => this.close();
+      this.endRequest = () => {
+        abortSignal.removeEventListener('abort', abortListener);
+        this.endRequest = undefined;
+      };
+      abortSignal.addEventListener('abort', abortListener, { once: true });
+    }
     this._active$.next({ target, info: resolvedInfo });
+    if (abortSignal?.aborted) return;
     this._show$.next({
       value: true,
       animation: true,
     });
 
-    if (abortSignal) {
-      const abortListener = () => {
-        if (this.active$.value?.target === target) {
-          this.close();
-        }
-      };
-
-      abortSignal.addEventListener('abort', abortListener);
-
-      const showSubscription = this.show$.subscribe(v => {
-        if (!v && !abortSignal.aborted) {
-          abortSignal.removeEventListener('abort', abortListener);
-          showSubscription.unsubscribe();
-        }
-      });
-    }
-
     return firstValueFrom(race(this._active$, this.show$).pipe(map(() => {})));
   };
 
   close = (animation = true) => {
+    const active = this._active$.value;
+    this.endRequest?.();
     this._show$.next({
       value: false,
       animation,
     });
+    // Do not retain a private record or note in the closed viewer. A close
+    // observer might already have opened a different preview.
+    if (
+      active &&
+      (active.info.type === 'doc' || active.info.type === 'template') &&
+      active.info.previewRequestId &&
+      this._active$.value === active &&
+      !this._show$.value.value
+    )
+      this._active$.next(null);
   };
 
   openInWorkbench = (

@@ -35,7 +35,7 @@ import { property, query } from 'lit/decorators.js';
 import { choose } from 'lit/directives/choose.js';
 import { literal, unsafeStatic } from 'lit/static-html.js';
 
-import { type AIError } from '../../provider';
+import { type AIError, RequestNotKeptError } from '../../provider';
 import type { AIPanelGenerating } from './components/index.js';
 import type {
   AffineAIPanelState,
@@ -129,7 +129,22 @@ export class AffineAIPanelWidget extends WidgetComponent {
 
   private readonly _inputFinish = (text: string) => {
     this._inputText = text;
+    this._keepEnter();
     this.generate();
+  };
+
+  /**
+   * The editor has the focus as soon as the input closes. A second Enter was
+   * still meant for the input and would split the selected line.
+   */
+  private readonly _keepEnter = () => {
+    const keep = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', keep, true);
+    setTimeout(() => window.removeEventListener('keydown', keep, true), 500);
   };
 
   private _inputText: string | null = null;
@@ -187,6 +202,13 @@ export class AffineAIPanelWidget extends WidgetComponent {
 
   private readonly _discardWithConfirmation = () => {
     if (this.state === 'hidden') {
+      return;
+    }
+    // Nothing else has the question. Only Discard removes it.
+    if (
+      this.state === 'error' &&
+      this.config?.errorStateConfig.error instanceof RequestNotKeptError
+    ) {
       return;
     }
     if (this.state === 'input' || !this.answer) {

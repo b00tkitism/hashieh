@@ -12,16 +12,22 @@ import {
   type BlockComponent,
   BlockSelection,
   type EditorHost,
+  PASTE_PLACE,
+  type PastePlace,
   type TextRangePoint,
   TextSelection,
 } from '@blocksuite/std';
+import { isTypingOutside } from '@blocksuite/std/inline';
 import {
+  type BaseSelection,
   type BlockModel,
   type BlockSnapshot,
   type DeltaOperation,
   fromJSON,
+  isPluginFlavour,
   type SliceSnapshot,
   type Text,
+  transferHooks,
   type TransformerMiddleware,
 } from '@blocksuite/store';
 import * as Y from 'yjs';
@@ -29,6 +35,7 @@ import * as Y from 'yjs';
 import { REFERENCE_NODE } from '../../consts';
 import { ImageSelection } from '../../selection';
 import {
+  NotificationProvider,
   ParseDocUrlProvider,
   type ParseDocUrlService,
   TelemetryProvider,
@@ -38,11 +45,13 @@ import { matchModels, referenceToNode } from '../../utils';
 
 function findLastMatchingNode(
   root: BlockSnapshot[],
-  fn: (node: BlockSnapshot) => boolean
+  fn: (node: BlockSnapshot) => boolean,
+  skip: (node: BlockSnapshot) => boolean
 ): BlockSnapshot | null {
   let lastMatchingNode: BlockSnapshot | null = null;
 
   function traverse(node: BlockSnapshot) {
+    if (skip(node)) return;
     if (fn(node)) {
       lastMatchingNode = node;
     }
@@ -56,11 +65,6 @@ function findLastMatchingNode(
   root.forEach(traverse);
   return lastMatchingNode;
 }
-
-// find last child that has text as prop
-const findLast = (snapshot: SliceSnapshot): BlockSnapshot | null => {
-  return findLastMatchingNode(snapshot.content, node => !!node.props.text);
-};
 
 class PointState {
   private readonly _blockFromPath = (id: string) => {
@@ -99,6 +103,28 @@ class PointState {
 }
 
 class PasteTr {
+  // The block of an absent plugin is never rendered. Its text is the plugin's
+  // data, so user text must not be merged with it.
+  private readonly _isHidden = (snapshot: BlockSnapshot) =>
+    this.std.store.schema.isUnknown(snapshot.flavour);
+
+  // The text of such a line belongs to a block in it. See `Store.getMirror`.
+  private readonly _isMirror = ({ flavour, children }: BlockSnapshot) =>
+    children.some(
+      child =>
+        this.std.store.schema.get(child.flavour)?.model.mirror === flavour
+    );
+
+  // Text of a plugin block, present or absent, and the rows of a table are no
+  // lines of the note. The text after the caret must not end up in them.
+  private readonly _isOpaque = ({ flavour }: BlockSnapshot) =>
+    isPluginFlavour(flavour) || flavour === 'affine:database';
+
+  // find the last line, or else a block to focus
+  private readonly _findLast = (content = this.snapshot.content) =>
+    findLastMatchingNode(content, node => !!node.props.text, this._isOpaque) ??
+    content.find(node => !this._isHidden(node));
+
   private readonly _getDeltas = () => {
     const firstTextSnapshot = this._textFromSnapshot(this.firstSnapshot!);
     const lastTextSnapshot = this._textFromSnapshot(this.lastSnapshot!);
@@ -122,6 +148,9 @@ class PasteTr {
     };
   };
 
+  private readonly _isCode = () =>
+    matchModels(this.pointState.model, [CodeBlockModel]);
+
   private readonly _mergeCode = () => {
     const deltas: DeltaOperation[] = [{ retain: this.pointState.point.index }];
     // if there is text selection, delete the text selected
@@ -132,7 +161,7 @@ class PasteTr {
     }
     // paste the text from the snapshot to code block
     this.snapshot.content.forEach((blockSnapshot, i) => {
-      if (blockSnapshot.props.text) {
+      if (blockSnapshot.props.text && !this._isHidden(blockSnapshot)) {
         const text = this._textFromSnapshot(blockSnapshot);
         if (i > 0) {
           deltas.push({ insert: '\n' });
@@ -146,7 +175,7 @@ class PasteTr {
       deltas.push(...toDelta);
     }
     this.pointState.text.applyDelta(deltas);
-    this.snapshot.content = [];
+    this.snapshot.content = this.snapshot.content.filter(this._isHidden);
   };
 
   private readonly _mergeMultiple = () => {
@@ -164,11 +193,8 @@ class PasteTr {
     ]);
 
     const removedFirstSnapshot = this.snapshot.content.shift();
-    removedFirstSnapshot?.children.forEach(block => {
-      this.snapshot.content.unshift(block);
-    });
-    this.pasteStartModelChildrenCount =
-      removedFirstSnapshot?.children.length ?? 0;
+    this.pasteStartModelChildren = removedFirstSnapshot?.children ?? [];
+    this.snapshot.content.unshift(...this.pasteStartModelChildren);
 
     this._updateSnapshot();
 
@@ -191,8 +217,14 @@ class PasteTr {
       this.pointState.text.applyDelta(ops);
     }
 
-    this.snapshot.content.splice(0, 1);
+    // Only the text was merged. Keep the blocks that belong to the line, such
+    // as a plugin block. Code takes only text, so the user sees the others go.
+    const [merged] = this.snapshot.content.splice(0, 1);
     this._updateSnapshot();
+    this.pasteStartModelChildren = this._isCode()
+      ? merged.children.filter(this._isHidden)
+      : merged.children;
+    this.snapshot.content.unshift(...this.pasteStartModelChildren);
   };
 
   private readonly _textFromSnapshot = (snapshot: BlockSnapshot) => {
@@ -208,7 +240,7 @@ class PasteTr {
       return;
     }
     this.firstSnapshot = this.snapshot.content[0];
-    this.lastSnapshot = findLast(this.snapshot) ?? this.firstSnapshot;
+    this.lastSnapshot = this._findLast();
   };
 
   private firstSnapshot?: BlockSnapshot;
@@ -221,15 +253,25 @@ class PasteTr {
 
   private needCleanup = false;
 
-  private pasteStartModelChildrenCount = 0;
+  private pasteStartModelChildren: BlockSnapshot[] = [];
 
   private readonly pointState: PointState;
+
+  /** Of the line, before the paste. */
+  private readonly lineLength: number;
 
   canMerge = () => {
     if (this.snapshot.content.length === 0) {
       return false;
     }
-    if (!this.firstSnapshot!.props.text) {
+    if (
+      !this.firstSnapshot!.props.text ||
+      this._isHidden(this.firstSnapshot!) ||
+      // Merging the text of a plugin block would drop the block itself.
+      ((isPluginFlavour(this.firstSnapshot!.flavour) ||
+        this._isMirror(this.firstSnapshot!)) &&
+        !this._isCode())
+    ) {
       return false;
     }
     const firstTextSnapshot = this._textFromSnapshot(this.firstSnapshot!);
@@ -251,7 +293,7 @@ class PasteTr {
     const linkToDocId = new Map<string, string | null>();
 
     for (const blockSnapshot of this.snapshot.content) {
-      if (blockSnapshot.props.text) {
+      if (blockSnapshot.props.text && !isPluginFlavour(blockSnapshot.flavour)) {
         const [delta, transformed] = this._transformLinkDelta(
           this._textFromSnapshot(blockSnapshot).delta,
           linkToDocId,
@@ -288,13 +330,26 @@ class PasteTr {
     });
   };
 
+  /** The user may type in a field, such as Ask AI, while the paste loads. */
+  private readonly _select = (selected: BaseSelection) => {
+    const { host, range, selection } = this.std;
+    const select = () => selection.setGroup('note', [selected]);
+    if (isTypingOutside(host)) {
+      range.binding?.leaveCaret(select);
+    } else {
+      select();
+    }
+  };
+
   focusPasted = () => {
     const host = this.std.host;
 
     const cursorBlock =
       this.pointState.model.flavour === 'affine:code' || !this.lastSnapshot
         ? this.std.store.getBlock(this.pointState.model.id)
-        : this.std.store.getBlock(this.lastSnapshot.id);
+        : // It may have been left out.
+          (this.std.store.getBlock(this.lastSnapshot.id) ??
+          this.std.store.getBlock(this.pointState.model.id));
     if (!cursorBlock) {
       return;
     }
@@ -308,18 +363,18 @@ class PasteTr {
         if (!target) {
           return;
         }
-        if (!cursorModel.text) {
+        if (!cursorModel.text || isPluginFlavour(cursorModel.flavour)) {
           if (matchModels(cursorModel, [ImageBlockModel])) {
             const selection = this.std.selection.create(ImageSelection, {
               blockId: target.blockId,
             });
-            this.std.selection.setGroup('note', [selection]);
+            this._select(selection);
             return;
           }
           const selection = this.std.selection.create(BlockSelection, {
             blockId: target.blockId,
           });
-          this.std.selection.setGroup('note', [selection]);
+          this._select(selection);
           return;
         }
         const selection = this.std.selection.create(TextSelection, {
@@ -330,33 +385,102 @@ class PasteTr {
           },
           to: null,
         });
-        this.std.selection.setGroup('note', [selection]);
+        this._select(selection);
       })
       .catch(console.error);
   };
 
+  /**
+   * Leave the caret with a user who went on elsewhere. In the line of the
+   * paste, it moves with the text that was behind the place of the paste.
+   */
+  keepCaret = (kept: TextSelection) => {
+    const { store, selection } = this.std;
+    const { model, point } = this.pointState;
+    const { from, to, reverse } = kept;
+    const now = selection.find(TextSelection) ?? kept;
+    if (![now.from, now.to].some(at => at?.blockId === model.id)) {
+      return;
+    }
+    const target = this.needCleanup ? this.lastSnapshot : model;
+    const line = target && store.getBlock(target.id)?.model;
+    if (!line?.text) {
+      this.focusPasted();
+      return;
+    }
+    const added = line.text.length - this.lineLength;
+    const move = (at: TextRangePoint): TextRangePoint => {
+      const { blockId, index, length } = at;
+      if (blockId !== model.id || index + length <= point.index) return at;
+      return index > point.index
+        ? { blockId: line.id, index: index + added, length }
+        : { blockId: line.id, index, length: length + added };
+    };
+    const isTorn =
+      line !== model &&
+      from.blockId === model.id &&
+      from.index <= point.index &&
+      from.index + from.length > point.index;
+    if (isTorn) {
+      this.focusPasted();
+      return;
+    }
+    this._select(
+      selection.create(TextSelection, {
+        from: move(from),
+        to: to && move(to),
+        reverse,
+      })
+    );
+  };
+
   pasted = () => {
-    if (!(this.needCleanup || this.pointState.text.length === 0)) {
+    const { store } = this.std;
+    const { model } = this.pointState;
+    const movePastedChildren = () => {
+      const place = store.getParent(model);
+      this.pasteStartModelChildren.forEach(({ id }) => {
+        const child = store.getModelById(id);
+        if (!child || !store.schema.isValid(child.flavour, model.flavour)) {
+          return;
+        }
+        // What fits only in a line came in an empty one.
+        const holder = store.getParent(child);
+        store.moveBlocks([child], model);
+        if (holder && holder !== place && !holder.children.length) {
+          store.deleteBlock(holder);
+        }
+      });
+    };
+
+    // If only blocks that belong to the line, or hidden ones, were pasted, the
+    // line stays as their visible place.
+    const onlyNested = !this.lastSnapshot && this.snapshot.content.length > 0;
+    if (
+      onlyNested ||
+      !(this.needCleanup || this.pointState.text.length === 0)
+    ) {
+      movePastedChildren();
       return;
     }
 
     if (this.lastSnapshot) {
-      const lastModel = this.std.store.getBlock(this.lastSnapshot.id)?.model;
+      const lastModel = store.getBlock(this.lastSnapshot.id)?.model;
       if (!lastModel) {
         return;
       }
-      this.std.store.moveBlocks(this.pointState.model.children, lastModel);
+      // Otherwise they stay in the note when the line is deleted below.
+      const accepted = model.children.every(child =>
+        store.schema.isValid(child.flavour, lastModel.flavour)
+      );
+      if (accepted) store.moveBlocks(model.children, lastModel);
     }
 
-    this.std.store.moveBlocks(
-      this.std.store
-        .getNexts(this.pointState.model.id)
-        .slice(0, this.pasteStartModelChildrenCount),
-      this.pointState.model
-    );
+    movePastedChildren();
 
     if (!this.firstSnapshotIsPlainText && this.pointState.text.length == 0) {
-      this.std.store.deleteBlock(this.pointState.model);
+      // Its parent may not accept what is still nested in the empty line.
+      store.deleteBlock(model, { deleteChildren: false });
     }
   };
 
@@ -368,12 +492,13 @@ class PasteTr {
     const { from } = text;
 
     this.pointState = new PointState(std, from);
+    this.lineLength = this.pointState.text.length;
 
     this.firstSnapshot = snapshot.content[0];
-    this.lastSnapshot = findLast(snapshot) ?? this.firstSnapshot;
+    this.lastSnapshot = this._findLast();
     if (
       this.firstSnapshot !== this.lastSnapshot &&
-      this.lastSnapshot.props.text &&
+      this.lastSnapshot?.props.text &&
       !matchModels(this.pointState.model, [CodeBlockModel])
     ) {
       const text = fromJSON(this.lastSnapshot.props.text) as Text;
@@ -382,23 +507,29 @@ class PasteTr {
       temp.set('text', text.yText);
       this.lastIndex = text.length;
     } else {
-      this.lastIndex =
-        this.pointState.point.index +
-        this.snapshot.content
-          .map(snapshot =>
-            this._textFromSnapshot(snapshot)
-              .delta.map(op => {
-                if (op.insert) {
-                  return op.insert.length;
-                } else if (op.delete) {
-                  return -op.delete;
-                } else {
-                  return 0;
-                }
-              })
-              .reduce((a, b) => a + b, 0)
-          )
-          .reduce((a, b) => a + b + 1, -1);
+      const pastedLength = this.snapshot.content
+        .filter(
+          snapshot =>
+            snapshot === this.lastSnapshot ||
+            // Blocks behind the only line add nothing to it.
+            (this.firstSnapshot !== this.lastSnapshot &&
+              !this._isOpaque(snapshot))
+        )
+        .map(snapshot =>
+          this._textFromSnapshot(snapshot)
+            .delta.map(op => {
+              if (op.insert) {
+                return op.insert.length;
+              } else if (op.delete) {
+                return -op.delete;
+              } else {
+                return 0;
+              }
+            })
+            .reduce((a, b) => a + b, 0)
+        )
+        .reduce((a, b) => a + b + 1, -1);
+      this.lastIndex = this.pointState.point.index + Math.max(pastedLength, 0);
     }
     this.firstSnapshotIsPlainText =
       this.firstSnapshot.flavour === 'affine:paragraph' &&
@@ -502,6 +633,21 @@ class PasteTr {
   }
 
   merge() {
+    const { firstSnapshot: first, lineLength, snapshot } = this;
+    const { model } = this.pointState;
+    this._merge();
+    // An empty line takes the place of the pasted one, with its metadata.
+    if (first?.pluginData && !lineLength && !this._isCode()) {
+      const { store } = this.std;
+      store.transact(() => {
+        transferHooks.afterRebuild.forEach(fn =>
+          fn(store.spaceDoc, model.id, first, snapshot.pageId)
+        );
+      });
+    }
+  }
+
+  private _merge() {
     if (this.firstSnapshot === this.lastSnapshot) {
       this._mergeSingle();
       return;
@@ -526,28 +672,46 @@ function flatNote(snapshot: SliceSnapshot) {
 export const pasteMiddleware = (
   std: EditorHost['std']
 ): TransformerMiddleware => {
-  return ({ slots }) => {
+  return ({ slots, transformerConfigs }) => {
+    const place = transformerConfigs.get(PASTE_PLACE) as PastePlace | undefined;
     let tr: PasteTr | undefined;
+    // What the user has selected instead of the place of the paste.
+    let kept: TextSelection | null | undefined;
     const beforeImportSubscription = slots.beforeImport.subscribe(payload => {
       if (payload.type === 'slice') {
         const { snapshot } = payload;
         flatNote(snapshot);
 
-        const text = std.selection.find(TextSelection);
+        const selected = std.selection.find(TextSelection);
+        const text = place ? place.selection : selected;
         if (!text) {
           return;
+        }
+        if (!selected?.equals(text)) {
+          kept = selected ?? null;
         }
         tr = new PasteTr(std, text, payload.snapshot);
         if (tr.canMerge()) {
           tr.merge();
+          payload.merged = true;
         }
       }
     });
     const afterImportSubscription = slots.afterImport.subscribe(payload => {
+      if (payload.type === 'slice' && payload.skipped.length) {
+        std
+          .getOptional(NotificationProvider)
+          ?.toast('Some blocks cannot be added here and were left out.');
+      }
       if (tr && payload.type === 'slice') {
         tr.pasted();
-        tr.focusPasted();
+        if (kept === undefined) {
+          tr.focusPasted();
+        }
         tr.convertToLinkedDoc();
+        if (kept) {
+          tr.keepCaret(kept);
+        }
       }
     });
 

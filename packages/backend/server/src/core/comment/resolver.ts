@@ -30,6 +30,7 @@ import { RealtimePublisher } from '../realtime';
 import { CommentAttachmentStorage } from '../storage';
 import { UserType } from '../user';
 import { WorkspaceType } from '../workspaces';
+import { publishCommentChanged } from './realtime';
 import { CommentService } from './service';
 import {
   CommentCreateInput,
@@ -341,18 +342,12 @@ export class CommentResolver {
   }
 
   private async publishCommentChanged(workspaceId: string, docId: string) {
-    const aliases = await this.docReader.getDocIdAliases(workspaceId);
-    const ids = new Set([docId]);
-    for (const [logicalId, physicalId] of aliases) {
-      if (physicalId === docId) ids.add(logicalId);
-    }
-    for (const docId of ids) {
-      this.realtime.publish(
-        'comment.changed',
-        { workspaceId, docId },
-        { changed: true }
-      );
-    }
+    await publishCommentChanged(
+      this.docReader,
+      this.realtime,
+      workspaceId,
+      docId
+    );
   }
 
   private async deliverCommentNotifications(item: object) {

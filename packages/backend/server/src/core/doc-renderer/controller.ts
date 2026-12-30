@@ -4,7 +4,6 @@ import { join } from 'node:path';
 
 import { Controller, Get, Logger, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import isMobile from 'is-mobile';
 
 import { Config, getRequestTrackerId, metrics } from '../../base';
 import { Models } from '../../models';
@@ -12,6 +11,7 @@ import { type DocPreviewExposure, htmlSanitize } from '../../native';
 import { Public } from '../auth';
 import { DocReader } from '../doc';
 import { PermissionService } from '../permission';
+import { isMobilePageRequest } from '../utils/mobile-page';
 
 interface RenderOptions {
   title: string;
@@ -25,6 +25,8 @@ interface HtmlAssets {
   publicPath: string;
   gitHash: string;
   description: string;
+  /** Has to run even if the files are lost. */
+  inlineScript?: string;
 }
 
 const defaultAssets: HtmlAssets = {
@@ -79,13 +81,13 @@ export class DocRendererController {
   @Public()
   @Get('/*path')
   async render(@Req() req: Request, @Res() res: Response) {
-    const assets: HtmlAssets =
-      env.namespaces.canary &&
-      isMobile({
-        ua: req.headers['user-agent'] ?? undefined,
-      })
-        ? this.mobileAssets
-        : this.webAssets;
+    const assets: HtmlAssets = isMobilePageRequest(
+      req,
+      res,
+      this.config.server.path
+    )
+      ? this.mobileAssets
+      : this.webAssets;
 
     let opts: RenderOptions | null = null;
     let previewExposure: DocPreviewExposure = 'denied';
@@ -245,7 +247,7 @@ export class DocRendererController {
     <meta charset="utf-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, maximum-scale=1"
+      content="width=device-width, initial-scale=1, maximum-scale=1${assets === this.mobileAssets ? ', viewport-fit=cover' : ''}"
     />
 
     <meta name="mobile-web-app-capable" content="yes" />
@@ -282,6 +284,7 @@ export class DocRendererController {
   </head>
   <body>
     <div id="app" data-version="${assets.gitHash}"></div>
+    ${assets.inlineScript ? `<script>${assets.inlineScript}</script>` : ''}
     ${assets.js.map(url => `<script src="${url}" crossorigin></script>`).join('\n')}
   </body>
 </html>

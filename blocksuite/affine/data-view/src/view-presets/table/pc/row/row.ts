@@ -150,7 +150,10 @@ export class TableRowView extends SignalWatcher(
       (e.target as HTMLElement).closest('.database-cell') ?? // for last add btn cell
       (e.target as HTMLElement);
 
-    popRowMenu(this.tableViewLogic, popupTargetFromElement(target), selection);
+    popRowMenu(this.tableViewLogic, popupTargetFromElement(target), selection, {
+      rowId: this.rowId,
+      columnId: cell?.columnId,
+    });
   };
 
   setSelection = (selection?: TableViewSelection) => {
@@ -242,7 +245,8 @@ export class TableRowView extends SignalWatcher(
             popRowMenu(
               this.tableViewLogic,
               popupTargetFromElement(ele),
-              this.selectionController
+              this.selectionController,
+              { rowId: this.rowId }
             );
           };
           return html`

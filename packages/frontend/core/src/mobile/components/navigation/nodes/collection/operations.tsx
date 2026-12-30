@@ -6,6 +6,7 @@ import {
   useConfirmModal,
 } from '@affine/component';
 import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/utils';
+import { NavigationMenuItems } from '@affine/core/components/plugin-menu/navigation';
 import { IsFavoriteIcon } from '@affine/core/components/pure/icons';
 import type { NodeOperation } from '@affine/core/desktop/components/navigation-panel';
 import { CollectionService } from '@affine/core/modules/collection';
@@ -236,6 +237,10 @@ export const useNavigationPanelCollectionNodeOperationsMenu = (
           ]
         : []),
       {
+        index: 214,
+        view: <NavigationMenuItems menu="collection" id={collectionId} />,
+      },
+      {
         index: 9999,
         view: <MenuSeparator key="menu-separator" />,
       },
@@ -253,6 +258,7 @@ export const useNavigationPanelCollectionNodeOperationsMenu = (
       },
     ],
     [
+      collectionId,
       favorite,
       addDocToCollection,
       handleDeleteCollection,

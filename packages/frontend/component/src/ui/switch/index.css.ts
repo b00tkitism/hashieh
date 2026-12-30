@@ -30,6 +30,10 @@ export const switchStyle = style({
   borderRadius: '37px',
   transition: '200ms all',
   selectors: {
+    [`${inputStyle}:focus-visible + &`]: {
+      outline: `2px solid ${cssVar('primaryColor')}`,
+      outlineOffset: '3px',
+    },
     '&:before': {
       transition: 'all .2s cubic-bezier(0.27, 0.2, 0.25, 1.51)',
       content: '""',
@@ -39,7 +43,8 @@ export const switchStyle = style({
       borderRadius: '50%',
       top: '50%',
       background: cssVar('toggleCircleBackgroundColor'),
-      transform: `translate(${switchPaddingVar}, -50%)`,
+      insetInlineStart: switchPaddingVar,
+      transform: 'translateY(-50%)',
     },
   },
 });
@@ -48,7 +53,7 @@ export const switchCheckedStyle = style({
   selectors: {
     '&:before': {
       borderColor: cssVar('pureBlack10'),
-      transform: `translate(calc(${switchHeightVar} - ${switchPaddingVar}), -50%)`,
+      insetInlineStart: `calc(${switchHeightVar} - ${switchPaddingVar})`,
     },
   },
 });

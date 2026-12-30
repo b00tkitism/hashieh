@@ -4,6 +4,7 @@ import {
   WorkspacePropertyService,
   type WorkspacePropertyType,
 } from '@affine/core/modules/workspace-property';
+import { hasChoices } from '@affine/core/modules/workspace-property/typed';
 import { generateUniqueNameInSequence } from '@affine/core/utils/unique-name';
 import { useI18n } from '@affine/i18n';
 import { useLiveData, useService } from '@toeverything/infra';
@@ -44,12 +45,26 @@ export const CreatePropertyMenuItems = ({
         id: uniqueId,
         name,
         type: option.type,
+        ...(hasChoices(option.type) && {
+          additionalData: {
+            options: [
+              {
+                id: crypto.randomUUID(),
+                name: t['com.affine.page-properties.property.option-one'](),
+              },
+              {
+                id: crypto.randomUUID(),
+                name: t['com.affine.page-properties.property.option-two'](),
+              },
+            ],
+          },
+        }),
         index: workspacePropertyService.indexAt(at),
         isDeleted: false,
       });
       onCreated?.(newProperty);
     },
-    [at, onCreated, workspacePropertyService, properties]
+    [at, onCreated, workspacePropertyService, properties, t]
   );
 
   return (

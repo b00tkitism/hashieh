@@ -16,6 +16,7 @@
     { "path": "../i18n" },
     { "path": "../../common/nbstore" },
     { "path": "../../common/reader" },
+    { "path": "../../common/realtime" },
     { "path": "../track" },
     { "path": "../../../blocksuite/affine/all" },
     { "path": "../../../blocksuite/affine/blocks/root" },

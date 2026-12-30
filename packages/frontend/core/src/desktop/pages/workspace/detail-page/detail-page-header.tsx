@@ -15,6 +15,7 @@ import { DetailPageHeaderPresentButton } from '@affine/core/blocksuite/block-sui
 import { BlocksuiteHeaderTitle } from '@affine/core/blocksuite/block-suite-header/title';
 import { EditorModeSwitch } from '@affine/core/blocksuite/block-suite-mode-switch';
 import { useRegisterCopyLinkCommands } from '@affine/core/components/hooks/affine/use-register-copy-link-commands';
+import { PluginMenuButtons } from '@affine/core/components/plugin-menu';
 import { HeaderDivider } from '@affine/core/components/pure/header';
 import { DocService } from '@affine/core/modules/doc';
 import { DocDisplayMetaService } from '@affine/core/modules/doc-display-meta';
@@ -22,11 +23,16 @@ import { EditorService } from '@affine/core/modules/editor';
 import { JournalService } from '@affine/core/modules/journal';
 import { SharePageButton } from '@affine/core/modules/share-menu';
 import { TemplateDocService } from '@affine/core/modules/template-doc';
-import { ViewIcon, ViewTitle } from '@affine/core/modules/workbench';
+import {
+  useIsActiveView,
+  ViewIcon,
+  ViewTitle,
+} from '@affine/core/modules/workbench';
 import type { Workspace } from '@affine/core/modules/workspace';
 import type { AffineDNDData } from '@affine/core/types/dnd';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
+import { PluginDocumentHeader } from '@affine-ext/host';
 import type { Store } from '@blocksuite/affine/store';
 import { EditIcon, ViewIcon as ViewIconBlocksuite } from '@blocksuite/icons/rc';
 import { useLiveData, useService } from '@toeverything/infra';
@@ -83,11 +89,13 @@ interface PageHeaderProps {
   page: Store;
   workspace: Workspace;
   onToggleReadOnly?: () => void;
+  showContributions?: boolean;
 }
 export function JournalPageHeader({
   page,
   workspace,
   onToggleReadOnly,
+  showContributions,
 }: PageHeaderProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -121,6 +129,13 @@ export function JournalPageHeader({
       <TemplateMark className={styles.journalTemplateMark} />
       {hideToday ? null : <JournalTodayButton />}
       <HeaderDivider />
+      {showContributions && !page.meta?.trash && (
+        <PluginDocumentHeader
+          workspaceId={workspace.id}
+          docId={page.id}
+          compact={containerWidth < 840}
+        />
+      )}
       <div className={styles.iconButtonContainer}>
         {onToggleReadOnly && (
           <IconButton
@@ -139,6 +154,9 @@ export function JournalPageHeader({
           page={page}
           containerWidth={containerWidth}
         />
+        {hideShare ? null : (
+          <PluginMenuButtons menu="doc.header" docIds={[page.id]} />
+        )}
       </div>
       {page && !hideShare ? (
         <SharePageButton workspace={workspace} page={page} />
@@ -151,6 +169,7 @@ export function NormalPageHeader({
   page,
   workspace,
   onToggleReadOnly,
+  showContributions,
 }: PageHeaderProps) {
   const titleInputHandleRef = useRef<InlineEditHandle>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -190,6 +209,13 @@ export function NormalPageHeader({
       <EditorModeSwitch />
       <BlocksuiteHeaderTitle inputHandleRef={titleInputHandleRef} />
       <TemplateMark />
+      {showContributions && !page.meta?.trash && (
+        <PluginDocumentHeader
+          workspaceId={workspace.id}
+          docId={page.id}
+          compact={containerWidth < 840}
+        />
+      )}
       <div className={styles.iconButtonContainer}>
         {onToggleReadOnly && (
           <IconButton
@@ -214,6 +240,9 @@ export function NormalPageHeader({
           page={page}
           containerWidth={containerWidth}
         />
+        {hideShare ? null : (
+          <PluginMenuButtons menu="doc.header" docIds={[page.id]} />
+        )}
       </div>
 
       <div className={styles.spacer} />
@@ -273,11 +302,12 @@ export function DetailPageHeader(
       };
     }, [page.id]);
 
-  const inner =
+  const active = useIsActiveView();
+  const inner = (showContributions = false) =>
     isJournal && !isInTrash ? (
-      <JournalPageHeader {...props} />
+      <JournalPageHeader {...props} showContributions={showContributions} />
     ) : (
-      <NormalPageHeader {...props} />
+      <NormalPageHeader {...props} showContributions={showContributions} />
     );
 
   useEffect(() => {
@@ -288,10 +318,10 @@ export function DetailPageHeader(
     <>
       <div className={styles.root} ref={dragRef} data-dragging={dragging}>
         <DragHandle dragging={dragging} className={styles.dragHandle} />
-        {inner}
+        {inner(active)}
       </div>
       <CustomDragPreview>
-        <div className={styles.dragPreview}>{inner}</div>
+        <div className={styles.dragPreview}>{inner()}</div>
       </CustomDragPreview>
     </>
   );

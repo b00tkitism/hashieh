@@ -84,14 +84,17 @@ export class FavoriteStore extends Store {
   /**
    * parse favorite key
    * key format: ${type}:${id}
-   * type: collection | doc | tag
+   * type: collection | doc | tag | folder
    * @returns null if key is invalid
    */
   private parseKey(key: string): {
     type: FavoriteSupportTypeUnion;
     id: string;
   } | null {
-    const [type, id] = key.split(':');
+    const split = key.indexOf(':');
+    if (split < 1) return null;
+    const type = key.slice(0, split);
+    const id = key.slice(split + 1);
     if (!type || !id) {
       return null;
     }

@@ -6,7 +6,7 @@ import { evalSort } from './eval.js';
 import type { Sort, SortBy } from './types.js';
 
 export class SortManager {
-  hasSort$ = computed(() => (this.sort$.value?.sortBy?.length ?? 0) > 0);
+  hasSort$ = computed(() => this.sortList$.value.length > 0);
 
   setSortList = (sortList: SortBy[]) => {
     this.ops.setSortList({
@@ -20,7 +20,10 @@ export class SortManager {
     if (!this.sort$.value) {
       return rows;
     }
-    const compare = evalSort(this.sort$.value, this.view);
+    const compare = evalSort(
+      { ...this.sort$.value, sortBy: this.sortList$.value },
+      this.view
+    );
     if (!compare) {
       return rows;
     }
@@ -29,7 +32,14 @@ export class SortManager {
     return newRows;
   };
 
-  sortList$ = computed(() => this.sort$.value?.sortBy ?? []);
+  sortList$ = computed(() => {
+    const keys = this.sort$.value?.sortBy ?? [];
+    if (!keys.length) return [];
+    const columns = new Set(
+      this.view.propertiesRaw$.value.map(property => property.id)
+    );
+    return keys.filter(item => columns.has(item.ref.name));
+  });
 
   constructor(
     readonly sort$: ReadonlySignal<Sort | undefined>,
