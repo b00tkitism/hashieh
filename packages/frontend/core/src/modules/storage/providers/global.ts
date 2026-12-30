@@ -9,7 +9,13 @@ import {
  *
  * State is persisted, even the application is closed.
  */
-export interface GlobalState extends Memento {}
+export interface GlobalState extends Memento {
+  /** Cross-window devices need an authoritative, versioned field update. */
+  readonly editorSettings?: {
+    refresh(): Promise<number>;
+    set(key: string, value: string, expected?: number): Promise<boolean>;
+  };
+}
 
 export const GlobalState = createIdentifier<GlobalState>('GlobalState');
 

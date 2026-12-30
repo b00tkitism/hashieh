@@ -177,7 +177,7 @@ export const AFFINE_FLAGS = {
     description:
       'com.affine.settings.workspace.experimental-features.enable-mobile-edgeless-editing.description',
     configurable: isMobile,
-    defaultState: false,
+    defaultState: isMobile,
   },
   enable_pdf_embed_preview: {
     category: 'affine',

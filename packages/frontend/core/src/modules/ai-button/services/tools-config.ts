@@ -10,6 +10,7 @@ import type { GlobalStateService } from '../../storage';
 const AI_TOOLS_CONFIG_KEY = 'AIToolsConfig';
 
 export interface AIToolsConfig {
+  enabled?: boolean;
   searchWorkspace?: boolean;
   readingDocs?: boolean;
 }

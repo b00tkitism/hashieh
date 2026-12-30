@@ -6,7 +6,7 @@ import { focusTextModel } from '@blocksuite/affine-rich-text';
 import { matchModels } from '@blocksuite/affine-shared/utils';
 import type { Command } from '@blocksuite/std';
 import { BlockSelection } from '@blocksuite/std';
-import { Text } from '@blocksuite/store';
+import { deleteJoinedBlock, Text } from '@blocksuite/store';
 
 export const calloutToParagraphCommand: Command<
   {
@@ -55,8 +55,8 @@ export const calloutToParagraphCommand: Command<
     previousText.join(currentText);
 
     // Remove current block after text has been merged
-    doc.deleteBlock(model, {
-      deleteChildren: false,
+    deleteJoinedBlock(model, previousBlock.id, {
+      bringChildrenTo: previousBlock,
     });
 
     // Focus at merge point in previous block
@@ -64,13 +64,14 @@ export const calloutToParagraphCommand: Command<
   } else if (previousBlock && !hasText) {
     // Move cursor to end of previous block
     doc.deleteBlock(model, {
-      deleteChildren: false,
+      bringChildrenTo: previousBlock,
     });
 
     const previousText = previousBlock.text || new Text();
     focusTextModel(std, previousBlock.id, previousText.length);
   } else {
-    // No previous block, select the entire callout
+    // No previous block, select the entire callout. Nested lines stay in it,
+    // and blocks that it does not accept move below it.
     doc.deleteBlock(model, {
       deleteChildren: false,
     });

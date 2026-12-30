@@ -109,7 +109,7 @@ export const listBrief = style({
   flexDirection: 'column',
   justifyContent: 'center',
   marginLeft: 4,
-  minWidth: 200,
+  minWidth: 'min(200px, 45%)',
 });
 export const listSpace = style({
   width: 0,

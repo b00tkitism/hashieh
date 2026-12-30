@@ -29,7 +29,7 @@ export const dedentBlocksToRoot: Command<{
 
   if (stopCapture) store.captureSync();
   for (let i = blockIds.length - 1; i >= 0; i--) {
-    const model = blockIds[i];
+    const model = store.getMirror(blockIds[i])?.id ?? blockIds[i];
     const parent = store.getParent(model);
     if (parent && !matchModels(parent, [NoteBlockModel])) {
       std.command.exec(dedentBlockToRoot, {

@@ -1,4 +1,7 @@
 import { IconButton, Menu, MenuItem } from '@affine/component';
+import { AttachmentActionItems } from '@affine/core/components/plugin-menu/attachment';
+import { useI18n } from '@affine/i18n';
+import { usePluginAttachmentActions } from '@affine-ext/host';
 import type { AttachmentBlockModel } from '@blocksuite/affine/model';
 import {
   //EditIcon,
@@ -47,6 +50,7 @@ export interface TitlebarProps {
   ext: string;
   size: string;
   zoom?: number;
+  previewRequestId?: string;
 }
 
 export const Titlebar = ({
@@ -55,8 +59,11 @@ export const Titlebar = ({
   ext,
   size,
   zoom = 100,
+  previewRequestId,
 }: TitlebarProps) => {
   const [openMenu, setOpenMenu] = useState(false);
+  const actions = usePluginAttachmentActions(model, previewRequestId);
+  const label = useI18n()['com.affine.plugins.attachment-actions']();
 
   return (
     <div className={styles.titlebar}>
@@ -66,26 +73,40 @@ export const Titlebar = ({
           <span>.{ext}</span>
         </div>
         <div>{size}</div>
-        <IconButton
-          icon={<LocalDataIcon />}
-          onClick={() => {
-            download(model).catch(console.error);
-          }}
-        ></IconButton>
-        <Menu
-          items={<MenuItems model={model} />}
-          rootOptions={{
-            open: openMenu,
-            onOpenChange: setOpenMenu,
-          }}
-          contentOptions={{
-            side: 'bottom',
-            align: 'center',
-            avoidCollisions: false,
-          }}
-        >
-          <IconButton icon={<MoreHorizontalIcon />}></IconButton>
-        </Menu>
+        {!previewRequestId && (
+          <IconButton
+            icon={<LocalDataIcon />}
+            onClick={() => {
+              download(model).catch(console.error);
+            }}
+          />
+        )}
+        {(!previewRequestId || actions.length > 0) && (
+          <Menu
+            items={
+              <>
+                {!previewRequestId && <MenuItems model={model} />}
+                <AttachmentActionItems actions={actions} />
+              </>
+            }
+            rootOptions={{
+              open: openMenu,
+              onOpenChange: setOpenMenu,
+            }}
+            contentOptions={{
+              side: 'bottom',
+              align: 'center',
+              avoidCollisions: false,
+            }}
+          >
+            <IconButton
+              data-testid="attachment-actions"
+              aria-label={label}
+              tooltip={label}
+              icon={<MoreHorizontalIcon />}
+            />
+          </Menu>
+        )}
       </div>
       <div
         className={clsx([

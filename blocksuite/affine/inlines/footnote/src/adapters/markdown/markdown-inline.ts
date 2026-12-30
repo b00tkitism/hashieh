@@ -46,7 +46,10 @@ export const markdownFootnoteReferenceToDeltaMatcher =
         }
 
         const footnote = {
-          label: ast.identifier,
+          label:
+            typeof footnoteDefinitionJson.displayLabel === 'string'
+              ? decodeURIComponent(footnoteDefinitionJson.displayLabel)
+              : ast.identifier,
           reference: footnoteReference,
         };
         return [{ insert: ' ', attributes: { footnote } }];

@@ -2,20 +2,266 @@
  * @vitest-environment happy-dom
  */
 import { render } from 'lit';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from 'vitest';
 
 import { ChatMessageUser } from '../../chat-panel/message/user';
 import { AIChatErrorRenderer, AIErrorWrapper } from '../../messages/error';
+import { AIAppEvents, aiRole } from '../../provider/ai-app-events';
 import {
+  type AIError,
+  AIProviderFailedError,
+  AIUnavailableError,
+  GeneralNetworkError,
+  NoAccessError,
+  NoAnswerYetError,
+  QuestionMovedError,
+  RequestTimeoutError,
   SelectedSourcesLimitExceededError,
   SelectedSourcesProcessingError,
+  SentSourcesChangedError,
 } from '../../provider/error';
 import { ChatContentStreamObjects } from '../ai-message-content/stream-objects';
 import { ToolFailedCard } from '../ai-tools/tool-failed-card';
 import { ToolResultCard } from '../ai-tools/tool-result-card';
 import { AIChatMessages } from './ai-chat-messages';
 
+vi.unstubAllGlobals();
+
 describe('AIChatMessages scrolling', () => {
+  test.each([
+    { name: 'network failure', ErrorType: GeneralNetworkError },
+    { name: 'timeout', ErrorType: RequestTimeoutError },
+  ])(
+    '$name offers a native retry action without exposing provider diagnostics',
+    async ({ ErrorType }) => {
+      if (!customElements.get('ai-error-wrapper'))
+        customElements.define('ai-error-wrapper', AIErrorWrapper);
+      const target = document.createElement('div');
+      document.body.append(target);
+      const retry = vi.fn();
+      try {
+        render(
+          AIChatErrorRenderer(
+            new ErrorType('Private provider payload'),
+            undefined,
+            retry
+          ),
+          target
+        );
+        const wrapper =
+          target.querySelector<AIErrorWrapper>('ai-error-wrapper')!;
+        await wrapper.updateComplete;
+        expect(wrapper.errorMessage).toBe('');
+        expect(wrapper.showDetailPanel).toBe(false);
+        const action = wrapper.shadowRoot!.querySelector<HTMLButtonElement>(
+          '[data-testid="ai-error-action-button"]'
+        )!;
+        expect(action.type).toBe('button');
+        expect(action.textContent?.trim()).toBe('Retry');
+        action.click();
+        expect(retry).toHaveBeenCalledOnce();
+        expect(wrapper.shadowRoot!.textContent).not.toContain(
+          'Private provider payload'
+        );
+      } finally {
+        target.remove();
+      }
+    }
+  );
+
+  describe('a failure says what a person can do', () => {
+    const show = async (error: AIError, role: typeof aiRole.value) => {
+      if (!customElements.get('ai-error-wrapper'))
+        customElements.define('ai-error-wrapper', AIErrorWrapper);
+      const target = document.createElement('div');
+      document.body.append(target);
+      onTestFinished(() => {
+        aiRole.value = 'member';
+        target.remove();
+      });
+      aiRole.value = role;
+      const retry = vi.fn();
+      render(AIChatErrorRenderer(error, undefined, retry), target);
+      const wrapper = target.querySelector<AIErrorWrapper>('ai-error-wrapper')!;
+      await wrapper.updateComplete;
+      const buttons = [...wrapper.shadowRoot!.querySelectorAll('button')];
+      return {
+        retry,
+        text: wrapper.shadowRoot!.querySelector('[role=alert]')!.textContent,
+        buttons: Object.fromEntries(
+          buttons.map(button => [button.textContent!.trim(), button])
+        ),
+      };
+    };
+
+    test.each([
+      [new AIUnavailableError('no-provider', 'private'), 'manager', 'Settings'],
+      [new AIProviderFailedError('key'), 'manager', 'Check the key'],
+      [new AIProviderFailedError('model'), 'manager', 'name of the model'],
+    ] as const)(
+      'who can add a key gets to the right place and can try again',
+      async (error, role, expected) => {
+        const opened = vi.fn();
+        const subscription = AIAppEvents.requestAISettings.subscribe(opened);
+        onTestFinished(() => subscription.unsubscribe());
+        const { text, buttons, retry } = await show(error, role);
+        expect(text).toContain(expected);
+        expect(text).not.toMatch(/admin panel|private/);
+        buttons['Open AI settings'].click();
+        expect(opened).toHaveBeenCalledExactlyOnceWith({ reason: 'provider' });
+        expect(retry).not.toHaveBeenCalled();
+        buttons.Retry.click();
+        expect(retry).toHaveBeenCalledOnce();
+      }
+    );
+
+    test('a question that was refused for an unknown reason blames no model', async () => {
+      const error = new AIProviderFailedError('request');
+      const { text, buttons } = await show(error, 'manager');
+      expect(text).toContain('new chat');
+      expect(text).not.toMatch(/model|Settings/);
+      expect(Object.keys(buttons)).toEqual(['Retry']);
+    });
+
+    test.each([
+      [new AIProviderFailedError('pictures'), 'cannot look at pictures'],
+      [new QuestionMovedError(), 'in another tab'],
+    ] as const)(
+      'nobody can repeat what would fail again: %o',
+      async (error, expected) => {
+        for (const role of ['manager', 'member'] as const) {
+          const { text, buttons } = await show(error, role);
+          expect(text).toContain(expected);
+          expect(buttons).toEqual({});
+        }
+      }
+    );
+
+    test.each([
+      [new AIUnavailableError('no-provider', 'private'), 'Ask the owner'],
+      [new AIProviderFailedError('key'), 'Ask the owner'],
+      [new AIProviderFailedError('credit'), 'Ask the owner'],
+      [new AIProviderFailedError('model'), 'Ask the owner'],
+      [new AIProviderFailedError('request'), 'tell the owner'],
+      [new NoAnswerYetError(), 'no answer yet'],
+      [new AIProviderFailedError('unreachable'), 'tell the owner'],
+      [new AIProviderFailedError('limit'), 'Wait a minute'],
+      [new AIProviderFailedError('unavailable'), 'Wait a few minutes'],
+      [new GeneralNetworkError('private', true), 'internet connection'],
+      [new NoAccessError(), 'ask the owner'],
+    ] as const)(
+      'a member is not sent to settings: %o',
+      async (error, expected) => {
+        const { text, buttons, retry } = await show(error, 'member');
+        expect(text).toContain(expected);
+        expect(text).not.toContain('Settings');
+        expect(Object.keys(buttons)).toEqual(['Retry']);
+        buttons.Retry.click();
+        expect(retry).toHaveBeenCalledOnce();
+      }
+    );
+
+    test('nobody can add a key to a workspace on this device', async () => {
+      const { text } = await show(
+        new AIUnavailableError('no-provider', 'private'),
+        'local'
+      );
+      expect(text).toContain('only on this device');
+    });
+
+    test('AI that is off opens the settings of the server', async () => {
+      const opened = vi.fn();
+      const subscription = AIAppEvents.requestAISettings.subscribe(opened);
+      onTestFinished(() => subscription.unsubscribe());
+      const { text, buttons } = await show(
+        new AIUnavailableError('off', 'private'),
+        'member'
+      );
+      expect(text).toContain('turned off on this server');
+      buttons['Open AI settings'].click();
+      expect(opened).toHaveBeenCalledExactlyOnceWith({ reason: 'off' });
+    });
+  });
+
+  test('a question whose sources changed on the server is offered as a new message', async () => {
+    if (!customElements.get('ai-error-wrapper'))
+      customElements.define('ai-error-wrapper', AIErrorWrapper);
+    const target = document.createElement('div');
+    document.body.append(target);
+    const retry = vi.fn();
+    try {
+      render(
+        AIChatErrorRenderer(
+          new SentSourcesChangedError('Private detail'),
+          undefined,
+          retry
+        ),
+        target
+      );
+      const wrapper = target.querySelector<AIErrorWrapper>('ai-error-wrapper')!;
+      await wrapper.updateComplete;
+      const text = wrapper.shadowRoot!.textContent;
+      expect(text).toContain('as a new message');
+      expect(text).not.toContain('then retry');
+      expect(text).not.toContain('Private detail');
+      const action = wrapper.shadowRoot!.querySelector<HTMLButtonElement>(
+        '[data-testid="ai-error-action-button"]'
+      )!;
+      expect(action.textContent?.trim()).toBe('Send as new message');
+      action.click();
+      expect(retry).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      target.remove();
+    }
+  });
+
+  test('only an explicit choice sends the question again as a new message', async () => {
+    const dispatch = vi.fn().mockResolvedValue(undefined);
+    if (!customElements.get('ai-chat-messages'))
+      customElements.define('ai-chat-messages', AIChatMessages);
+    const element = new AIChatMessages();
+    element.runtime = { dispatch } as unknown as AIChatMessages['runtime'];
+    element.messages = [];
+    await element.retry();
+    await element.retry(true);
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: 'retry', messageId: '', asNew: false },
+      { type: 'retry', messageId: '', asNew: true },
+    ]);
+  });
+
+  test('empty failed history offers keyboard-accessible retry without provider details', async () => {
+    const dispatch = vi.fn().mockResolvedValue(undefined);
+    const target = document.createElement('div');
+    const state = {
+      chatStatus: 'error',
+      chatError: new GeneralNetworkError('private provider response'),
+      isHistoryLoading: false,
+      messages: [],
+      canScrollDown: false,
+      independentMode: true,
+      runtime: { dispatch },
+    } as unknown as AIChatMessages;
+    render(AIChatMessages.prototype['render'].call(state), target);
+    expect(target.querySelector('[role="alert"]')).not.toBeNull();
+    expect(target.textContent).not.toContain('private provider response');
+    expect(
+      target.querySelector('[data-testid="chat-panel-loading-state"]')
+    ).toBeNull();
+    const retry = target.querySelector('button');
+    expect(retry?.type).toBe('button');
+    retry?.click();
+    expect(dispatch).toHaveBeenCalledWith({ type: 'initialize' });
+  });
+
   beforeEach(() => {
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
       cb(0);

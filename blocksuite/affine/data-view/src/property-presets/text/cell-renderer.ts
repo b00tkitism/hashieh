@@ -51,7 +51,9 @@ export class TextCell extends BaseCellRenderer<string, string> {
         class="${textInputStyle}"
       />`;
     } else {
-      return html`<div class="${textStyle}">${this.value ?? ''}</div>`;
+      return html`<div dir="auto" class="${textStyle}">
+        ${this.value ?? ''}
+      </div>`;
     }
   }
 }

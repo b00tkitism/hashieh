@@ -7,11 +7,13 @@ import { useEditor } from '../utils';
 export type AttachmentPreviewModalProps = {
   docId: string;
   blockId: string;
+  previewRequestId?: string;
 };
 
 export const AttachmentPreviewPeekView = ({
   docId,
   blockId,
+  previewRequestId,
 }: AttachmentPreviewModalProps) => {
   const { doc } = useEditor(docId);
   const blocksuiteDoc = doc?.blockSuiteDoc;
@@ -20,8 +22,10 @@ export const AttachmentPreviewPeekView = ({
     [blockId, blocksuiteDoc]
   );
 
-  if (model) {
-    return <AttachmentViewer model={model} />;
+  if (model?.flavour === 'affine:attachment') {
+    return (
+      <AttachmentViewer model={model} previewRequestId={previewRequestId} />
+    );
   }
 
   return null;

@@ -22,7 +22,11 @@ import type { Row } from '../../../core/index.js';
 import { createDndContext } from '../../../core/utils/wc-dnd/dnd-context.js';
 import { defaultActivators } from '../../../core/utils/wc-dnd/sensors/index.js';
 import { linearMove } from '../../../core/utils/wc-dnd/utils/linear-move.js';
-import { getCollapsedState, setCollapsedState } from '../collapsed-state.js';
+import {
+  collapseKey,
+  getCollapsedState,
+  setCollapsedState,
+} from '../collapsed-state.js';
 import { LEFT_TOOL_BAR_WIDTH } from '../consts.js';
 import { TableViewAreaSelection } from '../selection';
 import { DataViewColumnPreview } from './header/column-renderer.js';
@@ -106,25 +110,29 @@ export class TableGroup extends SignalWatcher(
 
   collapsed$ = signal(false);
 
-  private storageLoaded = false;
+  private loadedKey?: string;
 
   private _loadCollapsedState() {
-    if (this.storageLoaded) return;
-    this.storageLoaded = true;
     const view = this.tableViewLogic?.view;
     if (!view) return;
-    const value = getCollapsedState(view.id, this.group?.key ?? 'all');
-    this.collapsed$.value = value;
+    const key = collapseKey(view, this.group?.key);
+    if (this.loadedKey === key) return;
+    this.loadedKey = key;
+    this.collapsed$.value = getCollapsedState(key);
+  }
+
+  setCollapsed(next: boolean) {
+    this.collapsed$.value = next;
+    const view = this.tableViewLogic?.view;
+    if (view) {
+      this.loadedKey = collapseKey(view, this.group?.key);
+      setCollapsedState(this.loadedKey, next);
+    }
   }
 
   private readonly _toggleCollapse = (e?: MouseEvent) => {
     e?.stopPropagation();
-    const next = !this.collapsed$.value;
-    this.collapsed$.value = next;
-    const view = this.tableViewLogic?.view;
-    if (view) {
-      setCollapsedState(view.id, this.group?.key ?? 'all', next);
-    }
+    this.setCollapsed(!this.collapsed$.value);
   };
 
   private readonly clickAddRow = () => {
@@ -372,12 +380,9 @@ export class TableGroup extends SignalWatcher(
 
   override willUpdate(changed: Map<PropertyKey, unknown>): void {
     super.willUpdate(changed);
-    if (
-      !this.storageLoaded &&
-      (changed.has('group') || changed.has('tableViewLogic'))
-    ) {
-      this._loadCollapsedState();
-    }
+    // SignalWatcher tracks the current account and grouping on every render,
+    // including switches that reuse the same group element.
+    this._loadCollapsedState();
   }
 
   override connectedCallback(): void {

@@ -10,6 +10,7 @@ import type { PageSize } from '@affine/core/modules/pdf/renderer/types';
 import { LoadingSvg, PDFPageCanvas } from '@affine/core/modules/pdf/views';
 import { PeekViewService } from '@affine/core/modules/peek-view/services/peek-view';
 import { stopPropagation } from '@affine/core/utils';
+import { connectPluginPDF } from '@affine-ext/host';
 import {
   ArrowDownSmallIcon,
   ArrowUpSmallIcon,
@@ -77,6 +78,27 @@ export function PDFViewerEmbedded({ model }: AttachmentViewerProps) {
   const [visibility, setVisibility] = useState(false);
   const viewerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const root = viewerRef.current;
+    if (
+      !root ||
+      !blobId ||
+      pdfEntity?.pdf.id !== blobId ||
+      !visibility ||
+      !meta.pageCount
+    )
+      return;
+    return connectPluginPDF({
+      kind: 'embedded',
+      model,
+      blobId,
+      root,
+      pages: meta.pageSizes,
+      viewport: () => viewerRef.current,
+      go: setCursor,
+    });
+  }, [model, blobId, pdfEntity, meta, visibility]);
 
   const peek = useCallback(() => {
     const target = model.store.getBlock(model.id);
@@ -210,7 +232,21 @@ export function PDFViewerEmbedded({ model }: AttachmentViewerProps) {
             minHeight: '253px',
           }}
         >
-          <PDFPageCanvas ref={canvasRef} />
+          <div
+            style={{ position: 'relative', display: 'flex', maxWidth: '100%' }}
+          >
+            <PDFPageCanvas ref={canvasRef} />
+            {img && pageEntity?.page.pageNum === cursor && (
+              <div
+                data-affine-pdf-annotations={cursor}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+          </div>
           <LoadingSvg
             style={{
               position: 'absolute',

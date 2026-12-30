@@ -1,5 +1,5 @@
 import { cssVarV2 } from '@toeverything/theme/v2';
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 
 export const virtuoso = style({
   width: '100%',
@@ -51,4 +51,36 @@ export const pdfLoading = style({
   height: '253px',
   aspectRatio: '539 / 759',
   overflow: 'hidden',
+});
+
+export const pageText = style({
+  position: 'absolute',
+  left: 0,
+  top: 0,
+  color: 'transparent',
+  transformOrigin: 'top left',
+  fontFamily: 'sans-serif',
+  overflow: 'hidden',
+  pointerEvents: 'none',
+  userSelect: 'text',
+  WebkitUserSelect: 'text',
+  selectors: {
+    '&:focus-visible': { outline: '3px solid #1976d2', outlineOffset: '-3px' },
+  },
+});
+
+globalStyle(`${pageText} > span`, {
+  position: 'absolute',
+  whiteSpace: 'pre',
+  transformOrigin: 'top left',
+  pointerEvents: 'auto',
+  cursor: 'text',
+  userSelect: 'text',
+  WebkitUserSelect: 'text',
+  WebkitTextFillColor: 'transparent',
+});
+
+globalStyle(`${pageText} > span::selection`, {
+  color: 'transparent',
+  backgroundColor: 'rgba(24,118,221,0.28)',
 });

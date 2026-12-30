@@ -17,16 +17,17 @@ export const ImageDropOption = FileDropConfigExtension({
     if (!imageFiles.length) return false;
 
     if (targetModel && !matchModels(targetModel, [SurfaceBlockModel])) {
-      addSiblingImageBlocks(std, imageFiles, targetModel, placement).catch(
-        console.error
-      );
+      std.clipboard
+        .track(addSiblingImageBlocks(std, imageFiles, targetModel, placement))
+        .catch(console.error);
       return true;
     }
 
     if (isInsideEdgelessEditor(std.host)) {
       const gfx = std.get(GfxControllerIdentifier);
       point = gfx.viewport.toViewCoordFromClientCoord(point);
-      addImages(std, files, { point, maxWidth: MAX_IMAGE_WIDTH })
+      std.clipboard
+        .track(addImages(std, files, { point, maxWidth: MAX_IMAGE_WIDTH }))
         .then(() => {
           std.getOptional(TelemetryProvider)?.track('CanvasElementAdded', {
             control: 'canvas:drop',

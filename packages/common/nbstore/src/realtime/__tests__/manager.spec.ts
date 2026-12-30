@@ -17,6 +17,16 @@ class FakeSocket {
     { socketId: string; topic: string; inputKey: string }
   >();
   readonly pending = new Set<(error: Error) => void>();
+  volatileWrites = 0;
+  deadlines: number[] = [];
+  get volatile() {
+    this.volatileWrites++;
+    return this;
+  }
+  timeout(ms: number) {
+    this.deadlines.push(ms);
+    return this;
+  }
   connected = true;
   disconnected = false;
   shared = false;
@@ -952,3 +962,81 @@ test('failed reconnect only errors the affected subscription', async () => {
   firstSubscription.unsubscribe();
   secondSubscription.unsubscribe();
 });
+
+test('marking notifications read never waits for a reconnect', async () => {
+  const manager = new RealtimeManager();
+  manager.setContext({
+    endpoint: 'http://server',
+    isSelfHosted: false,
+    authenticated: true,
+  });
+  const mark = () =>
+    manager.request('inbox.mark-read', {
+      workspaceId: 'space',
+      accountId: 'alice',
+      id: 'notice',
+    });
+  await expect(mark()).rejects.toThrow(/offline/i);
+  await manager.request('notification.count.get', {});
+  socket.disconnect();
+  const skipped = mark();
+  socket.reconnect();
+  await expect(skipped).rejects.toThrow(/offline/i);
+  expect(socket.emitted).toHaveLength(1);
+  socket.nextRequestAck = {
+    data: { accountId: 'alice', workspaceId: 'space', changed: true },
+  };
+  await expect(mark()).resolves.toMatchObject({ changed: true });
+  expect(socket.volatileWrites).toBe(1);
+  expect(socket.emitted).toHaveLength(2);
+  manager.dispose();
+});
+
+for (const op of ['doc.public-link.apply', 'mention.apply'] as const)
+  test(op + ' never waits, buffers or crosses a socket reconnect', async () => {
+    const manager = new RealtimeManager();
+    manager.setContext({
+      endpoint: 'http://server',
+      isSelfHosted: false,
+      authenticated: true,
+    });
+    const input = {
+      review: {
+        connectionId: socket.id,
+        accountId: 'alice',
+        workspaceId: 'space',
+        docId: 'note',
+        action: 'publish_page' as const,
+        currentMode: null,
+        reviewedAt: 100,
+        permissionGeneration: '1',
+        revision: {
+          updatedAt: 15,
+          rootUpdatedAt: 14,
+          lifecycleUpdatedAt: null,
+          trashedAt: null,
+        },
+      },
+    };
+    const commit = (signal?: AbortSignal) =>
+      manager.request(op, input, { timeoutMs: 100, signal });
+    await expect(commit()).rejects.toThrow(/offline/i);
+    await manager.request('notification.count.get', {});
+    await expect(commit(AbortSignal.abort())).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    socket.disconnect();
+    const skipped = commit();
+    socket.reconnect();
+    await expect(skipped).rejects.toThrow(/offline/i);
+    await expect(commit()).rejects.toThrow(/connection changed/i);
+    expect(socket.emitted).toHaveLength(1);
+    input.review.connectionId = socket.id;
+    socket.nextRequestAck = { data: { stale: true } };
+    await expect(commit()).resolves.toEqual({ stale: true });
+    expect(socket.volatileWrites).toBe(1);
+    expect(socket.deadlines).toEqual([100]);
+    expect(socket.emitted).toHaveLength(2);
+    expect(waitForConnected).toHaveBeenCalledTimes(1);
+    manager.dispose();
+  });

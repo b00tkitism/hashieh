@@ -150,6 +150,7 @@ export class RealtimeManager {
       topic: RealtimeTopicName;
       input: RealtimeTopicInputOf<RealtimeTopicName>;
       inputKey: string;
+      endOnDisconnect: boolean;
       registration?: {
         room: SocketSubscription;
         generation: AbortSignal;
@@ -214,17 +215,45 @@ export class RealtimeManager {
     });
 
     try {
-      const socket = await Promise.race([
-        this.connect(op === 'user.profile.get', connectAbort.signal),
-        timeout,
-        aborted,
-      ]);
+      // A reviewed write belongs to one connected socket. Never wait for
+      // reconnection and never let Socket.IO buffer it for a later session.
+      // Keep every *.apply command in this path, including new ones. A
+      // mention draft also requires the live connection used by its watch.
+      const reviewed = op.endsWith('.apply');
+      const immediate =
+        reviewed || op === 'mention.review' || op === 'inbox.mark-read';
+      const socket = immediate
+        ? this.socket
+        : await Promise.race([
+            this.connect(op === 'user.profile.get', connectAbort.signal),
+            timeout,
+            aborted,
+          ]);
+      if (options?.signal?.aborted) throw abort();
+      if (!socket?.connected) throw new Error('Realtime offline');
+      if (
+        immediate &&
+        (!this.context?.authenticated ||
+          socket !== this.socketConnection?.maybeConnection?.socket ||
+          !socket.id)
+      )
+        throw new Error('Realtime offline: connection changed');
+      if (reviewed) {
+        const { review } = input as RealtimeRequestInputOf<
+          Extract<RealtimeRequestName, `${string}.apply`>
+        >;
+        if (socket.id !== review.connectionId)
+          throw new Error('Realtime offline: connection changed');
+      }
       const ack = await Promise.race([
-        socket.emitWithAck('realtime:request', {
-          op,
-          input,
-          clientVersion: BUILD_CONFIG.appVersion,
-        }),
+        (immediate ? socket.volatile.timeout(timeoutMs) : socket).emitWithAck(
+          'realtime:request',
+          {
+            op,
+            input,
+            clientVersion: BUILD_CONFIG.appVersion,
+          }
+        ),
         timeout,
         aborted,
       ]);
@@ -247,7 +276,8 @@ export class RealtimeManager {
 
   subscribe<Topic extends RealtimeTopicName>(
     topic: Topic,
-    input: RealtimeTopicInputOf<Topic>
+    input: RealtimeTopicInputOf<Topic>,
+    endOnDisconnect = false
   ): Observable<RealtimeTopicEventOf<Topic> | RealtimeSubscriptionReady> {
     return new Observable(subscriber => {
       const subject$ = new Subject<RealtimeEvent | RealtimeSubscriptionReady>();
@@ -255,6 +285,7 @@ export class RealtimeManager {
         topic,
         input,
         inputKey: getRealtimeInputKey(input),
+        endOnDisconnect,
       });
       subscriber.add(
         subject$.subscribe({
@@ -266,6 +297,9 @@ export class RealtimeManager {
             }
           },
           error: error => subscriber.error(error),
+          complete: () => {
+            if (endOnDisconnect) subscriber.complete();
+          },
         })
       );
 
@@ -382,6 +416,8 @@ export class RealtimeManager {
       const registration = subscription.registration;
       registration?.room.release(subject$, registration.generation);
       subscription.registration = undefined;
+      // Views of sensitive, expiring data cannot await a reconnect to close.
+      if (subscription.endOnDisconnect) subject$.complete();
     }
   };
 

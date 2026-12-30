@@ -1,5 +1,9 @@
 import { BlockModel } from '../model/block/block-model.js';
-import { type DraftModel, toDraftModel } from '../model/block/draft.js';
+import {
+  type DraftModel,
+  draftWithMirror,
+  toDraftModel,
+} from '../model/block/draft.js';
 import type { Store } from '../model/store/store.js';
 
 type SliceData = {
@@ -24,12 +28,12 @@ export class Slice {
   constructor(readonly data: SliceData) {}
 
   static fromModels(doc: Store, models: DraftModel[] | BlockModel[]) {
-    const draftModels = models.map(model => {
-      if (model instanceof BlockModel) {
-        return toDraftModel(model);
-      }
-      return model;
-    });
+    const draftModels = models.map(model =>
+      draftWithMirror(
+        doc,
+        model instanceof BlockModel ? toDraftModel(model) : model
+      )
+    );
     return new Slice({
       content: draftModels,
       workspaceId: doc.workspace.id,

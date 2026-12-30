@@ -389,7 +389,7 @@ pub(in crate::runtime) async fn lock_permission_generation(
   transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   workspace_id: &str,
   expected: Option<i64>,
-) -> RuntimeResult<()> {
+) -> RuntimeResult<i64> {
   sqlx::query(
     "INSERT INTO workspace_sync_permission_generations(workspace_id,generation) VALUES($1,0) ON CONFLICT DO NOTHING",
   )
@@ -407,7 +407,7 @@ pub(in crate::runtime) async fn lock_permission_generation(
   if expected.is_some_and(|expected| current != expected) {
     return Err(RuntimeError::invalid_state("sync_permission_generation_changed"));
   }
-  Ok(())
+  Ok(current)
 }
 
 #[cfg(test)]
@@ -947,6 +947,64 @@ mod tests {
         .to_string()
         .contains("workspace_lifecycle_not_active")
     );
+    // A reviewed deletion is conditional on both the Trash entry and the
+    // stored document. A late answer must never remove a restored note.
+    {
+      let target = format!("reviewed-{suffix}");
+      let first = runtime
+        .append_workspace_doc_updates_v1(input(&target, WorkspaceDocWriteIntentV1::CreateDoc))
+        .await?;
+      let lifecycle = |operation: serde_json::Value| {
+        serde_json::json!({
+          "command": "apply_doc_lifecycle", "workspaceId": workspace_id, "actorUserId": user_id,
+          "docId": target, "lifecycle": operation
+        })
+      };
+      let reviewed = |trash: &serde_json::Value, updated: i64, reviewed: i64| {
+        lifecycle(serde_json::json!({
+          "delete_trashed": {
+            "trashedAt": chrono::DateTime::from_timestamp_millis(trash["timestamp"].as_i64().unwrap()),
+            "updatedAt": chrono::DateTime::from_timestamp_millis(updated),
+            "reviewedAt": chrono::DateTime::from_timestamp_millis(reviewed),
+          }
+        }))
+      };
+      let trash = runtime.execute_domain_command_v1(lifecycle("trash".into())).await?;
+      let now = chrono::Utc::now().timestamp_millis();
+      let previous = reviewed(&trash, first.timestamp, now);
+      runtime.execute_domain_command_v1(lifecycle("restore".into())).await?;
+      let conflict = |error: napi::Error| assert!(error.to_string().contains("doc_revision_conflict"), "{error}");
+      conflict(runtime.execute_domain_command_v1(previous.clone()).await.unwrap_err());
+      let again = runtime.execute_domain_command_v1(lifecycle("trash".into())).await?;
+      conflict(runtime.execute_domain_command_v1(previous).await.unwrap_err());
+      let changed = runtime
+        .append_workspace_doc_updates_v1(input(&target, WorkspaceDocWriteIntentV1::UpdateDoc))
+        .await?;
+      conflict(
+        runtime
+          .execute_domain_command_v1(reviewed(&again, first.timestamp, now))
+          .await
+          .unwrap_err(),
+      );
+      conflict(
+        runtime
+          .execute_domain_command_v1(reviewed(&again, changed.timestamp, now - 121000))
+          .await
+          .unwrap_err(),
+      );
+      let current = reviewed(&again, changed.timestamp, now);
+      let mut denied = current.clone();
+      denied["actorUserId"] = "not-a-member".into();
+      assert!(runtime.execute_domain_command_v1(denied).await.is_err());
+      let (a, b) = tokio::join!(
+        runtime.execute_domain_command_v1(current.clone()),
+        runtime.execute_domain_command_v1(current)
+      );
+      let (ok, refused) = if a.is_ok() { (a, b) } else { (b, a) };
+      assert_eq!(ok?["deletedDocIds"], serde_json::json!([target]));
+      conflict(refused.unwrap_err());
+    }
+
     for lifecycle in ["trash", "restore", "trash", "delete"] {
       let output = runtime.execute_domain_command_v1(serde_json::json!({"command":"apply_doc_lifecycle","actorUserId":user_id,"workspaceId":workspace_id,"docId":creating_doc_id,"lifecycle":lifecycle})).await?;
       assert!(output.get("rootUpdate").is_none());

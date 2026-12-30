@@ -10,6 +10,7 @@ import {
   notify,
 } from '@affine/component';
 import { usePageHelper } from '@affine/core/blocksuite/block-suite-page-list/utils';
+import { NavigationMenuItems } from '@affine/core/components/plugin-menu/navigation';
 import { WorkspaceDialogService } from '@affine/core/modules/dialogs';
 import { CompatibleFavoriteItemsAdapter } from '@affine/core/modules/favorite';
 import { FeatureFlagService } from '@affine/core/modules/feature-flag';
@@ -721,6 +722,12 @@ const NavigationPanelFolderNodeFolder = ({
         view: node.id ? <FavoriteFolderOperation id={node.id} /> : null,
       },
 
+      {
+        index: 214,
+        view: node.id ? (
+          <NavigationMenuItems menu="folder" id={node.id} />
+        ) : null,
+      },
       {
         index: 9999,
         view: <MenuSeparator key="menu-separator" />,

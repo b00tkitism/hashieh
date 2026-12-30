@@ -11,6 +11,7 @@ import {
 } from 'react';
 
 import { MobileBackCoordinator } from '../modules/back-coordinator';
+import { observeNativeDialogs } from '../modules/back-coordinator/native-dialogs';
 import { AppTabs } from './app-tabs';
 import { MobileNavigationMenuHost } from './navigation/menu-host';
 
@@ -39,6 +40,12 @@ export const MobileShellHost = ({ children }: PropsWithChildren) => {
   const workbench = useService(WorkbenchService).workbench;
   const workspaceSelectorOpen = useLiveData(workbench.workspaceSelectorOpen$);
   const backCoordinator = useService(MobileBackCoordinator);
+
+  useEffect(
+    () =>
+      observeNativeDialogs(options => backCoordinator.registerVisual(options)),
+    [backCoordinator]
+  );
 
   useEffect(() => {
     if (!workspaceSelectorOpen) return;

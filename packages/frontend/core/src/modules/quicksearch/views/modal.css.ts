@@ -20,6 +20,17 @@ const contentHide = keyframes({
     transform: 'translateY(0) scale(1)',
   },
 });
+export const searchTitle = style({
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  padding: 0,
+  margin: -1,
+  overflow: 'hidden',
+  clipPath: 'inset(50%)',
+  whiteSpace: 'nowrap',
+  border: 0,
+});
 export const modalOverlay = style({
   position: 'fixed',
   inset: 0,
