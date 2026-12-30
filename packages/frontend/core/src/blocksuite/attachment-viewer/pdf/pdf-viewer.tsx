@@ -15,6 +15,7 @@ import {
   ScrollSeekPlaceholder,
 } from '@affine/core/modules/pdf/views';
 import track from '@affine/track';
+import { connectPluginPDF } from '@affine-ext/host';
 import {
   CollapseIcon,
   ExpandIcon,
@@ -56,11 +57,12 @@ function calculatePageNum(el: HTMLElement, pageCount: number) {
 }
 
 export interface PDFViewerInnerProps {
+  model?: AttachmentViewerProps['model'];
   pdf: PDF;
   meta: PDFMeta;
 }
 
-export const PDFViewerInner = ({ pdf, meta }: PDFViewerInnerProps) => {
+export const PDFViewerInner = ({ pdf, meta, model }: PDFViewerInnerProps) => {
   const [cursor, setCursor] = useState(0);
   const [collapsed, setCollapsed] = useState(true);
   const [viewportInfo, setViewportInfo] = useState({ width: 0, height: 0 });
@@ -68,6 +70,7 @@ export const PDFViewerInner = ({ pdf, meta }: PDFViewerInnerProps) => {
   const viewerRef = useRef<HTMLDivElement>(null);
   const pagesScrollerRef = useRef<HTMLElement | null>(null);
   const pagesScrollerHandleRef = useRef<VirtuosoHandle>(null);
+  const seekAfter = useRef(0);
   const thumbnailsScrollerHandleRef = useRef<VirtuosoHandle>(null);
   const prefetching = useRef<Map<string, () => void>>(new Map());
 
@@ -77,6 +80,41 @@ export const PDFViewerInner = ({ pdf, meta }: PDFViewerInnerProps) => {
     },
     []
   );
+
+  useEffect(() => {
+    const root = viewerRef.current;
+    if (!root || !model || model.props.sourceId !== pdf.id) return;
+    return connectPluginPDF({
+      kind: 'viewer',
+      model,
+      blobId: pdf.id,
+      root,
+      pages: meta.pageSizes,
+      viewport: () => pagesScrollerRef.current,
+      go: index => {
+        // A nearby page can already intersect a tall viewport. Center the
+        // mounted row in one jump so a previous scrollToIndex retry cannot
+        // redirect the next request while the page is rendering.
+        seekAfter.current = performance.now() + 800;
+        const viewport = pagesScrollerRef.current;
+        const row = viewport?.querySelector(
+          '[data-item-index="' + index + '"]'
+        );
+        const rect = row?.getBoundingClientRect();
+        if (viewport && rect?.height) {
+          const bounds = viewport.getBoundingClientRect();
+          viewport.scrollTop +=
+            (rect.top + rect.bottom - bounds.top - bounds.bottom) / 2;
+        } else {
+          pagesScrollerHandleRef.current?.scrollToIndex({
+            index,
+            align: 'center',
+            behavior: 'auto',
+          });
+        }
+      },
+    });
+  }, [pdf, meta, model]);
 
   const onScroll = useCallback(() => {
     const el = pagesScrollerRef.current;
@@ -186,8 +224,10 @@ export const PDFViewerInner = ({ pdf, meta }: PDFViewerInnerProps) => {
   // 2. uses the `observeIntersection` when targeting different sizes
   const scrollSeekConfig = useMemo<ScrollSeekConfiguration>(() => {
     return {
-      enter: velocity => Math.abs(velocity) > 1024,
-      exit: velocity => Math.abs(velocity) < 10,
+      enter: velocity =>
+        performance.now() >= seekAfter.current && Math.abs(velocity) > 1024,
+      exit: velocity =>
+        performance.now() < seekAfter.current || Math.abs(velocity) < 10,
     };
   }, []);
 
@@ -432,7 +472,9 @@ function PDFViewerContainer({
   }, [blobId, pdfService, setPdf]);
 
   if (pdf && state.status === PDFStatus.Opened) {
-    return <PDFViewerInner {...props} pdf={pdf} meta={state.meta} />;
+    return (
+      <PDFViewerInner {...props} model={model} pdf={pdf} meta={state.meta} />
+    );
   }
 
   return (

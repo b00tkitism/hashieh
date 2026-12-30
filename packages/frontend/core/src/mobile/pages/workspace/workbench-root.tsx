@@ -70,6 +70,8 @@ export const MobileWorkbenchRoot = ({ routes }: { routes: RouteObject[] }) => {
 
   useEffect(() => {
     workbench.updateBasename(basename);
+    workbench.routerReady$.next(true);
+    return () => workbench.routerReady$.next(false);
   }, [basename, workbench]);
 
   useEffect(() => {

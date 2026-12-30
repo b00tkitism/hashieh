@@ -19,6 +19,7 @@ import { property } from 'lit/decorators.js';
 
 import { getRefType } from '../../../core/expression/ref/ref.js';
 import type { Variable } from '../../../core/expression/types.js';
+import { dateOffset, filterLiteral } from '../../../core/filter/date.js';
 import { filterMatcher } from '../../../core/filter/filter-fn/matcher.js';
 import { literalItemsMatcher } from '../../../core/filter/literal/index.js';
 import type { Filter, SingleFilter } from '../../../core/filter/types.js';
@@ -175,7 +176,7 @@ export class FilterConditionView extends SignalWatcher(ShadowlessElement) {
   });
 
   args$ = computed(() => {
-    return this.filter$.value?.args.map(v => v.value);
+    return this.filter$.value?.args.map(filterLiteral);
   });
 
   fnConfig$ = computed(() => {
@@ -226,6 +227,7 @@ export class FilterConditionView extends SignalWatcher(ShadowlessElement) {
           this.setFilter({
             ...filter,
             function: v.name,
+            args: filter.args.slice(0, v.args.length),
           });
           onSelect?.();
           this.popConditionEdit(target);
@@ -258,6 +260,17 @@ export class FilterConditionView extends SignalWatcher(ShadowlessElement) {
       if (!argType) return undefined;
       return { value: v, type: argType };
     });
+    const offset = dateOffset(this.filter$.value?.args[0]);
+    if (
+      offset !== undefined &&
+      (data.name === 'before' || data.name === 'after')
+    ) {
+      const lang = document.documentElement.lang || navigator.language;
+      const relative = new Intl.RelativeTimeFormat(lang, {
+        numeric: 'auto',
+      }).format(offset, 'day');
+      return name + ' · ' + data.label + ' ' + relative;
+    }
     const valueString = data.shortString?.(...argDataList) ?? '';
     if (valueString) {
       return `${name}${valueString}`;
@@ -269,7 +282,7 @@ export class FilterConditionView extends SignalWatcher(ShadowlessElement) {
     return literalItemsMatcher.getItems(
       argType,
       computed(() => {
-        return this.filter$.value?.args[index]?.value;
+        return filterLiteral(this.filter$.value?.args[index]);
       }),
       value => {
         const filter = this.filter$.value;

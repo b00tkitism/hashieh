@@ -3,6 +3,7 @@ import { Button } from '@affine/component/ui/button';
 import { useCatchEventCallback } from '@affine/core/components/hooks/use-catch-event-hook';
 import { Upload } from '@affine/core/components/pure/file-upload';
 import { WorkspaceAvatar } from '@affine/core/components/workspace-avatar';
+import { WorkspaceServerService } from '@affine/core/modules/cloud';
 import { WorkspacePermissionService } from '@affine/core/modules/permissions';
 import { WorkspaceService } from '@affine/core/modules/workspace';
 import { validateAndReduceImage } from '@affine/core/utils/reduce-image';
@@ -11,16 +12,25 @@ import { useI18n } from '@affine/i18n';
 import { CameraIcon } from '@blocksuite/icons/rc';
 import { LiveData, useLiveData, useService } from '@toeverything/infra';
 import type { KeyboardEvent } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { map } from 'rxjs';
 
+import { profileWriter } from './profile-write';
 import * as style from './style.css';
 
-export const ProfilePanel = () => {
+export const ProfilePanel = ({ compact = false }: { compact?: boolean }) => {
   const t = useI18n();
 
   const workspace = useService(WorkspaceService).workspace;
   const permissionService = useService(WorkspacePermissionService);
+  const servers = useService(WorkspaceServerService);
   const isOwner = useLiveData(permissionService.permission.isOwner$);
   useEffect(() => {
     permissionService.permission.revalidate();
@@ -37,104 +47,86 @@ export const ProfilePanel = () => {
         : null;
     }, [workspace])
   );
-  const [name, setName] = useState('');
   const currentName = useLiveData(workspace.name$);
-
-  useEffect(() => {
-    setName(currentName ?? UNTITLED_WORKSPACE_NAME);
-  }, [currentName]);
-
-  const setWorkspaceAvatar = useCallback(
-    async (file: File | null) => {
-      if (!workspace) {
-        return;
-      }
-      if (!file) {
-        workspace.setAvatar('');
-        return;
-      }
-      try {
-        const reducedFile = await validateAndReduceImage(file);
-        const blobs = workspace.docCollection.blobSync;
-        const blobId = await blobs.set(reducedFile);
-        workspace.setAvatar(blobId);
-      } catch (error) {
-        console.error(error);
-        throw error;
-      }
+  const name = currentName ?? UNTITLED_WORKSPACE_NAME;
+  const [draft, setDraft] = useState<{ base?: string; value: string }>();
+  // A mobile toast covers the Back button and can keep focus after a tap.
+  // Keep the result with the input so it is announced without blocking navigation.
+  const [notice, setNotice] = useState<'saved' | 'failed'>();
+  const input = draft?.value ?? name;
+  const conflict = draft && draft.base !== currentName && input !== name;
+  const canEdit = !!(isOwner && workspaceIsReady);
+  const writer = useRef<ReturnType<typeof profileWriter> | null>(null);
+  useLayoutEffect(() => {
+    if (!canEdit) return;
+    const instance = profileWriter(
+      workspace,
+      servers,
+      permissionService.permission.isOwner$,
+      validateAndReduceImage
+    );
+    writer.current = instance;
+    return () => {
+      writer.current = null;
+      instance.dispose();
+    };
+  }, [canEdit, workspace, permissionService, servers]);
+  const failed = useCallback(() => {
+    if (compact) return setNotice('failed');
+    notify.error({
+      title: t['com.affine.settings.workspace.profile-unavailable'](),
+    });
+  }, [t, compact]);
+  const handleClick = useCallback(() => {
+    const active = writer.current;
+    if (!active || !draft || conflict || input === name) return;
+    void active
+      .name(draft.base, input)
+      .then(() => {
+        if (writer.current !== active) return;
+        setDraft(prev => (prev === draft ? undefined : prev));
+        if (compact) setNotice('saved');
+        else notify.success({ title: t['Update workspace name success']() });
+      })
+      .catch(failed);
+  }, [conflict, draft, input, name, t, failed, compact]);
+  const handleSetInput = useCallback(
+    (value: string) => {
+      setNotice(undefined);
+      setDraft(old =>
+        value === name
+          ? undefined
+          : { base: old ? old.base : currentName, value }
+      );
     },
-    [workspace]
+    [currentName, name]
   );
-
-  const setWorkspaceName = useCallback(
-    (name: string) => {
-      if (!workspace) {
-        return;
-      }
-      workspace.setName(name);
-    },
-    [workspace]
-  );
-
-  const [input, setInput] = useState<string>('');
-  useEffect(() => {
-    setInput(name);
-  }, [name]);
-
-  const handleUpdateWorkspaceName = useCallback(
-    (name: string) => {
-      setWorkspaceName(name);
-      notify.success({ title: t['Update workspace name success']() });
-    },
-    [setWorkspaceName, t]
-  );
-
-  const handleSetInput = useCallback((value: string) => {
-    setInput(value);
-  }, []);
-
   const handleKeyUp = useCallback(
     (e: KeyboardEvent<HTMLInputElement>) => {
-      if (e.code === 'Enter' && name !== input) {
-        handleUpdateWorkspaceName(input);
-      }
+      if (e.code === 'Enter' && !e.nativeEvent.isComposing) handleClick();
     },
-    [handleUpdateWorkspaceName, input, name]
+    [handleClick]
   );
-
-  const handleClick = useCallback(() => {
-    handleUpdateWorkspaceName(input);
-  }, [handleUpdateWorkspaceName, input]);
-
   const handleRemoveUserAvatar = useCatchEventCallback(async () => {
-    await setWorkspaceAvatar(null);
-  }, [setWorkspaceAvatar]);
-
+    setNotice(undefined);
+    await writer.current?.avatar(null).catch(failed);
+  }, [failed]);
   const handleUploadAvatar = useCallback(
     (file: File) => {
-      setWorkspaceAvatar(file)
-        .then(() => {
-          notify.success({ title: 'Update workspace avatar success' });
-        })
-        .catch(error => {
-          notify.error({
-            title: 'Update workspace avatar failed',
-            message: error,
-          });
-        });
+      setNotice(undefined);
+      void writer.current?.avatar(file).catch(failed);
     },
-    [setWorkspaceAvatar]
+    [failed]
   );
-
-  const canAdjustAvatar = workspaceIsReady && isOwner;
+  const canAdjustAvatar = canEdit;
 
   return (
-    <div className={style.profileWrapper}>
+    <div className={style.profileWrapper} data-compact={compact}>
       <Upload
         accept="image/gif,image/jpeg,image/jpg,image/png,image/svg"
         fileChange={handleUploadAvatar}
         data-testid="upload-avatar"
-        disabled={!isOwner}
+        disabled={!canAdjustAvatar}
       >
         <WorkspaceAvatar
           meta={workspace.meta}
@@ -159,13 +151,17 @@ export const ProfilePanel = () => {
         />
       </Upload>
 
-      <Wrapper marginLeft={20}>
+      <Wrapper marginLeft={compact ? 0 : 20}>
         <div className={style.label}>{t['Workspace Name']()}</div>
         <FlexWrapper alignItems="center" flexGrow="1">
           <Input
-            disabled={!workspaceIsReady || !isOwner}
+            disabled={!canEdit}
             value={input}
-            style={{ width: 280, height: 32 }}
+            style={{
+              width: compact ? 'min(50vw, 220px)' : 280,
+              height: compact ? 40 : 32,
+            }}
+            aria-label={t['Workspace Name']()}
             data-testid="workspace-name-input"
             placeholder={t['Workspace Name']()}
             maxLength={64}
@@ -176,15 +172,42 @@ export const ProfilePanel = () => {
           {input === name ? null : (
             <Button
               data-testid="save-workspace-name"
+              disabled={!canEdit || !!conflict}
               onClick={handleClick}
               style={{
-                marginLeft: '12px',
+                marginInlineStart: '12px',
               }}
             >
               {t['com.affine.editCollection.save']()}
             </Button>
           )}
         </FlexWrapper>
+        {compact && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{ maxWidth: 'min(60vw, 260px)' }}
+          >
+            {notice === 'saved' && !draft
+              ? t['Update workspace name success']()
+              : notice === 'failed'
+                ? t['com.affine.settings.workspace.profile-unavailable']()
+                : null}
+          </div>
+        )}
+        {conflict && (
+          <div role="alert">
+            {t['com.affine.settings.workspace.profile-conflict']({ name })}
+            <Button onClick={() => setDraft(undefined)}>
+              {t['com.affine.settings.workspace.profile-reload']()}
+            </Button>
+            <Button
+              onClick={() => setDraft({ base: currentName, value: input })}
+            >
+              {t['com.affine.settings.workspace.profile-keep']()}
+            </Button>
+          </div>
+        )}
       </Wrapper>
     </div>
   );

@@ -1,6 +1,7 @@
 import isMatch from 'lodash.ismatch';
 
 import type { Block, BlockModel, BlockViewType } from '../block/index.js';
+import type { Store } from './store.js';
 
 export type QueryMatch = {
   id?: string;
@@ -21,17 +22,26 @@ export type Query = {
   mode: QueryMode;
 };
 
+/** Stores in which a query has hidden a block. Most never hide any. */
+const hiding = new WeakSet<Store>();
+
 export function runQuery(query: Query, block: Block) {
   const blockViewType = getBlockViewType(query, block);
   block.blockViewType = blockViewType;
 
-  if (blockViewType !== 'hidden') {
+  // Finding the ancestors takes longer the more blocks there are.
+  if (blockViewType === 'hidden') {
+    hiding.add(block.model.store);
+  } else if (hiding.has(block.model.store)) {
     const queryMode = query.mode;
     setAncestorsToDisplayIfHidden(queryMode, block);
   }
 }
 
 function getBlockViewType(query: Query, block: Block): BlockViewType {
+  // No view can exist for the block of an absent plugin.
+  if (block.model.isUnknown && !block.model.isFrame) return 'hidden';
+
   const flavour = block.model.flavour;
   const id = block.model.id;
   const queryMode = query.mode;

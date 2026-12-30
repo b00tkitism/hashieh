@@ -1,0 +1,24 @@
+import type { SVGProps } from 'react';
+
+/** The mark of Hashieh, where AFFiNE shows its Logo1Icon. */
+export const Logo1Icon = (props: SVGProps<SVGSVGElement>) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 100 100"
+    width="1em"
+    height="1em"
+    fill="none"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    {...props}
+  >
+    <g transform="translate(-2 -4)">
+      <path
+        d="M27 33H63C42 38 27 48 27 63C27 80 46 85 63 79"
+        stroke="currentColor"
+        strokeWidth="11"
+      />
+      <path d="M79 27V81" stroke="#ff6a45" strokeWidth="6" />
+    </g>
+  </svg>
+);

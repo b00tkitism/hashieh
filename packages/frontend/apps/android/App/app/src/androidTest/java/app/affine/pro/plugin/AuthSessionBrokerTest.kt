@@ -71,6 +71,29 @@ class AuthSessionBrokerTest {
     }
 
     @Test
+    fun offlineRecordAuthorizationUsesTheSameUnexpiredLoginWithoutRefreshing() = runBlocking {
+        val storage = FakeStorage()
+        val local = AuthSessionBroker(storage)
+        assertNull(local.recordSession(endpoint))
+        val first = JSONObject(tokenResponse("fixture", refreshToken('a'), 1))
+        first.getJSONObject("session").put("absoluteExpiresAt", isoAfter(60))
+        local.store(endpoint, first.toString())
+        val stamp = requireNotNull(local.recordSession(endpoint))
+        assertTrue(stamp.first.matches(Regex("[a-f0-9]{64}")))
+        assertTrue(stamp.second in System.currentTimeMillis()..System.currentTimeMillis() + 60_000)
+        assertEquals(stamp, AuthSessionBroker(storage).recordSession(endpoint))
+        local.store(endpoint, first.put("accessToken", "rotated").toString())
+        assertEquals(stamp, local.recordSession(endpoint))
+        local.store(endpoint, tokenResponse("another", refreshToken('b'), 1))
+        assertTrue(requireNotNull(local.recordSession(endpoint)).first != stamp.first)
+        local.store(endpoint, first.put("refreshExpiresAt", isoAfter(-60)).toString())
+        assertNull(local.recordSession(endpoint))
+        local.clear(endpoint)
+        assertNull(local.recordSession(endpoint))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun concurrentCallersShareOneRefresh() = runBlocking {
         broker.store(endpoint, tokenResponse("expired", refreshToken('a'), 1))
         Thread.sleep(1_100)

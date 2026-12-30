@@ -252,10 +252,10 @@ export function getDragHandleLeftPadding(blocks: BlockComponent[]) {
   const hasToggleList = blocks.some(
     block =>
       (matchModels(block.model, [ListBlockModel]) &&
-        block.model.children.length > 0) ||
+        block.model.firstChild()) ||
       (block instanceof ParagraphBlockComponent &&
         block.model.props.type.startsWith('h') &&
-        block.collapsedSiblings.length > 0)
+        block.collapsedSiblings.some(sibling => !sibling.isUnknown))
   );
   const offsetLeft = hasToggleList
     ? DRAG_HANDLE_CONTAINER_OFFSET_LEFT_LIST

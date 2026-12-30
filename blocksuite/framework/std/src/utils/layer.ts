@@ -47,6 +47,13 @@ export function ungroupIndex(index: string) {
 }
 
 export function insertToOrderedArray(array: GfxModel[], element: GfxModel) {
+  // New elements mostly go on top. Looking through everything below them would
+  // make a drawing of thousands of elements take minutes.
+  const top = array.at(-1);
+  if (!top || compare(top, element) !== SortOrder.AFTER) {
+    array.push(element);
+    return;
+  }
   let idx = 0;
   while (
     idx < array.length &&
@@ -166,6 +173,17 @@ export function compare(
     aGroup = aGroup ?? a;
     bGroup = bGroup ?? b;
 
-    return compareIndex(aGroup.index, bGroup.index);
+    const order = compareIndex(aGroup.index, bGroup.index);
+    if (order !== SortOrder.SAME) {
+      return order;
+    }
+    // The contents of a group count as equal to whatever counts as equal to the
+    // group, so sorting could put them before the group.
+    if (isGfxGroupCompatibleModel(aGroup)) {
+      return isGfxGroupCompatibleModel(bGroup)
+        ? compareIndex(aGroup.id, bGroup.id)
+        : SortOrder.BEFORE;
+    }
+    return isGfxGroupCompatibleModel(bGroup) ? SortOrder.AFTER : SortOrder.SAME;
   }
 }

@@ -1,4 +1,4 @@
-import { computed, effect } from '@preact/signals-core';
+import { batch, computed, effect, signal } from '@preact/signals-core';
 import { describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 
@@ -547,4 +547,347 @@ describe('flat', () => {
     expect(onColUpdated).toHaveBeenCalledTimes(2);
     expect(onChange).toHaveBeenCalledTimes(2);
   });
+});
+
+test('a change inside a batch or an effect does not replace the whole prop', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'page');
+  yBlock.set('sys:children', new Y.Array());
+  const style = new Y.Map<Y.Map<unknown>>();
+  yBlock.set('prop:style', style);
+  const [one, two] = [1, 2].map(size => new Y.Map(Object.entries({ size })));
+  style.set('one', one);
+  style.set('two', two);
+  const block = new Block(doc.schema, yBlock);
+  const model = block.model as RootModel;
+  /** As the edit of someone else. */
+  const resize = (size: number) => {
+    const other = new Y.Doc();
+    Y.applyUpdate(other, Y.encodeStateAsUpdate(yDoc));
+    const shared = other.getMap('yBlock').get('prop:style');
+    (shared as Y.Map<Y.Map<number>>).get('one')?.set('size', size);
+    Y.applyUpdate(yDoc, Y.encodeStateAsUpdate(other), 'remote');
+  };
+  const unchanged = () => {
+    expect(yBlock.get('prop:style')).toBe(style);
+    expect(style.get('one')).toBe(one);
+    expect(style.get('two')).toBe(two);
+    expect(model.props.style$.value).toEqual(model.props.style);
+  };
+
+  batch(() => resize(3));
+  expect(model.props.style$.value).toEqual({
+    one: { size: 3 },
+    two: { size: 2 },
+  });
+  unchanged();
+
+  const trigger = signal(0);
+  const dispose = effect(() => {
+    if (trigger.value) {
+      resize(3 + trigger.value);
+    }
+  });
+  trigger.value = 1;
+  expect(one.get('size')).toBe(4);
+  unchanged();
+  dispose();
+
+  // What the model itself sets still reaches the document.
+  batch(() => {
+    model.props.count$.value = 5;
+    yBlock.set('prop:toggle', true);
+  });
+  expect(yBlock.get('prop:count')).toBe(5);
+  expect(model.props.toggle).toBe(true);
+  model.props.style$.value = { one: { size: 9 } };
+  expect((yBlock.get('prop:style') as Y.Map<unknown>).toJSON()).toEqual({
+    one: { size: 9 },
+  });
+});
+
+test('deleting a prop removes it from the document and its signal', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'page');
+  yBlock.set('sys:children', new Y.Array());
+  yBlock.set('prop:count', 5);
+  const model = new Block(doc.schema, yBlock).model as RootModel;
+  expect(model.props.count$.value).toBe(5);
+  delete (model.props as Partial<RootModel['props']>).count;
+  expect(yBlock.has('prop:count')).toBe(false);
+  expect(model.props.count).toBeUndefined();
+  expect(model.props.count$.value).toBeUndefined();
+});
+
+test('many changes inside of a prop update its signal once', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'table');
+  yBlock.set('sys:children', new Y.Array());
+  const onChange = vi.fn();
+  const block = new Block(doc.schema, yBlock, undefined, { onChange });
+  const model = block.model as TableModel;
+  const names = Array.from({ length: 50 }, (_, index) => `col-${index}`);
+  model.props.cols = Object.fromEntries(
+    names.map(name => [name, { color: 'white' }])
+  );
+  model.props.rows = names.map(() => ({ color: 'white' }));
+  const undoManager = new Y.UndoManager([yBlock], {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+
+  const seen = vi.fn();
+  const dispose = effect(() => {
+    // Reads both, which must agree whenever the signal tells of a change.
+    expect(model.props.cols$.value).toEqual(model.props.cols);
+    seen();
+  });
+  const paint = (color: string) => {
+    names.forEach((name, index) => {
+      model.props.cols[name].color = color;
+      model.props.rows[index].color = color;
+    });
+  };
+  const expectColor = (color: string) => {
+    expect(seen).toHaveBeenCalledTimes(1);
+    // Listeners still hear of each change.
+    expect(onChange).toHaveBeenCalledTimes(names.length * 2);
+    expect(Object.values(model.props.cols$.value)).toEqual(
+      names.map(() => ({ color }))
+    );
+    expect(model.props.cols$.value).toEqual(model.props.cols);
+    expect(model.props.rows$.value).toEqual(names.map(() => ({ color })));
+    seen.mockClear();
+    onChange.mockClear();
+  };
+  seen.mockClear();
+  onChange.mockClear();
+
+  yDoc.transact(() => paint('red'), 'user');
+  expectColor('red');
+  undoManager.undo();
+  expectColor('white');
+  undoManager.redo();
+  expectColor('red');
+
+  const other = new Y.Doc();
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(yDoc));
+  other.transact(() => {
+    const cols = other.getMap('yBlock').get('prop:cols') as Y.Map<
+      Y.Map<string>
+    >;
+    const rows = other.getMap('yBlock').get('prop:rows') as Y.Array<
+      Y.Map<string>
+    >;
+    cols.forEach(col => col.set('color', 'blue'));
+    rows.forEach(row => row.set('color', 'blue'));
+  });
+  Y.applyUpdate(yDoc, Y.encodeStateAsUpdate(other), 'remote');
+  expectColor('blue');
+  dispose();
+});
+
+test('a prop follows changes inside of items that were inserted from outside', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'table');
+  yBlock.set('sys:children', new Y.Array());
+  const onChange = vi.fn();
+  const block = new Block(doc.schema, yBlock, undefined, { onChange });
+  const model = block.model as TableModel;
+  model.props.rows = [{ color: 'white' }];
+  const yRows = yBlock.get('prop:rows') as Y.Array<Y.Map<string>>;
+  const undoManager = new Y.UndoManager([yBlock], {
+    trackedOrigins: new Set(['user']),
+    captureTimeout: 0,
+  });
+  const expectColors = (...colors: string[]) => {
+    const rows = colors.map(color => ({ color }));
+    expect(yRows.toJSON()).toEqual(rows);
+    expect(model.props.rows).toEqual(rows);
+    expect(model.props.rows$.value).toEqual(rows);
+  };
+  const paint = (index: number, color: string) => {
+    onChange.mockClear();
+    model.props.rows[index].color = color;
+    expect(onChange).toHaveBeenCalledTimes(1);
+  };
+
+  // Another device adds an item.
+  const other = new Y.Doc();
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(yDoc));
+  const otherRows = other.getMap('yBlock').get('prop:rows') as Y.Array<
+    Y.Map<string>
+  >;
+  otherRows.push([new Y.Map([['color', 'red']])]);
+  Y.applyUpdate(yDoc, Y.encodeStateAsUpdate(other), 'remote');
+  expectColors('white', 'red');
+  paint(1, 'blue');
+  expectColors('white', 'blue');
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(yDoc));
+  otherRows.get(1).set('color', 'green');
+  Y.applyUpdate(yDoc, Y.encodeStateAsUpdate(other), 'remote');
+  expectColors('white', 'green');
+
+  // Redo and Undo bring items back.
+  yDoc.transact(() => model.props.rows.push({ color: 'black' }), 'user');
+  undoManager.undo();
+  undoManager.redo();
+  expectColors('white', 'green', 'black');
+  paint(2, 'grey');
+  expectColors('white', 'green', 'grey');
+  yDoc.transact(() => model.props.rows.splice(0, 1), 'user');
+  expectColors('green', 'grey');
+  undoManager.undo();
+  expectColors('white', 'green', 'grey');
+  paint(0, 'pink');
+  expectColors('pink', 'green', 'grey');
+});
+
+test('the models of a block in two stores both follow changes inside of a prop', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'table');
+  yBlock.set('sys:children', new Y.Array());
+  const sides = [0, 1].map(() => {
+    const onChange = vi.fn();
+    const block = new Block(doc.schema, yBlock, undefined, { onChange });
+    const { props } = block.model as TableModel;
+    const seen = vi.fn();
+    const stop = effect(() => seen(props.cols$.value, props.rows$.value));
+    return { onChange, props, seen, stop };
+  });
+  const [first, second] = sides;
+  const expectChange = (change: () => void, inside = true) => {
+    sides.forEach(({ onChange, seen }) => {
+      onChange.mockClear();
+      seen.mockClear();
+    });
+    change();
+    sides.forEach(({ onChange, props, seen }) => {
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(seen).toHaveBeenCalled();
+      if (inside) {
+        expect(seen).toHaveBeenCalledTimes(1);
+      }
+      expect(props.cols$.value).toEqual(yBlock.toJSON()['prop:cols']);
+      expect(props.rows$.value).toEqual(yBlock.toJSON()['prop:rows']);
+    });
+  };
+
+  expectChange(() => {
+    second.props.cols.a = { color: 'white' };
+  });
+  // Also after either has replaced the prop.
+  for (const { props } of [first, second, first]) {
+    expectChange(() => {
+      props.cols = { a: { color: 'white' } };
+    }, false);
+    expectChange(() => {
+      props.rows = [{ color: 'white' }];
+    }, false);
+    for (const { props } of sides) {
+      expectChange(() => {
+        props.cols.a.color += '!';
+      });
+      expectChange(() => {
+        props.rows[0].color += '!';
+      });
+      expectChange(() => {
+        props.cols.b = { color: 'black' };
+      });
+    }
+  }
+  sides.forEach(({ stop }) => stop());
+});
+
+test('a change inside of a prop copies it once for the models of all stores', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlock = yDoc.getMap('yBlock') as YBlock;
+  yBlock.set('sys:id', '0');
+  yBlock.set('sys:flavour', 'table');
+  yBlock.set('sys:children', new Y.Array());
+  const models = Array.from(
+    { length: 5 },
+    () => new Block(doc.schema, yBlock).model as TableModel
+  );
+  const [{ props }] = models;
+  const expectCopies = (change: () => void, count: number) => {
+    const maps = vi.spyOn(Y.Map.prototype, 'entries');
+    const arrays = vi.spyOn(Y.Array.prototype, 'toArray');
+    change();
+    const isProp = (target: unknown) =>
+      target === yBlock.get('prop:cols') || target === yBlock.get('prop:rows');
+    const copies = [maps, arrays].flatMap(({ mock }) =>
+      (mock.contexts as unknown[]).filter(isProp)
+    );
+    maps.mockRestore();
+    arrays.mockRestore();
+    expect(copies).toHaveLength(count);
+    models.forEach(({ props }) => {
+      expect(props.cols$.value).toEqual(yBlock.toJSON()['prop:cols']);
+      expect(props.rows$.value).toEqual(yBlock.toJSON()['prop:rows']);
+    });
+  };
+
+  props.cols = { a: { color: 'white' } };
+  props.rows = [{ color: 'white' }];
+  for (const color of ['green', 'black']) {
+    expectCopies(() => {
+      props.cols.a.color = color;
+    }, 1);
+    expectCopies(() => {
+      props.rows[0].color = color;
+    }, 1);
+    expectCopies(() => {
+      yDoc.transact(() => {
+        props.cols.b = { color };
+        props.rows.push({ color });
+        props.rows[0].color += '!';
+      });
+    }, 2);
+  }
+});
+
+test('a failing effect of one prop does not keep changes from other blocks', () => {
+  const doc = createTestDoc();
+  const yDoc = new Y.Doc();
+  const yBlocks = yDoc.getMap<YBlock>('blocks');
+  const models = ['a', 'b'].map(id => {
+    const yBlock = new Y.Map() as YBlock;
+    yBlock.set('sys:id', id);
+    yBlock.set('sys:flavour', 'table');
+    yBlock.set('sys:children', new Y.Array());
+    yBlocks.set(id, yBlock);
+    const model = new Block(doc.schema, yBlock).model as TableModel;
+    model.props.cols = { one: { color: 'white' } };
+    return model;
+  });
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const dispose = effect(() => {
+    if (models[0].props.cols$.value.one.color === 'red') {
+      throw new Error('broken');
+    }
+  });
+  yDoc.transact(() => {
+    models.forEach(({ props }) => (props.cols.one.color = 'red'));
+  });
+  expect(error).toHaveBeenCalledTimes(1);
+  expect(models[1].props.cols$.value).toEqual({ one: { color: 'red' } });
+  error.mockRestore();
+  dispose();
 });

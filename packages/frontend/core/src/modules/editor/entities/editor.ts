@@ -250,13 +250,18 @@ export class Editor extends Entity {
       // Workaround: clear selection to avoid comment editor flickering
       selection?.clear();
 
-      // highlight comment
+      // Opening the panel must survive selection changes during a mode switch.
       setTimeout(() => {
+        if (
+          this.editorContainer$.value !== editorContainer ||
+          this.focusAt$.value?.commentId !== commentId
+        )
+          return;
         const commentManager = this.framework.get(DocCommentManagerService);
         const commentPanelService = this.framework.get(CommentPanelService);
         const commentEntity = commentManager.get(this.doc.id);
         commentPanelService.openCommentPanel();
-        commentEntity.obj.highlightComment(commentId);
+        commentEntity.obj.revealedComment$.next({ id: commentId });
         commentEntity.release();
       }, 0);
 
@@ -290,8 +295,13 @@ export class Editor extends Entity {
     const gfx = editorContainer.host?.std.get(GfxControllerIdentifier);
 
     // ----- Scroll Position and Selection -----
-    // if we have default scroll position, we should restore it
-    if (this.mode$.value === 'page' && this.scrollPosition.page !== null) {
+    const initialFocusAt = this.focusAt$.value;
+    if (initialFocusAt?.commentId) {
+      this.handleFocusAt(initialFocusAt);
+    } else if (
+      this.mode$.value === 'page' &&
+      this.scrollPosition.page !== null
+    ) {
       scrollViewport?.scrollTo(0, this.scrollPosition.page);
     } else if (
       this.mode$.value === 'edgeless' &&
@@ -304,8 +314,6 @@ export class Editor extends Entity {
       ]);
     } else {
       // if we don't have default scroll position, we should focus on the title
-      const initialFocusAt = this.focusAt$.value;
-
       if (initialFocusAt === null) {
         const title = docTitle?.querySelector<
           HTMLElement & { inlineEditor: InlineEditor | null }
@@ -397,6 +405,7 @@ export class Editor extends Entity {
         (a, b) =>
           a?.id === b?.id &&
           a?.key === b?.key &&
+          a?.commentId === b?.commentId &&
           a?.refreshKey === b?.refreshKey
       )
       .pipe(skip(1))

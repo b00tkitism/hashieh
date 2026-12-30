@@ -488,7 +488,7 @@ export class EdgelessPageKeyboardManager extends PageKeyboardManager {
           const elements = selection.selectedElements;
           const doc = this.rootComponent.store;
 
-          if (isSingleMindMapNode(elements)) {
+          if (isSingleMindMapNode(elements) && !doc.readonly) {
             const target = gfx.getElementById(
               elements[0].id
             ) as ShapeElementModel;

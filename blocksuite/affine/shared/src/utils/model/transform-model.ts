@@ -1,4 +1,21 @@
-import type { BlockModel, Store, Text } from '@blocksuite/store';
+import {
+  type BlockModel,
+  deleteReplacedBlocks,
+  type Store,
+  type Text,
+} from '@blocksuite/store';
+
+/**
+ * The children that a new block of type `flavour` takes over from a block. A
+ * frame is only for the old type of block and goes with it. Deleting the old
+ * block with `deleteReplacedBlocks` finds a place for the others.
+ */
+export function getChildrenFor(model: BlockModel, flavour: string) {
+  const { schema } = model.store;
+  return model.children.filter(
+    child => !child.isFrame && schema.isValid(child.flavour, flavour)
+  );
+}
 
 export function transformModel(
   model: BlockModel,
@@ -16,7 +33,7 @@ export function transformModel(
     children?: BlockModel[];
   } = {
     text: model?.text?.clone(), // should clone before `deleteBlock`
-    children: model.children,
+    children: getChildrenFor(model, flavour),
     ...props,
   };
   const index = parent.children.indexOf(model);
@@ -27,7 +44,7 @@ export function transformModel(
   if (!doc.getModelById(id)) {
     return null;
   }
-  doc.deleteBlock(model, {
+  deleteReplacedBlocks(model, id, {
     deleteChildren: false,
   });
   return id;

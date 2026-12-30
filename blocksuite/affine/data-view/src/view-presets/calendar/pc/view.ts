@@ -785,6 +785,7 @@ export class CalendarViewUI extends DataViewUIBase<CalendarViewUILogic> {
   private renderEntryTitle(entry: CalendarEntry): TemplateResult {
     if (entry.kind !== 'row') {
       return html`<span
+        dir="auto"
         class="calendar-entry-title ${entry.title ? '' : 'is-empty'}"
         >${entry.title || 'Untitled'}</span
       >`;
@@ -801,7 +802,7 @@ export class CalendarViewUI extends DataViewUIBase<CalendarViewUILogic> {
               ${segment.linkedDoc ? LinkedPageIcon() : nothing}
               ${
                 segment.text
-                  ? html`<span class="calendar-entry-title-text"
+                  ? html`<span dir="auto" class="calendar-entry-title-text"
                       >${segment.text}</span
                     >`
                   : nothing
@@ -811,6 +812,7 @@ export class CalendarViewUI extends DataViewUIBase<CalendarViewUILogic> {
       </span>`;
     }
     return html`<span
+      dir="auto"
       class="calendar-entry-title ${entry.title ? '' : 'is-empty'}"
       >${entry.title || 'Untitled'}</span
     >`;
@@ -830,7 +832,7 @@ export class CalendarViewUI extends DataViewUIBase<CalendarViewUILogic> {
     if (state.type === 'doc') {
       return html`<div class="calendar-entry-preview doc">
         ${LinkedPageIcon()}
-        <span class="calendar-entry-title-text"
+        <span dir="auto" class="calendar-entry-title-text"
           >${this.logic.view.getDocDisplayTitle(state.docId)}</span
         >
       </div>`;

@@ -5,6 +5,7 @@ import { CompatHistoryProjector } from './compat/history-projector';
 import { HistoryPromptPreloadProjector } from './compat/history-prompt-preload-projector';
 import { HistoryVisibilityPolicy } from './compat/history-visibility-policy';
 import { CompatSubmissionStore } from './compat/submission-store';
+import { AnswerStates } from './conversation/answer-state';
 import { ConversationInboxService } from './conversation/inbox';
 import { ConversationPolicy } from './conversation/policy';
 import { ConversationStore } from './conversation/store';
@@ -62,6 +63,7 @@ export const COPILOT_RUNTIME_PROVIDERS = [
   ChatSessionService,
   ConversationStore,
   ConversationInboxService,
+  AnswerStates,
   ConversationPolicy,
   HistoryAttachmentUrlProjector,
   CompatHistoryProjector,

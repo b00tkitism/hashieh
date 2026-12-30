@@ -71,6 +71,10 @@ export interface DocStorageSchema extends DBSchema {
       docId: string;
     };
   };
+  localDeletions: {
+    key: string;
+    value: { docId: string };
+  };
   clocks: {
     key: string;
     value: {
@@ -178,14 +182,14 @@ export interface DocStorageSchema extends DBSchema {
 const migrate: OpenDBCallbacks<DocStorageSchema>['upgrade'] = (
   db,
   oldVersion,
-  _newVersion,
+  newVersion,
   trx
 ) => {
   if (!oldVersion) {
     oldVersion = 0;
   }
 
-  for (let i = oldVersion; i < migrations.length; i++) {
+  for (let i = oldVersion; i < (newVersion ?? migrations.length); i++) {
     migrations[i](db, trx);
   }
 };
@@ -273,11 +277,21 @@ const initIndexer: Migrate = db => {
     autoIncrement: false,
   });
 };
+// The ID alone prevents a late write from another local tab (or worker)
+// from recreating a body after its list entry was permanently removed.
+const initLocalDeletions: Migrate = db => {
+  db.createObjectStore('localDeletions', { keyPath: 'docId' });
+};
 // END REGION
 
 // 1. all schema changed should be put in migrations
 // 2. order matters
-const migrations: Migrate[] = [init, initBlobSync, initIndexer];
+const migrations: Migrate[] = [
+  init,
+  initBlobSync,
+  initIndexer,
+  initLocalDeletions,
+];
 
 export const migrator = {
   version: migrations.length,

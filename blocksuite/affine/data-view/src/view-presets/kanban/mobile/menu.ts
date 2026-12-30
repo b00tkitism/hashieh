@@ -12,6 +12,7 @@ import {
 } from '@blocksuite/icons/lit';
 import { html } from 'lit';
 
+import { dataViewMenuGroups } from '../../../core/action-menu.js';
 import { groupTraitKey } from '../../../core/group-by/trait.js';
 import type { MobileKanbanViewUILogic } from './kanban-view-ui-logic.js';
 
@@ -28,7 +29,14 @@ export const popCardMenu = (
   const groups = (groupTrait.groupsDataList$.value ?? []).filter(
     (v): v is NonNullable<typeof v> => v != null
   );
+  const active = kanbanViewLogic.selection$.peek();
   popFilterableSimpleMenu(ele, [
+    ...dataViewMenuGroups({
+      view: kanbanViewLogic.view,
+      rowId: cardId,
+      selectedRowIds: [cardId],
+      current: () => kanbanViewLogic.selection$.peek() === active,
+    }),
     menu.group({
       items: [
         menu.action({

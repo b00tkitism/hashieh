@@ -116,7 +116,7 @@ export const pendingComment = style({
 export const previewContainer = style({
   fontSize: cssVar('fontSm'),
   color: cssVarV2('text/secondary'),
-  paddingLeft: '10px',
+  paddingInlineStart: '10px',
   position: 'relative',
   whiteSpace: 'nowrap',
   overflow: 'hidden',
@@ -129,7 +129,7 @@ export const previewContainer = style({
       width: '2px',
       height: '100%',
       position: 'absolute',
-      left: '0',
+      insetInlineStart: '0',
       top: '0',
       backgroundColor: cssVarV2('block/comment/highlightUnderline'),
     },

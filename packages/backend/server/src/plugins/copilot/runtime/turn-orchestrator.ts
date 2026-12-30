@@ -16,6 +16,14 @@ import { CapabilityRuntime } from './capability-runtime';
 import { ConversationHost } from './hosts/conversation-host';
 import { ImageResultHost } from './hosts/image-result-host';
 import { TurnPersistence } from './hosts/turn-persistence';
+import {
+  PLUGIN_ROUTE_PROMPT,
+  type PluginChatInput,
+  preparePluginChat,
+} from './plugin-chat';
+
+/** For the person who waits for the answer. It is not stored with the chat. */
+export type AnswerNotice = { type: 'notice'; notice: 'pictures-left-out' };
 
 @Injectable()
 export class TurnOrchestrator {
@@ -37,12 +45,15 @@ export class TurnOrchestrator {
     query: Record<string, string | string[]>,
     selection: {
       responseMode: 'text' | 'object' | 'image';
-    }
+    },
+    ephemeral = false,
+    signal?: AbortSignal
   ) {
     const prepared = await this.conversations.prepareTurn(
       userId,
       sessionId,
-      query
+      query,
+      ephemeral
     );
     const {
       profileId,
@@ -56,6 +67,7 @@ export class TurnOrchestrator {
     const promptParams = this.buildPromptParams(prepared.latestTurn);
     const scope = prepared.latestTurn?.scopeSnapshot?.retrieval;
     if (scope?.mode === 'required' && scope.requiredDocIds.length) {
+      signal?.throwIfAborted();
       await this.embeddings.prepareSelectedDocuments(
         prepared.session.config.workspaceId,
         scope.requiredDocIds
@@ -83,6 +95,9 @@ export class TurnOrchestrator {
           managedTargetId: routeTargetId,
           quotaBackedRoutesAllowed: prepared.quotaBackedRoutesAllowed,
           retrievalScope: prepared.latestTurn?.scopeSnapshot?.retrieval,
+          selectionInText: ['selectedMarkdown', 'selectedSnapshot'].some(
+            key => !!prepared.latestTurn?.metadata[key]
+          ),
           featureKind:
             selection.responseMode === 'image'
               ? 'image'
@@ -108,9 +123,16 @@ export class TurnOrchestrator {
     wasAborted: () => boolean = () => false
   ) {
     const { prepared, finalMessage, selection } =
-      await this.prepareChatSelection(userId, sessionId, query, {
-        responseMode: 'text',
-      });
+      await this.prepareChatSelection(
+        userId,
+        sessionId,
+        query,
+        {
+          responseMode: 'text',
+        },
+        false,
+        signal
+      );
 
     const stream = this.streamTextResult(
       prepared.session,
@@ -155,12 +177,22 @@ export class TurnOrchestrator {
     sessionId: string,
     query: Record<string, string | string[]>,
     signal?: AbortSignal,
-    wasAborted: () => boolean = () => false
+    ephemeral = false
   ) {
+    if (ephemeral) {
+      return await this.streamEphemeral(userId, sessionId, query, signal);
+    }
     const { prepared, finalMessage, selection } =
-      await this.prepareChatSelection(userId, sessionId, query, {
-        responseMode: 'object',
-      });
+      await this.prepareChatSelection(
+        userId,
+        sessionId,
+        query,
+        {
+          responseMode: 'object',
+        },
+        false,
+        signal
+      );
 
     return {
       messageId: prepared.messageId,
@@ -173,33 +205,162 @@ export class TurnOrchestrator {
         {
           ...selection.providerOptions,
           signal,
-        },
-        wasAborted
+        }
       ),
     };
+  }
+
+  /**
+   * Answers one request in a session made for it. The answer is not saved, no
+   * title is generated and the question is deleted however the stream ends.
+   */
+  private async streamEphemeral(
+    userId: string,
+    sessionId: string,
+    query: Record<string, string | string[]>,
+    signal?: AbortSignal
+  ) {
+    await this.conversations.claimEphemeral(sessionId, userId);
+    const discard = () =>
+      this.conversations.discardEphemeral(sessionId, userId);
+    try {
+      // Nobody reads the stream of a connection that is already gone.
+      signal?.throwIfAborted();
+      const { prepared, finalMessage, selection } =
+        await this.prepareChatSelection(
+          userId,
+          sessionId,
+          query,
+          { responseMode: 'object' },
+          true,
+          signal
+        );
+      const options: Record<string, unknown> = {
+        ...selection.providerOptions,
+        // Looked up again, because the time since then has no limit.
+        quotaBackedRoutesAllowed: undefined,
+        signal,
+      };
+      const ownKey = await this.runtime.usesOwnKey(
+        selection.conditions,
+        options
+      );
+      signal?.throwIfAborted();
+      if (!ownKey) await this.conversations.chargeEphemeral(sessionId, userId);
+      // A key that is gone by now must not become a hosted request for free.
+      options.quotaBackedRoutesAllowed = !ownKey;
+      const stream = this.runtime.streamObject(
+        selection.conditions,
+        finalMessage,
+        options
+      );
+      return {
+        messageId: prepared.messageId,
+        model: selection.model,
+        finalMessage,
+        stream: this.thenDiscard(stream, discard),
+      };
+    } catch (error) {
+      await discard();
+      throw error;
+    }
+  }
+
+  /**
+   * Answers one round of a plugin's chat. The request comes whole, so nothing
+   * of it is stored: only an empty record, for what it costs.
+   */
+  async streamPluginChat(
+    userId: string,
+    input: PluginChatInput,
+    signal: AbortSignal
+  ) {
+    signal.throwIfAborted();
+    const chat = preparePluginChat(input);
+    const { workspaceId, byokLeaseId, routeTargetId } = input;
+    const sessionId = await this.conversations.openEphemeral(
+      userId,
+      workspaceId,
+      PLUGIN_ROUTE_PROMPT
+    );
+    const discard = () =>
+      this.conversations.discardEphemeral(sessionId, userId);
+    try {
+      const options: Record<string, unknown> = {
+        user: userId,
+        session: sessionId,
+        workspace: workspaceId,
+        byokLeaseId,
+        builtInRouteId: PLUGIN_ROUTE_PROMPT,
+        managedTargetId: routeTargetId,
+        featureKind: 'action',
+        signal,
+      };
+      const ownKey = await this.runtime.usesOwnKey({}, options);
+      signal.throwIfAborted();
+      if (!ownKey) await this.conversations.chargeEphemeral(sessionId, userId);
+      options.quotaBackedRoutesAllowed = !ownKey;
+      return this.thenDiscard(
+        this.runtime.streamPluginChat(chat, options),
+        discard
+      );
+    } catch (error) {
+      await discard();
+      throw error;
+    }
+  }
+
+  private async *thenDiscard<Chunk, End>(
+    stream: AsyncGenerator<Chunk, End>,
+    discard: () => Promise<void>
+  ): AsyncGenerator<Chunk, End> {
+    try {
+      return yield* stream;
+    } finally {
+      await discard();
+    }
   }
 
   private async *streamObjectResult(
     session: ChatSession,
     conditions: ModelConditions,
     finalMessage: ReturnType<ChatSession['finish']>,
-    options: Record<string, unknown>,
-    wasAborted: () => boolean
-  ): AsyncIterableIterator<StreamObject> {
+    options: Record<string, unknown>
+  ): AsyncIterableIterator<StreamObject | AnswerNotice> {
     const chunks: StreamObject[] = [];
-    for await (const chunk of this.runtime.streamObject(
-      conditions,
-      finalMessage,
-      options
-    )) {
-      chunks.push(chunk);
-      yield chunk;
+    let isIncomplete = false;
+    const onPicturesLeftOut = () => {
+      isIncomplete = true;
+    };
+    const { signal } = options as { signal?: AbortSignal };
+    try {
+      for await (const chunk of this.runtime.streamObject(
+        conditions,
+        finalMessage,
+        { ...options, onPicturesLeftOut }
+      )) {
+        if (isIncomplete) {
+          isIncomplete = false;
+          yield { type: 'notice', notice: 'pictures-left-out' };
+        }
+        chunks.push(chunk);
+        yield chunk;
+      }
+    } catch (error) {
+      if (!signal?.aborted) throw error;
     }
-    await this.turnPersistence.persistObjectResult(
-      session,
-      chunks,
-      wasAborted()
-    );
+    let written = chunks;
+    if (signal?.aborted) {
+      // Nothing would ever say how a tool ended that was still running.
+      const ended = new Set(
+        chunks.map(chunk => chunk.type === 'tool-result' && chunk.toolCallId)
+      );
+      written = chunks.filter(
+        chunk => chunk.type !== 'tool-call' || ended.has(chunk.toolCallId)
+      );
+      if (!written.length) return;
+    }
+    await this.turnPersistence.persistObjectResult(session, written, false);
   }
 
   async streamImages(
@@ -210,9 +371,16 @@ export class TurnOrchestrator {
     wasAborted: () => boolean = () => false
   ) {
     const { prepared, finalMessage, selection } =
-      await this.prepareChatSelection(userId, sessionId, query, {
-        responseMode: 'image',
-      });
+      await this.prepareChatSelection(
+        userId,
+        sessionId,
+        query,
+        {
+          responseMode: 'image',
+        },
+        false,
+        signal
+      );
     const [systemMessage] = finalMessage;
     const finalParams: PromptParams = systemMessage?.params ?? {};
     const hasAttachment =
