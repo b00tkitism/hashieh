@@ -45,7 +45,6 @@ async function make() {
     outputDirectory: outPath,
     iconUrl: iconUrl,
     setupIcon: icoPath,
-    loadingGif: path.resolve(ROOT, './resources/icons/affine_installing.gif'),
   };
 
   await createWindowsInstaller(winstallerConfig);
@@ -81,4 +80,5 @@ async function make() {
 
 make().catch(e => {
   console.error(e);
+  process.exitCode = 1;
 });

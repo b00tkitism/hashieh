@@ -1,11 +1,7 @@
 import { test } from '@affine-test/kit/mobile';
 import { expect, type Locator, type Page } from '@playwright/test';
 
-import {
-  expandCollapsibleSection,
-  getAttrOfActiveElement,
-  openNavigationPanelNodeMenu,
-} from './utils';
+import { expandCollapsibleSection, openNavigationPanelNodeMenu } from './utils';
 
 const locateFolder = async (scope: Page | Locator, name: string) => {
   return scope.locator(
@@ -17,8 +13,7 @@ const locateFolder = async (scope: Page | Locator, name: string) => {
  * Check rename input is focused
  */
 const isRenameInputFocused = async (page: Page) => {
-  const focusElTestid = await getAttrOfActiveElement(page);
-  expect(focusElTestid).toEqual('rename-input');
+  await expect(page.getByTestId('rename-input')).toBeFocused();
 };
 
 const createRootFolder = async (page: Page, name: string) => {

@@ -1,0 +1,1740 @@
+{
+  "schemaVersion": 1,
+  "baseline": {
+    "fork": "08b1621f41f7761e780dfd3af80c6630d9481356",
+    "sdk": "8785f4b734241d63b5417612aa3d78aab15cf17c",
+    "source": "verification/followup/RESULTS.md",
+    "inventories": [
+      "verification/capabilities/COVERAGE.md",
+      "verification/platform/COVERAGE.md",
+      "verification/followup/README.md"
+    ],
+    "browserBuild": "51eb63d2662a47f36ef04328de56ba3d094ef16c",
+    "evidenceFile": "verification/followup/evidence.json",
+    "deviceLimits": "verification/followup/clients.md"
+  },
+  "platforms": ["web", "mobile", "desktop", "android", "ios"],
+  "masks": {
+    "desktop-backups": ["desktop"],
+    "system-shortcuts": ["desktop"],
+    "native-actions": ["desktop", "android"],
+    "record-native-push": ["desktop", "android"],
+    "record-persistent-cache": ["desktop", "android"],
+    "mobile-actions": ["mobile", "android", "ios"]
+  },
+  "optional": [
+    "system-shortcuts",
+    "native-actions",
+    "record-native-push",
+    "record-persistent-cache",
+    "local-collections",
+    "directories",
+    "worker-calls",
+    "isolated-execution",
+    "clipboard-transfer"
+  ],
+  "workspaces": ["local", "connected"],
+  "serverRoles": {
+    "local": ["unavailable"],
+    "connected": ["combined", "split"]
+  },
+  "defaultResult": "untested",
+  "evidence": [
+    {
+      "platform": "web",
+      "engine": "Chromium",
+      "language": "en",
+      "input": "keyboard",
+      "workspaces": ["local", "connected"],
+      "result": "verified",
+      "scope": "22 record regression scenarios and two follow-up scenarios including local denials"
+    },
+    {
+      "platform": "mobile",
+      "engine": "Chromium",
+      "language": "fa",
+      "input": "emulated touch",
+      "workspaces": ["local", "connected"],
+      "result": "verified",
+      "scope": "22 record regression scenarios and two follow-up scenarios including local denials"
+    },
+    {
+      "platform": "web",
+      "engine": "WebKit",
+      "language": "fa",
+      "input": "keyboard",
+      "workspaces": ["local", "connected"],
+      "result": "verified",
+      "scope": "22 record regression scenarios and two follow-up scenarios including local denials"
+    },
+    {
+      "platform": "mobile",
+      "engine": "WebKit",
+      "language": "en",
+      "input": "emulated touch",
+      "workspaces": ["local", "connected"],
+      "result": "verified",
+      "scope": "22 record regression scenarios and two follow-up scenarios including local denials"
+    },
+    {
+      "platform": "desktop",
+      "result": "verified",
+      "scope": "Linux Electron cache broker, synthetic workspace and server",
+      "ids": ["Y07"]
+    },
+    {
+      "platform": "desktop",
+      "result": "simulated",
+      "scope": "Linux background delivery via synthetic D-Bus provider",
+      "ids": ["Y12"]
+    },
+    {
+      "platform": "desktop",
+      "result": "unavailable",
+      "scope": "Windows and macOS background delivery",
+      "ids": ["Y12"]
+    },
+    {
+      "platform": "android",
+      "result": "verified",
+      "scope": "API 36 debug APK emulator, Keystore broker within one process",
+      "ids": ["Y07"]
+    },
+    {
+      "platform": "android",
+      "result": "simulated",
+      "scope": "API 36 isolated receiver with synthetic distributor and claim server",
+      "ids": ["Y12"]
+    },
+    {
+      "platform": "android",
+      "result": "untested",
+      "scope": "Physical device and live provider"
+    },
+    {
+      "platform": "desktop",
+      "result": "untested",
+      "scope": "Cold offline packaged application launch"
+    },
+    {
+      "platform": "mobile",
+      "result": "untested",
+      "scope": "Real mobile input method"
+    },
+    {
+      "platform": "ios",
+      "result": "untested",
+      "scope": "Runtime, asset verification only"
+    },
+    {
+      "workspaces": ["local"],
+      "result": "unavailable",
+      "scope": "Server operations"
+    },
+    {
+      "workspaces": ["connected"],
+      "role": "combined",
+      "result": "verified",
+      "scope": "Combined gateway suite"
+    },
+    {
+      "workspaces": ["connected"],
+      "role": "split",
+      "result": "verified",
+      "scope": "Split worker recovery cases and interrupted chain"
+    },
+    {
+      "result": "untested",
+      "scope": "Live external services and physical mobile input methods"
+    }
+  ],
+  "denials": [
+    {
+      "id": "A07",
+      "path": "host/test/membership.test.mjs",
+      "testPrefix": "pending pages limit results",
+      "call": "api.listPending(ws)",
+      "error": "permission_denied"
+    },
+    {
+      "id": "E01",
+      "path": "host/test/workbench-navigation.test.mjs",
+      "testPrefix": "read and navigate are independent",
+      "call": "s.open(all)",
+      "error": "permission_denied"
+    },
+    {
+      "id": "H03",
+      "path": "host/test/record-jobs.test.mjs",
+      "testPrefix": "schedules require an online account",
+      "call": "s.schedule()",
+      "error": "permission_denied"
+    },
+    {
+      "id": "X13",
+      "path": "host/test/record-connections.test.mjs",
+      "testPrefix": "record connections require sync",
+      "call": "s.progress()",
+      "error": "permission_denied"
+    },
+    {
+      "id": "J02",
+      "path": "host/test/record-revocation.test.mjs",
+      "testPrefix": "one policy change stops history",
+      "call": "api.query(ws, key.type, {})",
+      "error": "permission_denied"
+    }
+  ],
+  "earlierRuntime": [
+    "access",
+    "ai-chat",
+    "ai-chat-surfaces",
+    "ai-review",
+    "ai-tool-context",
+    "auth",
+    "blob-refs",
+    "block-adapters",
+    "canvas-blocks",
+    "canvas-elements",
+    "canvas-events",
+    "canvas-present",
+    "canvas-render",
+    "canvas-structure",
+    "canvas-tools",
+    "change-events",
+    "collections",
+    "comments",
+    "controls",
+    "convert",
+    "current-user",
+    "database-types",
+    "databases",
+    "doc-canvas",
+    "doc-edits",
+    "doc-lifecycle",
+    "doc-links",
+    "doc-menus",
+    "doc-metadata",
+    "doc-reads",
+    "editor-commands",
+    "editor-input",
+    "errors",
+    "files",
+    "folders",
+    "i18n",
+    "journals",
+    "local-collections",
+    "markdown-view",
+    "members",
+    "modules",
+    "open-external",
+    "page-blocks",
+    "panel-drafts",
+    "permissions",
+    "plugin-services",
+    "published-pages",
+    "schedules",
+    "search-index",
+    "secrets",
+    "semantic-search",
+    "settings-formats",
+    "shared-text",
+    "sockets",
+    "sortable",
+    "storage-transactions",
+    "storage-writable",
+    "tasks",
+    "theme-tokens",
+    "transactions",
+    "unsaved-work",
+    "update-lifecycle",
+    "user-storage",
+    "views",
+    "virtual-list",
+    "worker-calls",
+    "workspace-info"
+  ],
+  "supplements": {
+    "record-archive-resume": {
+      "title": "Resumable archive restore",
+      "areas": ["Z21"],
+      "publicNames": [
+        "RecordArchiveId",
+        "RecordRestoreCheckpoint",
+        "RecordImportOptions.restore",
+        "RecordImportPreview.checkpoint"
+      ],
+      "permissions": [
+        "records.read",
+        "records.write",
+        "records.files.read",
+        "records.files.write",
+        "records.share"
+      ],
+      "tests": [
+        "host/test/record-archives-resume.test.mjs",
+        "sdk/test/fixtures/record-archives.ts",
+        "sdk/test/integration/record-archive-resume.mjs"
+      ],
+      "casePrefixes": [
+        "Z21 remaps both linked types",
+        "Z21 rejects missing dependencies"
+      ]
+    },
+    "record-custom-fields": {
+      "title": "Reviewed workspace record fields",
+      "areas": ["Z04"],
+      "publicNames": [
+        "RecordCustomFields",
+        "StructuredRecords.loadFields",
+        "RecordType.customizable",
+        "RecordField.custom"
+      ],
+      "permissions": ["records.read", "records.authorize", "records.manage"],
+      "tests": [
+        "host/test/record-custom-fields.test.mjs",
+        "sdk/test/fixtures/structured-records.ts",
+        "sdk/test/integration/record-custom-fields.mjs"
+      ],
+      "casePrefixes": [
+        "Z04 reviewed additions",
+        "Z04 refuses undeclared types"
+      ]
+    },
+    "file-viewer-selection": {
+      "title": "Authorized file viewer selection",
+      "areas": ["Z12"],
+      "publicNames": ["ConfigureHost.registerFileViewer", "FileViewerProps.signal"],
+      "permissions": ["notes.read"],
+      "tests": [
+        "host/test/sdk-custom.test.mjs",
+        "host/test/embeds.mjs"
+      ],
+      "casePrefixes": ["Z12 viewers require document access"]
+    },
+    "preference-edits": {
+      "title": "Checked preference changes and reset",
+      "areas": ["Z19"],
+      "publicNames": ["Settings.edit", "PreferenceEdit.reset", "PreferenceEdit.source"],
+      "permissions": ["workspace.write"],
+      "tests": [
+        "host/test/synced-storage.test.mjs",
+        "host/test/accounts.test.mjs",
+        "sdk/test/fixtures/settings-pages.ts",
+        "sdk/test/integration/settings-pages.mjs"
+      ],
+      "casePrefixes": ["Z19 stale preference edits", "Z19 drafts enforce", "Z19 an account switch"]
+    },
+    "record-job-summary": {
+      "title": "Authorized job summary and record timings",
+      "areas": ["Z18"],
+      "publicNames": ["RecordJobs.runs", "RecordJobSummary", "RecordJobSummary.retrying"],
+      "permissions": ["records.read", "records.jobs", "records.manage", "records.history"],
+      "tests": [
+        "host/test/record-jobs.test.mjs",
+        "host/test/record-capacity.test.mjs",
+        "sdk/test/fixtures/record-jobs.ts",
+        "sdk/test/integration/record-jobs.mjs"
+      ],
+      "casePrefixes": ["Z18 an optional queue summary"]
+    },
+    "service-contracts": {
+      "title": "Inter-plugin communication",
+      "areas": ["Z02"],
+      "publicNames": [
+        "ServiceContractOptions",
+        "ServiceDescription",
+        "PluginServices.describe"
+      ],
+      "tests": [
+        "host/test/plugin-services.test.mjs",
+        "sdk/test/fixtures/view-service.ts",
+        "sdk/test/integration/kit-plugins.mjs"
+      ],
+      "casePrefixes": [
+        "service contracts are discoverable",
+        "revocation interrupts delegated work"
+      ]
+    },
+    "view-routes": {
+      "title": "Application routing",
+      "areas": ["Z06"],
+      "publicNames": [
+        "ViewRoute",
+        "Views.link",
+        "Views.open",
+        "ViewHandle.setRoute",
+        "ViewHandle.unsavedWork",
+        "ViewProps.route"
+      ],
+      "tests": [
+        "host/test/plugin-views.test.mjs",
+        "sdk/test/fixtures/view-service.ts",
+        "sdk/test/integration/kit-plugins.mjs"
+      ],
+      "casePrefixes": ["Z06 two unrelated owners", "Z06 untrusted links refuse"]
+    },
+    "record-references-live": {
+      "title": "Live structured references",
+      "areas": ["Z07", "Z10"],
+      "publicNames": [
+        "StructuredReference",
+        "GlobalSearchReference.reference",
+        "PreviewTarget"
+      ],
+      "includes": {
+        "PreviewTarget": "StructuredReference"
+      },
+      "permissions": ["records.read", "workbench.navigate", "search.provide"],
+      "tests": ["host/test/record-references-live.test.mjs"],
+      "casePrefixes": ["Z07 and Z10 revoke", "Z07 opens an authorized"]
+    }
+  },
+  "behaviors": {
+    "A01": {
+      "title": "Notification inbox",
+      "features": ["notification-inbox"],
+      "publicNames": ["Inbox.page"],
+      "tests": ["host/test/inbox.test.mjs"]
+    },
+    "A02": {
+      "title": "Native mentions",
+      "features": ["native-mentions", "mention-update"],
+      "publicNames": ["Mentions"],
+      "tests": ["host/test/mentions.test.mjs"]
+    },
+    "A03": {
+      "title": "Page history",
+      "features": ["page-history"],
+      "publicNames": ["PageHistory"],
+      "tests": ["host/test/page-history.test.mjs"]
+    },
+    "A04": {
+      "title": "Public links",
+      "features": ["public-links"],
+      "publicNames": ["PublicLinks"],
+      "tests": ["host/test/public-links.test.mjs"]
+    },
+    "A05": {
+      "title": "Workspace roles",
+      "features": ["workspace-roles"],
+      "publicNames": ["MemberRole"],
+      "tests": ["host/test/workspace-roles.test.mjs"]
+    },
+    "A06": {
+      "title": "Document grants",
+      "features": ["document-grants"],
+      "publicNames": ["DocumentAccess"],
+      "tests": ["host/test/document-access.test.mjs"]
+    },
+    "A07": {
+      "title": "Membership administration",
+      "features": ["membership-admin"],
+      "publicNames": ["Membership"],
+      "tests": ["host/test/membership.test.mjs"]
+    },
+    "A08": {
+      "title": "Workspace invitation links",
+      "features": ["invitation-links"],
+      "publicNames": ["InvitationLinks"],
+      "tests": ["host/test/invitation-links.test.mjs"]
+    },
+    "A09": {
+      "title": "Workspace policy",
+      "features": ["workspace-policy"],
+      "publicNames": ["WorkspacePolicy"],
+      "tests": ["host/test/workspace-policy.test.mjs"]
+    },
+    "A10": {
+      "title": "Permanent deletion",
+      "features": ["permanent-deletion"],
+      "publicNames": ["DocLifecycle.requestPermanentDeletion"],
+      "tests": ["host/test/permanent-deletion.test.mjs"]
+    },
+    "A11": {
+      "title": "Comment detail",
+      "features": ["comment-details"],
+      "publicNames": ["Comments"],
+      "tests": ["host/test/organisation.test.mjs"]
+    },
+    "A12": {
+      "title": "People picker",
+      "features": ["people-picker"],
+      "publicNames": ["People"],
+      "tests": ["host/test/people-picker.test.mjs"]
+    },
+    "B01": {
+      "title": "Collection rules",
+      "features": ["collection-rules"],
+      "publicNames": ["CollectionRules"],
+      "tests": ["host/test/collection-rules.test.mjs"]
+    },
+    "B02": {
+      "title": "Template application",
+      "features": ["template-application"],
+      "publicNames": ["Templates"],
+      "tests": ["host/test/templates.test.mjs"]
+    },
+    "B03": {
+      "title": "Template defaults",
+      "features": ["template-defaults"],
+      "publicNames": ["TemplateDefaults"],
+      "tests": ["host/test/template-defaults.test.mjs"]
+    },
+    "B04": {
+      "title": "Folder links",
+      "features": ["folder-links"],
+      "publicNames": ["FolderLink"],
+      "tests": ["host/test/folder-links.test.mjs"]
+    },
+    "B05": {
+      "title": "Favorites and ordering",
+      "features": ["ordered-favorites"],
+      "publicNames": ["Favorites"],
+      "tests": ["host/test/favorites.test.mjs"]
+    },
+    "B06": {
+      "title": "Appearance",
+      "features": ["note-appearance", "editor-preferences"],
+      "publicNames": ["NoteAppearance", "EditorPreferences"],
+      "tests": [
+        "host/test/editor-preferences.test.mjs",
+        "host/test/note-appearance.test.mjs"
+      ]
+    },
+    "B07": {
+      "title": "Document outline",
+      "features": ["document-outline"],
+      "publicNames": ["DocumentOutline"],
+      "tests": [
+        "host/test/outline.test.mjs",
+        "sdk/test/integration/outline.mjs"
+      ]
+    },
+    "B08": {
+      "title": "Backlinks",
+      "features": ["note-backlinks"],
+      "publicNames": ["NoteBacklinks"],
+      "tests": [
+        "host/test/backlinks.test.mjs",
+        "sdk/test/integration/backlinks.mjs"
+      ]
+    },
+    "B09": {
+      "title": "Find in page",
+      "features": ["find-in-page"],
+      "publicNames": ["PageFind"],
+      "tests": [
+        "host/test/find-in-page.test.mjs",
+        "sdk/test/integration/find-in-page.mjs"
+      ]
+    },
+    "B10": {
+      "title": "Global search",
+      "features": ["global-search", "combined-search"],
+      "publicNames": ["GlobalSearchRequest", "Search"],
+      "tests": [
+        "host/test/combined-search.test.mjs",
+        "host/test/global-search.test.mjs",
+        "sdk/test/integration/global-search.mjs"
+      ]
+    },
+    "B11": {
+      "title": "Property management",
+      "features": ["property-layout"],
+      "publicNames": ["PropertyLayout"],
+      "tests": ["host/test/property-layout.test.mjs"]
+    },
+    "B12": {
+      "title": "Document readiness",
+      "features": ["document-catalog"],
+      "publicNames": ["NoteCatalogPage"],
+      "tests": ["host/test/doc-catalog.test.mjs"]
+    },
+    "C01": {
+      "title": "Native block creation",
+      "features": ["native-blocks", "native-embeds"],
+      "publicNames": ["NativePageBlock", "NativeEmbeds"],
+      "tests": [
+        "host/test/native-blocks.test.mjs",
+        "host/test/native-embeds.test.mjs",
+        "sdk/test/integration/native-blocks.mjs",
+        "sdk/test/integration/native-embeds.mjs"
+      ]
+    },
+    "C02": {
+      "title": "Native inline objects",
+      "features": ["inline-objects"],
+      "publicNames": ["InlineObjects"],
+      "tests": [
+        "host/test/inline-objects.test.mjs",
+        "sdk/test/integration/inline-objects.mjs"
+      ]
+    },
+    "C03": {
+      "title": "Rich formatting",
+      "features": ["rich-formatting"],
+      "publicNames": ["RichRun"],
+      "tests": [
+        "host/test/inline-objects.test.mjs",
+        "sdk/test/integration/rich-text.mjs"
+      ]
+    },
+    "C04": {
+      "title": "Tables",
+      "features": ["rich-tables"],
+      "publicNames": ["RichTables"],
+      "tests": [
+        "host/test/rich-tables.test.mjs",
+        "sdk/test/integration/rich-tables.mjs"
+      ]
+    },
+    "C05": {
+      "title": "Editor suggestions",
+      "features": ["editor-suggestions"],
+      "publicNames": ["EditorSuggestionGroup"],
+      "tests": [
+        "host/test/editor-suggestions.test.mjs",
+        "sdk/test/integration/editor-suggestions.mjs"
+      ]
+    },
+    "C06": {
+      "title": "Editing contexts",
+      "features": ["editing-contexts"],
+      "publicNames": ["EditingContextOptions"],
+      "tests": [
+        "host/test/editing-contexts.test.mjs",
+        "sdk/test/integration/editing-contexts.mjs"
+      ]
+    },
+    "C07": {
+      "title": "Built-in blocks",
+      "features": ["native-block-extras"],
+      "publicNames": ["NativeBlockExtra"],
+      "tests": [
+        "host/test/native-block-extras.test.mjs",
+        "sdk/test/integration/native-block-extras.mjs"
+      ]
+    },
+    "C08": {
+      "title": "Editor lifecycle",
+      "features": ["editor-lifecycle"],
+      "publicNames": ["Editor.watchInstances"],
+      "tests": [
+        "host/test/editor-instances.test.mjs",
+        "sdk/test/integration/editor-instances.mjs"
+      ]
+    },
+    "C09": {
+      "title": "Native block actions",
+      "features": ["native-block-actions"],
+      "publicNames": ["BlockActions"],
+      "tests": [
+        "host/test/block-actions.test.mjs",
+        "sdk/test/integration/block-actions.mjs"
+      ]
+    },
+    "C10": {
+      "title": "Whiteboard element coverage",
+      "features": ["native-canvas-elements"],
+      "publicNames": ["CanvasContent"],
+      "tests": [
+        "host/test/canvas-elements.test.mjs",
+        "sdk/test/integration/canvas-elements.mjs"
+      ]
+    },
+    "C11": {
+      "title": "Whiteboard tools",
+      "features": ["canvas-actions"],
+      "publicNames": ["CanvasActions"],
+      "tests": [
+        "host/test/canvas-actions.test.mjs",
+        "sdk/test/integration/canvas-actions.mjs"
+      ]
+    },
+    "C12": {
+      "title": "PDF interaction",
+      "features": ["pdf-interaction"],
+      "publicNames": ["PDFInteraction"],
+      "tests": ["host/test/pdf.test.mjs", "sdk/test/integration/pdf.mjs"]
+    },
+    "C13": {
+      "title": "Attachment actions",
+      "features": ["attachment-actions"],
+      "publicNames": ["Attachments"],
+      "tests": [
+        "host/test/attachments.test.mjs",
+        "sdk/test/integration/attachments.mjs"
+      ]
+    },
+    "C14": {
+      "title": "Import and export",
+      "features": ["native-transfer"],
+      "publicNames": ["NativeTransfer"],
+      "tests": [
+        "host/test/native-transfer.test.mjs",
+        "sdk/test/integration/native-transfer.mjs"
+      ]
+    },
+    "C15": {
+      "title": "Clipboard fidelity",
+      "features": ["clipboard-transfer"],
+      "publicNames": ["ClipboardTransfer"],
+      "tests": [
+        "host/test/clipboard-transfer.test.mjs",
+        "sdk/test/integration/clipboard-transfer.mjs"
+      ]
+    },
+    "D01": {
+      "title": "Saved view configuration",
+      "features": ["saved-database-views"],
+      "publicNames": ["SavedDatabaseViews"],
+      "tests": [
+        "host/test/database-settings.test.mjs",
+        "sdk/test/integration/database-settings.mjs"
+      ]
+    },
+    "D02": {
+      "title": "Filters",
+      "features": ["database-filters"],
+      "publicNames": ["DatabaseFilterGroup"],
+      "tests": [
+        "host/test/database-settings.test.mjs",
+        "sdk/test/integration/database-settings.mjs"
+      ]
+    },
+    "D03": {
+      "title": "Sorting",
+      "features": ["database-sorting"],
+      "publicNames": ["DatabaseSortKey"],
+      "tests": [
+        "host/test/database-settings.test.mjs",
+        "sdk/test/integration/database-settings.mjs"
+      ]
+    },
+    "D04": {
+      "title": "Grouping",
+      "features": ["database-grouping"],
+      "publicNames": ["DatabaseGrouping"],
+      "tests": [
+        "host/test/database-settings.test.mjs",
+        "sdk/test/integration/database-settings.mjs"
+      ]
+    },
+    "D05": {
+      "title": "Layout",
+      "features": ["database-layout"],
+      "publicNames": ["DatabaseLayout"],
+      "tests": [
+        "host/test/database-settings.test.mjs",
+        "sdk/test/integration/database-settings.mjs"
+      ]
+    },
+    "D06": {
+      "title": "Row interaction",
+      "features": ["database-interaction"],
+      "publicNames": ["DatabaseInteraction"],
+      "tests": [
+        "host/test/database-interaction.test.mjs",
+        "sdk/test/integration/database-interaction.mjs"
+      ]
+    },
+    "D07": {
+      "title": "Cell fidelity",
+      "features": ["database-cells"],
+      "publicNames": ["DatabaseCells"],
+      "tests": [
+        "host/test/database-cells.test.mjs",
+        "sdk/test/integration/database-cells.mjs"
+      ]
+    },
+    "D08": {
+      "title": "Database changes",
+      "features": ["database-changes"],
+      "publicNames": ["DatabaseChanges.onDidChangeDetails"],
+      "tests": [
+        "host/test/database-changes.test.mjs",
+        "sdk/test/integration/database-changes.mjs"
+      ]
+    },
+    "D09": {
+      "title": "Row and cell menus",
+      "features": ["database-actions"],
+      "publicNames": ["DatabaseActions"],
+      "tests": [
+        "host/test/database-actions.test.mjs",
+        "sdk/test/integration/database-actions.mjs"
+      ]
+    },
+    "D10": {
+      "title": "Database discovery",
+      "features": ["database-discovery"],
+      "publicNames": ["DatabaseDiscovery"],
+      "tests": [
+        "host/test/database-discovery.test.mjs",
+        "sdk/test/integration/database-discovery.mjs"
+      ]
+    },
+    "E01": {
+      "title": "Workbench navigation",
+      "features": ["workbench-navigation"],
+      "publicNames": ["WorkbenchNavigation"],
+      "tests": [
+        "host/test/workbench-navigation.test.mjs",
+        "sdk/test/integration/workbench-navigation.mjs"
+      ]
+    },
+    "E02": {
+      "title": "Tabs and panes",
+      "features": ["workbench-layout"],
+      "publicNames": ["WorkbenchLayouts"],
+      "tests": [
+        "host/test/workbench-layout.test.mjs",
+        "sdk/test/integration/workbench-layout.mjs"
+      ]
+    },
+    "E03": {
+      "title": "Sidebar tree",
+      "features": ["sidebar-tree"],
+      "publicNames": ["SidebarTrees"],
+      "tests": [
+        "host/test/sidebar-tree-access.test.mjs",
+        "host/test/sidebar-tree.test.mjs",
+        "sdk/test/integration/sidebar-tree.mjs"
+      ]
+    },
+    "E04": {
+      "title": "All Docs",
+      "features": ["all-docs"],
+      "publicNames": ["AllDocs"],
+      "tests": [
+        "host/test/all-docs.test.mjs",
+        "sdk/test/integration/all-docs.mjs"
+      ]
+    },
+    "E05": {
+      "title": "Document header",
+      "features": ["document-header"],
+      "publicNames": ["DocumentHeader"],
+      "tests": [
+        "host/test/document-header.test.mjs",
+        "sdk/test/integration/document-header.mjs"
+      ]
+    },
+    "E06": {
+      "title": "Context menus",
+      "features": ["context-menus"],
+      "publicNames": ["ContextMenus"],
+      "tests": [
+        "host/test/context-menus.test.mjs",
+        "sdk/test/integration/context-menus.mjs"
+      ]
+    },
+    "E07": {
+      "title": "Native commands",
+      "features": ["native-commands"],
+      "publicNames": ["NativeCommands"],
+      "tests": [
+        "host/test/native-commands.test.mjs",
+        "sdk/test/integration/native-commands.mjs"
+      ]
+    },
+    "E08": {
+      "title": "Settings",
+      "features": ["settings-pages"],
+      "publicNames": ["SettingsSection"],
+      "tests": [
+        "host/test/settings-navigation.test.mjs",
+        "sdk/test/integration/settings-pages.mjs"
+      ]
+    },
+    "E09": {
+      "title": "Previews",
+      "features": ["native-previews"],
+      "publicNames": ["NativePreviews"],
+      "tests": [
+        "host/test/native-previews.test.mjs",
+        "sdk/test/integration/native-previews.mjs"
+      ]
+    },
+    "E10": {
+      "title": "Mobile integration",
+      "features": ["mobile-actions"],
+      "publicNames": ["MobileActions"],
+      "tests": [
+        "host/test/mobile-actions.test.mjs",
+        "sdk/test/integration/mobile-actions.mjs"
+      ]
+    },
+    "E11": {
+      "title": "Accessibility and appearance",
+      "features": ["accessibility"],
+      "publicNames": ["AccessibilityUI"],
+      "tests": [
+        "host/test/accessibility.test.mjs",
+        "sdk/test/integration/accessibility.mjs"
+      ]
+    },
+    "F01": {
+      "title": "Workspace lifecycle",
+      "features": ["workspace-lifecycle"],
+      "publicNames": ["WorkspaceLifecycle"],
+      "tests": [
+        "host/test/workspace-lifecycle.test.mjs",
+        "sdk/test/integration/workspace-lifecycle.mjs"
+      ]
+    },
+    "F02": {
+      "title": "Workspace profile",
+      "features": ["workspace-profile"],
+      "publicNames": ["WorkspaceProfiles"],
+      "tests": [
+        "host/test/workspace-profile.test.mjs",
+        "sdk/test/integration/workspace-profile.mjs"
+      ]
+    },
+    "F03": {
+      "title": "Sync diagnostics",
+      "features": ["sync-diagnostics"],
+      "publicNames": ["SyncDiagnostics"],
+      "tests": [
+        "host/test/sync-diagnostics.test.mjs",
+        "sdk/test/integration/sync-diagnostics.mjs"
+      ]
+    },
+    "F04": {
+      "title": "Storage and quotas",
+      "features": ["workspace-limits"],
+      "publicNames": ["WorkspaceLimits"],
+      "tests": [
+        "host/test/workspace-profile.test.mjs",
+        "sdk/test/integration/workspace-profile.mjs"
+      ]
+    },
+    "F05": {
+      "title": "Backup and recovery",
+      "features": ["desktop-backups"],
+      "publicNames": ["DesktopBackups"],
+      "tests": [
+        "host/test/desktop-backups.test.mjs",
+        "sdk/test/integration/desktop-backups.mjs"
+      ]
+    },
+    "F06": {
+      "title": "Calendar",
+      "features": ["calendar"],
+      "publicNames": ["Calendar"],
+      "tests": [
+        "host/test/calendar.test.mjs",
+        "sdk/test/integration/calendar.mjs"
+      ]
+    },
+    "F07": {
+      "title": "Existing integrations",
+      "features": ["integrations"],
+      "publicNames": ["Integrations"],
+      "tests": [
+        "host/test/integrations-review.test.mjs",
+        "host/test/integrations.test.mjs",
+        "sdk/test/integration/integrations.mjs"
+      ]
+    },
+    "F08": {
+      "title": "Desktop shortcuts",
+      "features": ["system-shortcuts"],
+      "publicNames": ["SystemShortcuts"],
+      "tests": [
+        "host/test/system-shortcuts.test.mjs",
+        "sdk/test/integration/system-shortcuts.mjs"
+      ]
+    },
+    "F09": {
+      "title": "Native desktop and mobile actions",
+      "features": ["native-actions"],
+      "publicNames": ["NativeActions"],
+      "tests": [
+        "host/test/native-actions.test.mjs",
+        "sdk/test/integration/native-actions.mjs"
+      ]
+    },
+    "F10": {
+      "title": "Files",
+      "features": ["directories"],
+      "publicNames": ["DirectoryAccess"],
+      "tests": [
+        "host/test/directories.test.mjs",
+        "sdk/test/integration/directories.mjs"
+      ]
+    },
+    "F11": {
+      "title": "AI conversations",
+      "features": ["ai-conversations"],
+      "publicNames": ["AIConversations"],
+      "tests": [
+        "host/test/ai-conversations.test.mjs",
+        "sdk/test/integration/ai-conversations.mjs"
+      ]
+    },
+    "F12": {
+      "title": "AI interface",
+      "features": ["ai-interface"],
+      "publicNames": ["AIInterface"],
+      "tests": [
+        "host/test/ai-interface.test.mjs",
+        "sdk/test/integration/ai-interface.mjs"
+      ]
+    },
+    "G01": {
+      "title": "Typed properties",
+      "features": ["typed-properties"],
+      "publicNames": ["TypedPropertyDefinition"],
+      "tests": [
+        "host/test/typed-properties.test.mjs",
+        "sdk/test/integration/typed-properties.mjs"
+      ]
+    },
+    "G02": {
+      "title": "Typed relationships",
+      "features": ["record-relationships"],
+      "publicNames": ["RecordRelationships"],
+      "tests": [
+        "host/test/record-relationships.test.mjs",
+        "sdk/test/integration/record-relationships.mjs"
+      ]
+    },
+    "G03": {
+      "title": "Hierarchy operations",
+      "features": ["record-hierarchy"],
+      "publicNames": ["RecordHierarchy"],
+      "tests": [
+        "host/test/record-hierarchy.test.mjs",
+        "sdk/test/integration/record-hierarchy.mjs"
+      ]
+    },
+    "G04": {
+      "title": "Structured queries",
+      "features": ["record-query"],
+      "publicNames": ["RecordQuery"],
+      "tests": [
+        "host/test/structured-records.test.mjs",
+        "sdk/test/integration/record-query.mjs"
+      ]
+    },
+    "G05": {
+      "title": "Aggregations",
+      "features": ["record-query"],
+      "publicNames": ["RecordMeasures"],
+      "tests": [
+        "host/test/structured-records.test.mjs",
+        "sdk/test/integration/record-query.mjs"
+      ]
+    },
+    "G06": {
+      "title": "Schema validation (expanded)",
+      "features": ["record-rules", "record-references"],
+      "publicNames": ["RecordRule", "RecordField"],
+      "tests": [
+        "host/test/structured-records.test.mjs",
+        "sdk/test/integration/record-rules.mjs"
+      ]
+    },
+    "G07": {
+      "title": "Stable identifiers",
+      "features": ["structured-records"],
+      "publicNames": ["RecordData"],
+      "tests": [
+        "host/test/structured-records.test.mjs",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "G08": {
+      "title": "Bulk changes",
+      "features": ["record-bulk"],
+      "publicNames": ["RecordBulk"],
+      "tests": [
+        "host/test/record-bulk.test.mjs",
+        "sdk/test/integration/record-bulk.mjs"
+      ]
+    },
+    "G09": {
+      "title": "Schema evolution",
+      "features": ["record-migrations"],
+      "publicNames": ["RecordMigrations"],
+      "tests": [
+        "host/test/record-migrations.test.mjs",
+        "sdk/test/integration/record-migrations.mjs"
+      ]
+    },
+    "G10": {
+      "title": "Reusable saved views",
+      "features": ["record-views"],
+      "publicNames": ["RecordViews"],
+      "tests": [
+        "host/test/record-views.test.mjs",
+        "sdk/test/integration/record-views.mjs"
+      ]
+    },
+    "G11": {
+      "title": "Persistent anchors",
+      "features": ["persistent-anchors"],
+      "publicNames": ["PersistentAnchors"],
+      "tests": [
+        "host/test/anchors.test.mjs",
+        "sdk/test/integration/anchors.mjs"
+      ]
+    },
+    "G12": {
+      "title": "Portable records",
+      "features": ["record-archives"],
+      "publicNames": ["RecordArchives"],
+      "tests": [
+        "host/test/record-archives.test.mjs",
+        "host/test/record-files.test.mjs",
+        "sdk/test/integration/record-archives.mjs"
+      ]
+    },
+    "G13": {
+      "title": "Server-backed structured records (added)",
+      "features": ["structured-records", "record-drafts", "record-removal"],
+      "publicNames": ["RecordDrafts", "StructuredRecords"],
+      "tests": [
+        "host/test/record-drafts.test.mjs",
+        "host/test/record-remove.test.mjs",
+        "host/test/structured-records.test.mjs",
+        "sdk/test/integration/record-drafts.mjs",
+        "sdk/test/integration/record-remove.mjs",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "G14": {
+      "title": "Atomic transactions across records (added)",
+      "features": ["record-transactions"],
+      "publicNames": ["RecordTransactions"],
+      "tests": [
+        "host/test/record-bulk.test.mjs",
+        "host/test/record-drafts.test.mjs",
+        "sdk/test/integration/record-commit.mjs"
+      ]
+    },
+    "H01": {
+      "title": "Replayable change history",
+      "features": ["record-history"],
+      "publicNames": ["RecordEvent"],
+      "tests": [
+        "host/test/record-history.test.mjs",
+        "sdk/test/integration/record-history.mjs"
+      ]
+    },
+    "H02": {
+      "title": "Change subscriptions",
+      "features": ["record-subscriptions", "record-delivery"],
+      "publicNames": ["RecordHistory.subscribe", "RecordDelivery"],
+      "tests": [
+        "host/test/record-delivery.test.mjs",
+        "host/test/record-history.test.mjs",
+        "sdk/test/integration/record-delivery.mjs",
+        "sdk/test/integration/record-history.mjs"
+      ]
+    },
+    "H03": {
+      "title": "Durable schedules (expanded)",
+      "features": ["record-jobs"],
+      "publicNames": ["RecordJobs.schedule"],
+      "tests": [
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "H04": {
+      "title": "Durable job queue (expanded)",
+      "features": ["record-jobs"],
+      "publicNames": ["RecordJobRun"],
+      "tests": [
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "H05": {
+      "title": "Cross-device coordination (expanded)",
+      "features": ["record-jobs"],
+      "publicNames": ["RecordJobAttempt"],
+      "tests": [
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "H06": {
+      "title": "Incoming webhooks (expanded)",
+      "features": ["record-connections"],
+      "publicNames": ["RecordConnectionReceipt"],
+      "tests": [
+        "host/test/record-connections.test.mjs",
+        "sdk/test/integration/record-connections.mjs"
+      ]
+    },
+    "H07": {
+      "title": "Outgoing events (expanded)",
+      "features": ["record-delivery"],
+      "publicNames": ["RecordDeliveryReceipt"],
+      "tests": [
+        "host/test/record-connections.test.mjs",
+        "host/test/record-delivery.test.mjs",
+        "sdk/test/integration/record-delivery.mjs"
+      ]
+    },
+    "H08": {
+      "title": "Managed connections (expanded)",
+      "features": ["record-connections"],
+      "publicNames": ["RecordConnections"],
+      "tests": [
+        "host/test/record-connections.test.mjs",
+        "sdk/test/integration/record-connections.mjs"
+      ]
+    },
+    "H09": {
+      "title": "Action registration (expanded)",
+      "features": ["record-jobs"],
+      "publicNames": ["RecordJobAction"],
+      "tests": [
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "H10": {
+      "title": "Trusted confirmation (expanded)",
+      "features": ["record-approvals"],
+      "publicNames": ["RecordApprovals"],
+      "tests": [
+        "host/test/permanent-deletion.test.mjs",
+        "host/test/record-approvals.test.mjs",
+        "sdk/test/integration/record-approvals.mjs"
+      ]
+    },
+    "H11": {
+      "title": "Notification delivery",
+      "features": ["record-notifications", "record-delivery"],
+      "publicNames": ["RecordDeliveryChannel"],
+      "tests": [
+        "host/test/delivery-native.test.mjs",
+        "host/test/record-delivery.test.mjs",
+        "sdk/test/integration/record-delivery.mjs",
+        "sdk/test/integration/record-notices.mjs"
+      ]
+    },
+    "H12": {
+      "title": "Synchronization checkpoints",
+      "features": ["record-sync"],
+      "publicNames": ["RecordSync"],
+      "tests": [
+        "host/test/record-sync.test.mjs",
+        "sdk/test/integration/record-sync.mjs"
+      ]
+    },
+    "H13": {
+      "title": "Controlled external submissions (added)",
+      "features": ["record-submissions"],
+      "publicNames": ["RecordSubmissions"],
+      "tests": [
+        "host/test/record-submissions.test.mjs",
+        "sdk/test/integration/record-submissions.mjs"
+      ]
+    },
+    "J01": {
+      "title": "Narrow data grants (expanded)",
+      "features": ["scoped-notes", "record-access"],
+      "publicNames": ["ScopedNotes"],
+      "tests": [
+        "host/test/record-revocation.test.mjs",
+        "host/test/scoped-notes.test.mjs",
+        "sdk/test/integration/scoped-notes.mjs",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "J02": {
+      "title": "Enforced access (expanded)",
+      "features": ["record-access"],
+      "publicNames": ["RecordAccess"],
+      "tests": [
+        "host/test/record-revocation.test.mjs",
+        "host/test/structured-records.test.mjs",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "J03": {
+      "title": "Isolated execution",
+      "features": ["isolated-execution"],
+      "publicNames": ["IsolatedProgram"],
+      "tests": [
+        "host/test/isolated.test.mjs",
+        "sdk/test/integration/isolated.mjs"
+      ]
+    },
+    "J04": {
+      "title": "Access audit",
+      "features": ["access-audit"],
+      "publicNames": [],
+      "tests": [
+        "host/test/access-audit.test.mjs",
+        "sdk/test/integration/access-audit.mjs"
+      ]
+    },
+    "J05": {
+      "title": "Cross-workspace access",
+      "features": ["cross-workspace-notes"],
+      "publicNames": ["CrossWorkspaceNotes"],
+      "tests": [
+        "host/test/cross-workspace-notes.test.mjs",
+        "sdk/test/integration/cross-workspace-notes.mjs"
+      ]
+    },
+    "J06": {
+      "title": "Workspace policies",
+      "features": ["workspace-extension-policy"],
+      "publicNames": [],
+      "tests": [
+        "host/test/workspace-extension-policy.test.mjs",
+        "sdk/test/integration/workspace-extension-policy.mjs"
+      ]
+    },
+    "J07": {
+      "title": "Compatibility and recovery",
+      "features": ["capability-compatibility"],
+      "publicNames": ["FeatureCompatibility"],
+      "tests": [
+        "host/test/feature-compatibility-content.test.mjs",
+        "host/test/feature-compatibility.test.mjs",
+        "sdk/test/integration/compatibility.mjs"
+      ]
+    },
+    "J08": {
+      "title": "Data portability",
+      "features": ["storage-archives", "record-archives"],
+      "publicNames": ["StorageArchives", "RecordArchives"],
+      "tests": [
+        "host/test/record-archives.test.mjs",
+        "host/test/storage-archives.test.mjs",
+        "sdk/test/integration/record-archives.mjs",
+        "sdk/test/integration/storage-archives.mjs"
+      ]
+    },
+    "J09": {
+      "title": "Shared UI controls",
+      "features": ["shared-controls"],
+      "publicNames": ["SharedControls"],
+      "tests": [
+        "host/test/shared-controls.test.mjs",
+        "sdk/test/integration/shared-controls.mjs"
+      ]
+    },
+    "J10": {
+      "title": "AI controls",
+      "features": ["ai-controls"],
+      "publicNames": ["AIControls"],
+      "tests": [
+        "host/test/ai-controls.test.mjs",
+        "sdk/test/integration/ai-controls.mjs"
+      ]
+    },
+    "J11": {
+      "title": "Runtime diagnostics",
+      "features": ["runtime-diagnostics"],
+      "publicNames": ["Diagnostics"],
+      "tests": [
+        "host/test/runtime-diagnostics.test.mjs",
+        "sdk/test/integration/runtime-diagnostics.mjs"
+      ]
+    },
+    "J12": {
+      "title": "Testing support",
+      "features": [],
+      "publicNames": ["TestWorkspace", "createTimeline"],
+      "tests": [
+        "sdk/test/integration/kit-scenarios.mjs",
+        "sdk/test/scenarios.test.mjs"
+      ]
+    },
+    "X01": {
+      "title": "Scoped atomic counters",
+      "features": ["record-counters"],
+      "publicNames": ["RecordData.counters"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-scope-cases.ts",
+        "host/test/structured-records.test.mjs",
+        "sdk/test/fixtures/record-scopes.ts",
+        "sdk/test/integration/record-scope-restore.mjs",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "X02": {
+      "title": "Dynamic access scopes",
+      "features": ["record-scopes"],
+      "publicNames": ["RecordAccessScope"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-scope-cases.ts",
+        "host/test/structured-records.test.mjs",
+        "sdk/test/fixtures/record-scopes.ts",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "X03": {
+      "title": "Permission inheritance",
+      "features": ["record-inheritance"],
+      "publicNames": ["RecordType.scope"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-scope-cases.ts",
+        "fork/packages/backend/server/src/core/extensions/record-hierarchy.ts",
+        "host/test/record-hierarchy.test.mjs",
+        "sdk/test/fixtures/record-scopes.ts",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "X04": {
+      "title": "Runtime validation policies",
+      "features": ["record-runtime-checks"],
+      "publicNames": ["ScopedPolicy"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-runtime-cases.ts",
+        "host/test/structured-records.test.mjs",
+        "sdk/test/fixtures/record-scopes.ts",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "X05": {
+      "title": "Runtime transition policies",
+      "features": ["record-transitions"],
+      "publicNames": ["TransitionTarget"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-runtime-cases.ts",
+        "host/test/structured-records.test.mjs",
+        "sdk/test/fixtures/record-scopes.ts",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "X06": {
+      "title": "Mandatory approval guards",
+      "features": ["record-guards"],
+      "publicNames": ["RuntimeRule"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-runtime-cases.ts",
+        "fork/packages/backend/server/src/core/extensions/record-rule-checks.ts",
+        "host/test/record-approvals.test.mjs",
+        "sdk/test/fixtures/record-scopes.ts",
+        "sdk/test/integration/record-approvals.mjs",
+        "sdk/test/integration/structured-records.mjs"
+      ]
+    },
+    "X07": {
+      "title": "Durable event triggers",
+      "features": ["record-triggers"],
+      "publicNames": ["RecordJobTrigger"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-worker-plans.ts",
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/fixtures/record-jobs.ts",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "X08": {
+      "title": "Conditional action execution",
+      "features": ["record-conditions"],
+      "publicNames": ["RecordJobCondition"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-worker-plans.ts",
+        "fork/packages/backend/server/src/core/extensions/record-job-input.ts",
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/fixtures/record-jobs.ts",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "X09": {
+      "title": "Advanced recurrence",
+      "features": ["record-recurrence"],
+      "publicNames": ["RecordJobCalendar"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-worker-plans.ts",
+        "fork/packages/backend/server/src/core/extensions/__tests__/record-worker-time.spec.ts",
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/fixtures/record-jobs.ts",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "X10": {
+      "title": "Dynamic notification recipients",
+      "features": ["record-recipients"],
+      "publicNames": ["RecordRecipientSelector"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-delivery-cases.ts",
+        "fork/packages/backend/server/src/core/extensions/record-delivery-worker.ts",
+        "host/test/record-delivery.test.mjs",
+        "sdk/test/fixtures/record-delivery.ts",
+        "sdk/test/integration/record-delivery.mjs"
+      ]
+    },
+    "X11": {
+      "title": "Background push delivery",
+      "features": ["record-push"],
+      "publicNames": ["RecordPushStatus"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-delivery-cases.ts",
+        "fork/packages/backend/server/src/core/extensions/record-push-script.ts",
+        "host/test/record-delivery.test.mjs",
+        "sdk/test/fixtures/record-delivery.ts",
+        "sdk/test/integration/record-delivery.mjs",
+        "sdk/test/integration/record-push-worker.mjs"
+      ]
+    },
+    "X12": {
+      "title": "Configurable webhook adapters",
+      "features": ["record-adapters"],
+      "publicNames": ["RecordConnectionProfile.mapped"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-connection-cases.ts",
+        "host/test/record-connections.test.mjs",
+        "sdk/test/fixtures/record-connections.ts",
+        "sdk/test/integration/record-connections.mjs"
+      ]
+    },
+    "X13": {
+      "title": "Bidirectional synchronization",
+      "features": ["record-reconciliation"],
+      "publicNames": ["RecordConnections.reconcile"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-connection-cases.ts",
+        "host/test/record-connections.test.mjs",
+        "sdk/test/fixtures/record-connections.ts",
+        "sdk/test/integration/record-connections.mjs"
+      ]
+    },
+    "X14": {
+      "title": "Nested query expressions",
+      "features": ["record-expressions"],
+      "publicNames": ["RecordExpression"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-query-cases.ts",
+        "host/test/record-expressions.test.mjs",
+        "sdk/test/fixtures/record-expressions.ts",
+        "sdk/test/integration/record-expressions.mjs"
+      ]
+    },
+    "X15": {
+      "title": "Relationship queries",
+      "features": ["record-paths"],
+      "publicNames": ["RecordPath"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-query-cases.ts",
+        "host/test/record-expressions.test.mjs",
+        "sdk/test/fixtures/record-expressions.ts",
+        "sdk/test/integration/record-expressions.mjs"
+      ]
+    },
+    "X16": {
+      "title": "Multi-dimensional aggregation",
+      "features": ["record-groups"],
+      "publicNames": ["RecordDimension"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-query-cases.ts",
+        "host/test/record-expressions.test.mjs",
+        "sdk/test/fixtures/record-expressions.ts",
+        "sdk/test/integration/record-expressions.mjs"
+      ]
+    },
+    "X17": {
+      "title": "Configurable quotas",
+      "features": ["record-quotas"],
+      "publicNames": ["RecordQuota"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-quota-cases.ts",
+        "host/test/record-offline.test.mjs",
+        "sdk/test/fixtures/record-offline.ts",
+        "sdk/test/integration/record-offline.mjs"
+      ]
+    },
+    "X19": {
+      "title": "Mixed atomic transactions",
+      "features": ["record-mixed-transactions"],
+      "publicNames": ["TransactionRelationship"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-mixed-cases.ts",
+        "fork/packages/backend/server/src/core/extensions/record-transaction-constraints.ts",
+        "host/test/record-bulk.test.mjs",
+        "sdk/test/fixtures/record-commit.ts",
+        "sdk/test/integration/record-commit.mjs"
+      ]
+    },
+    "X18": {
+      "title": "Historical queries and aggregation",
+      "features": ["record-as-of"],
+      "publicNames": ["RecordSnapshot"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-query-cases.ts",
+        "host/test/record-expressions.test.mjs",
+        "sdk/test/fixtures/record-expressions.ts",
+        "sdk/test/integration/record-expressions.mjs"
+      ]
+    },
+    "X20": {
+      "title": "Offline shared records",
+      "features": ["record-offline"],
+      "publicNames": ["RecordCache"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-quota-cases.ts",
+        "host/test/record-offline.test.mjs",
+        "sdk/test/fixtures/record-offline.ts",
+        "sdk/test/integration/record-offline.mjs"
+      ]
+    },
+    "X21": {
+      "title": "Resumable background operations",
+      "features": ["record-batches"],
+      "publicNames": ["RecordJobBatch"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-worker-plans.ts",
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/fixtures/record-jobs.ts",
+        "sdk/test/integration/record-jobs.mjs"
+      ]
+    },
+    "X22": {
+      "title": "Persistent submission endpoints",
+      "features": ["persistent-submissions"],
+      "publicNames": ["SubmissionEndpoint.persistent"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-persistent-submissions.ts",
+        "fork/packages/backend/server/src/core/extensions/__tests__/record-submissions.spec.ts",
+        "host/test/record-submissions.test.mjs",
+        "sdk/test/fixtures/persistent-submissions.ts",
+        "sdk/test/integration/persistent-submissions.mjs"
+      ]
+    },
+    "Y01": {
+      "title": "Delegated scope administration",
+      "features": ["record-delegates"],
+      "publicNames": ["RecordScopeDelegate"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-scope-administration.ts",
+        "host/test/record-scope-administration.test.mjs",
+        "sdk/test/fixtures/record-scope-followup.ts"
+      ]
+    },
+    "Y02": {
+      "title": "Runtime choice values",
+      "features": ["record-choices"],
+      "publicNames": ["RecordChoiceOption"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-scope-administration.ts",
+        "host/test/record-scope-administration.test.mjs",
+        "sdk/test/fixtures/record-scope-followup.ts"
+      ]
+    },
+    "Y03": {
+      "title": "Expanded approval guards",
+      "features": ["record-expanded-guards"],
+      "publicNames": ["RecordApprovalDraft"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-expanded-approvals.ts",
+        "host/test/record-approvals.test.mjs",
+        "sdk/test/fixtures/record-review-followup.ts"
+      ]
+    },
+    "Y04": {
+      "title": "Controlled automation chaining",
+      "features": ["record-job-chains"],
+      "publicNames": ["RecordJobs.cancelChain"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-chain-cases.ts",
+        "host/test/record-jobs.test.mjs",
+        "sdk/test/fixtures/record-review-followup.ts"
+      ]
+    },
+    "Y05": {
+      "title": "Configurable history retention",
+      "features": ["record-retention"],
+      "publicNames": ["RecordQuota.historyDays"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-retention-cases.ts",
+        "host/test/record-capacity.test.mjs",
+        "sdk/test/fixtures/record-review-followup.ts"
+      ]
+    },
+    "Y06": {
+      "title": "Scope and membership limits",
+      "features": ["record-scope-limits"],
+      "publicNames": ["RecordQuota.bindingsPerScope"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-scope-administration.ts",
+        "host/test/record-scope-administration.test.mjs",
+        "sdk/test/fixtures/record-scope-followup.ts"
+      ]
+    },
+    "Y07": {
+      "title": "Persistent offline access",
+      "features": ["record-persistent-cache"],
+      "publicNames": ["StructuredRecords.cacheSupport"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-client-cases.ts",
+        "host/test/record-persistent-cache.test.mjs",
+        "sdk/test/fixtures/record-offline.ts"
+      ]
+    },
+    "Y08": {
+      "title": "Counter visibility",
+      "features": ["record-counter-visibility"],
+      "publicNames": ["RecordScopeSettings.counterReaders"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-scope-administration.ts",
+        "host/test/record-scope-administration.test.mjs",
+        "sdk/test/fixtures/record-scope-followup.ts"
+      ]
+    },
+    "Y09": {
+      "title": "Record storage",
+      "features": ["record-capacity"],
+      "publicNames": ["RecordQuota.rowBytes"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-capacity-cases.ts",
+        "host/test/record-capacity.test.mjs",
+        "sdk/test/fixtures/record-review-followup.ts"
+      ]
+    },
+    "Y10": {
+      "title": "Selective authorization invalidation",
+      "features": ["record-selective-authorization"],
+      "publicNames": ["RecordConnectionScope.recordScope"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-authorization-cases.ts",
+        "host/test/record-connections.test.mjs",
+        "sdk/test/fixtures/record-review-followup.ts"
+      ]
+    },
+    "Y11": {
+      "title": "Scheduling capacity",
+      "features": ["record-schedule-capacity"],
+      "publicNames": ["RecordQuota.schedules"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-capacity-cases.ts",
+        "host/test/record-capacity.test.mjs",
+        "sdk/test/fixtures/record-review-followup.ts"
+      ]
+    },
+    "Y12": {
+      "title": "Native background push",
+      "features": ["record-native-push"],
+      "publicNames": ["RecordPushStatus.native"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-native-push-cases.ts",
+        "host/test/record-native-push.test.mjs",
+        "sdk/test/fixtures/record-delivery.ts"
+      ]
+    },
+    "Y13": {
+      "title": "Attachment limits",
+      "features": ["record-file-limits"],
+      "publicNames": ["RecordQuota.fileSize"],
+      "tests": [
+        "fork/packages/backend/server/src/__tests__/sync/record-capacity-cases.ts",
+        "host/test/record-capacity.test.mjs",
+        "sdk/test/fixtures/record-review-followup.ts"
+      ]
+    }
+  }
+}
