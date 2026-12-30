@@ -13,8 +13,8 @@ interface AppConfig {
 }
 
 const config: CapacitorConfig & AppConfig = {
-  appId: 'app.affine.pro',
-  appName: 'AFFiNE',
+  appId: 'ir.abnoos.betteraffine',
+  appName: 'BetterAFFiNE',
   webDir: 'dist',
   affineVersion: packageJson.version,
   ios: {

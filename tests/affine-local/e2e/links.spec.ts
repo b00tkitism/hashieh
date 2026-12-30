@@ -396,16 +396,27 @@ test('@ popover should show today menu item', async ({ page }) => {
   ).toBeVisible();
 });
 
-test('@ popover with input=tmr', async ({ page }) => {
+async function openJournalSuggestions(page: Page, query: string) {
   await page.keyboard.press('Enter');
   await waitForEmptyEditor(page);
   await page.keyboard.press('@');
-  await page.keyboard.type('tmr');
-  await expect(page.locator('.linked-doc-popover')).toBeVisible();
-  const tomorrowMenuItem = page
-    .locator('.linked-doc-popover')
-    .getByText('Tomorrow');
+  const menu = page.locator('.linked-doc-popover');
+  await expect(menu).toBeVisible();
+  await page.keyboard.type(query);
+
+  // The initial Today entry can also contain "Dec". Wait for the full query
+  // and for search groups above Journal to stop shifting the click target.
+  await expect(menu.locator('[data-id="create:page"]')).toContainText(
+    `"${query}"`
+  );
+  await expect(menu.locator('.loading-icon')).toHaveCount(0);
+  return menu.locator('icon-button[data-id^="date-picker:"]');
+}
+
+test('@ popover with input=tmr', async ({ page }) => {
+  const tomorrowMenuItem = await openJournalSuggestions(page, 'tmr');
   await expect(tomorrowMenuItem).toBeVisible();
+  await expect(tomorrowMenuItem).toContainText('Tomorrow');
 
   const textContent = await tomorrowMenuItem.locator('span').textContent();
   await tomorrowMenuItem.click();
@@ -416,22 +427,14 @@ test('@ popover with input=tmr', async ({ page }) => {
   ).toBeVisible();
 });
 
-test('@ popover with input=dec should create a reference with a December date', async ({
+test('@ popover with input=dc should create a reference with a December date', async ({
   page,
 }) => {
-  await page.keyboard.press('Enter');
-  await waitForEmptyEditor(page);
-  await page.keyboard.press('@');
-  await page.keyboard.type('dc');
-
-  const decemberMenuItem = page.locator(
-    '.linked-doc-popover icon-button:has-text("Dec")'
-  );
+  const decemberMenuItem = await openJournalSuggestions(page, 'dc');
   await expect(decemberMenuItem).toBeVisible();
-
-  const textContent = await decemberMenuItem
-    .locator('.text-container')
-    .textContent();
+  const date = decemberMenuItem.locator('.text-container');
+  await expect(date).toHaveText(/^Dec \d{1,2}, \d{4}$/);
+  const textContent = await date.textContent();
   await decemberMenuItem.click();
 
   // a affine-reference should be created with name date
@@ -1136,11 +1139,9 @@ test('should display date as the original title of journal', async ({
 test('should add HTTP protocol into link automatically', async ({ page }) => {
   await page.keyboard.press('Enter');
 
-  await page.keyboard.type('github.com');
-  await page.keyboard.type('/');
-  await page.keyboard.type('toeverything');
-  await page.keyboard.type('/');
-  await page.keyboard.type('affine');
+  // Insert the complete URL as a single input event so '/' does not
+  // independently open a slash menu while the test types the path.
+  await page.keyboard.insertText('github.com/toeverything/affine');
 
   await page.keyboard.press('Space');
 
