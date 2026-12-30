@@ -25,17 +25,17 @@ export class TagsFilterProvider extends Service implements FilterProvider {
       }
 
       const includeDocIds$ = combineLatest(tags).pipe(
-        switchMap(tags =>
-          combineLatest(
-            tags
-              .filter(tag => tag !== undefined)
-              .map(tag => tag.pageIds$.map(ids => new Set(ids)))
+        switchMap(tags => {
+          const present = tags.filter(tag => tag !== undefined);
+          if (!present.length) return of(new Set<string>());
+          return combineLatest(
+            present.map(tag => tag.pageIds$.map(ids => new Set(ids)))
           ).pipe(
             map(pageIds =>
               pageIds.reduce((acc, curr) => acc.intersection(curr))
             )
-          )
-        )
+          );
+        })
       );
       if (method === 'include-all') {
         return includeDocIds$;
@@ -56,11 +56,13 @@ export class TagsFilterProvider extends Service implements FilterProvider {
       }
 
       const includeAnyOfDocIds$ = combineLatest(tags).pipe(
-        switchMap(tags =>
-          combineLatest(
-            tags.filter(tag => tag !== undefined).map(tag => tag.pageIds$)
-          ).pipe(map(pageIds => new Set(pageIds.flat())))
-        )
+        switchMap(tags => {
+          const present = tags.filter(tag => tag !== undefined);
+          if (!present.length) return of(new Set<string>());
+          return combineLatest(present.map(tag => tag.pageIds$)).pipe(
+            map(pageIds => new Set(pageIds.flat()))
+          );
+        })
       );
       if (method === 'include-any-of') {
         return includeAnyOfDocIds$;

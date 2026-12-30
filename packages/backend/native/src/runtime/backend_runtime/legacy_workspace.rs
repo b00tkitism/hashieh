@@ -32,7 +32,7 @@ impl LegacyWorkspace {
   }
 }
 
-pub(super) const ROOT_PARSER_VERSION: i32 = 1;
+pub(super) const ROOT_PARSER_VERSION: i32 = 2;
 
 macro_rules! root_revision_sql {
   ($workspace:literal) => {
@@ -456,12 +456,18 @@ fn project_legacy_root(doc: &ReadDoc, workspace_id: &str) -> RuntimeResult<Legac
     .map("setting")
     .and_then(|setting| setting.get("collections"))
     .and_then(array_items);
-  collect_root_collections(collections.into_iter().flatten(), &mut budget, &mut facts.collections)?;
+  collect_root_collections(
+    collections.into_iter().flatten(),
+    doc.map("affine:collection-rules"),
+    &mut budget,
+    &mut facts.collections,
+  )?;
   Ok(LegacyWorkspace { facts, aliases })
 }
 
 fn collect_root_collections<'a>(
   collections: impl Iterator<Item = ReadValue<'a>>,
+  changes: Option<y_octo::ReadMap<'a>>,
   budget: &mut usize,
   output: &mut Vec<CollectionFact>,
 ) -> RuntimeResult<()> {
@@ -478,7 +484,12 @@ fn collect_root_collections<'a>(
       allow_list: Vec::new(),
     };
     let mut filter_budget = *budget;
-    let filters = field(collection, "rules")
+    // A replacement may deliberately clear every condition. Only use
+    // the embedded rules when no independent update exists for this ID.
+    let filters = changes
+      .as_ref()
+      .and_then(|map| map.get(&fact.id))
+      .or_else(|| field(collection, "rules"))
       .and_then(|rules| field(rules, "filters"))
       .and_then(array_items);
     for filter in filters.into_iter().flatten() {
@@ -599,7 +610,7 @@ mod tests {
       let mut budget = budget;
       let mut output = Vec::new();
       assert!(matches!(
-        collect_root_collections(array_items(items).unwrap(), &mut budget, &mut output),
+        collect_root_collections(array_items(items).unwrap(), None, &mut budget, &mut output),
         Err(RuntimeError::CurrentDocLimit)
       ));
       assert!(output.is_empty());
@@ -648,6 +659,46 @@ mod tests {
     let legacy = project_legacy_root(&decode_root(bytes.clone())?, "workspace")?;
     assert_eq!(legacy.facts, affine_doc_loader::project_workspace_root_facts(&bytes)?);
     assert_eq!(legacy.active_doc_ids(), BTreeSet::from(["stored".to_string()]));
+    Ok(())
+  }
+
+  #[test]
+  fn collection_rule_edits_and_clears_apply_to_server_scope_with_manual_notes() -> anyhow::Result<()> {
+    use y_octo::{Any, Doc};
+    let root = Doc::with_client(1);
+    root.get_or_create_map("meta")?.insert(
+      "pages".into(),
+      serde_json::from_value::<Any>(serde_json::json!([
+      {"id":"manual"},{"id":"extra","tags":["tag"]}]))?,
+    )?;
+    let tag = serde_json::json!({"type":"system","key":"tags","method":"include-all","value":"tag"});
+    root.get_or_create_map("setting")?.insert(
+      "collections".into(),
+      serde_json::from_value::<Any>(serde_json::json!([
+          {"id":"created","allowList":["manual"],"rules":{"filters":[]}},
+          {"id":"cleared","allowList":["manual"],"rules":{"filters":[tag]}},
+          {"id":"unchanged","allowList":["manual"],"rules":{"filters":[tag]}}
+      ]))?,
+    )?;
+    let mut changes = root.get_or_create_map("affine:collection-rules")?;
+    changes.insert(
+      "created".into(),
+      serde_json::from_value::<Any>(serde_json::json!({"filters":[tag]}))?,
+    )?;
+    changes.insert(
+      "cleared".into(),
+      serde_json::from_value::<Any>(serde_json::json!({"filters":[]}))?,
+    )?;
+    let facts = project_legacy_root(&decode_root(root.encode_update_v1()?)?, "workspace")?.facts;
+    assert_eq!(facts.collections.len(), 3);
+    for group in facts.collections {
+      let applied = group.id != "cleared";
+      assert_eq!(group.filters.len(), usize::from(applied));
+      assert_eq!(group.allow_list, ["manual"]);
+      let matching = affine_doc_loader::evaluate_collection(&group, &facts.documents, chrono::Utc::now()).unwrap();
+      assert!(matching.iter().any(|id| id == "manual"));
+      assert_eq!(matching.iter().any(|id| id == "extra"), applied);
+    }
     Ok(())
   }
 

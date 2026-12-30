@@ -15,6 +15,22 @@ end
 return value
 `;
 
+const EXPIRING_VALUE_LUA = `
+local value = redis.call("GET", KEYS[1])
+if not value then return nil end
+local now = redis.call("TIME")
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl <= 0 then return nil end
+return {value, now[1] * 1000 + math.floor(now[2] / 1000) + ttl}
+`;
+
+const DELETE_MATCHING_LUA = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`;
+
 const INCREASE_WITH_TTL_LUA = `
 local value = redis.call("INCRBY", KEYS[1], ARGV[1])
 if value == tonumber(ARGV[1]) or redis.call("PTTL", KEYS[1]) == -1 then
@@ -41,6 +57,30 @@ export class CacheProvider {
         return undefined;
       })
       .catch(() => undefined);
+  }
+
+  /** One snapshot, including the cache server's absolute expiry. A cache
+   * failure is not proof that an old record has expired. */
+  async expiring(key: string) {
+    const row = await this.redis.eval(EXPIRING_VALUE_LUA, 1, key);
+    if (row === null) return;
+    if (
+      !Array.isArray(row) ||
+      typeof row[0] !== 'string' ||
+      !Number.isSafeInteger(row[1])
+    )
+      throw new Error('Invalid cache response');
+    return {
+      value: JSON.parse(row[0]) as unknown,
+      expiresAt: row[1] as number,
+    };
+  }
+
+  async deleteMatching(key: string, value: unknown) {
+    return this.redis
+      .eval(DELETE_MATCHING_LUA, 1, key, JSON.stringify(value))
+      .then(deleted => deleted === 1)
+      .catch(() => false);
   }
 
   async set<T = unknown>(

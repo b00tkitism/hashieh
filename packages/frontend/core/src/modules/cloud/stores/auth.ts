@@ -108,7 +108,12 @@ export class AuthStore extends Store {
     if (!user || user.id !== session.user.id) {
       throw new Error('User profile does not match auth session');
     }
-    const authMethods = await this.fetchAuthMethods();
+    // The server answers this only some times a minute. Until then the rest of
+    // the account is enough: without it the page would stay empty.
+    const authMethods = await this.fetchAuthMethods().catch(() => {
+      const known = this.getCachedAuthSession()?.account;
+      return known?.id === user.id ? known.info?.authMethods : undefined;
+    });
     return { user: { ...user, authMethods } };
   }
 

@@ -76,7 +76,7 @@ export class VElement<
         data-v-embed="true"
         data-v-element="true"
         contenteditable="false"
-        style=${styleMap({ userSelect: 'none' })}
+        style=${styleMap({ userSelect: 'none', unicodeBidi: 'isolate' })}
         >${attributeRenderer(renderProps)}</span
       >`;
     }

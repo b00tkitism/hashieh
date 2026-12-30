@@ -11,6 +11,7 @@ use super::{SourceIdentity, blocking, types::LoadedSource};
 use crate::runtime::{
   RuntimeError, RuntimeResult,
   backend_runtime::permission::PermissionTelemetry,
+  plugin_blob_refs::readable_blob_keys,
   storage_runtime::doc_blob_refs::{blob_source_limits, live_blob_keys},
 };
 
@@ -153,7 +154,16 @@ impl BlobRefCache {
       return Err(RuntimeError::invalid_state("blob_ref_parse_unavailable"));
     };
     let workspace_root = identity.is_workspace_root();
-    let parsed = blocking::spawn(permit, move || live_blob_keys(blob, workspace_root)).await;
+    let parsed = blocking::spawn(permit, move || {
+      let plugins = readable_blob_keys(&blob, workspace_root);
+      live_blob_keys(blob, workspace_root).map(|mut keys| {
+        keys.extend(plugins);
+        keys.sort();
+        keys.dedup();
+        keys
+      })
+    })
+    .await;
     let keys = match parsed {
       Ok(Ok(keys)) => Arc::<[Box<str>]>::from(keys),
       Ok(Err(reason)) => {

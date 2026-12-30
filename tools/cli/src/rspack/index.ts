@@ -12,6 +12,7 @@ import { VanillaExtractPlugin } from '@vanilla-extract/webpack-plugin';
 import cssnano from 'cssnano';
 import { compact, merge } from 'lodash-es';
 
+import { deploymentDefinitions } from '../../../extensions/deployment-pack.mjs';
 import { queuedashScopePostcssPlugin } from '../postcss/queuedash-scope.js';
 import { productionCacheGroups } from '../rspack-shared/cache-group.js';
 import {
@@ -305,6 +306,12 @@ export function createHTMLTargetConfig(
       ...createHTMLPlugins(buildConfig, htmlConfig),
       new rspack.DefinePlugin({
         'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV),
+        // Only the lazy deployment module references this constant. Keep the
+        // package bytes out of BUILD_CONFIG, HTML, and worker configurations.
+        ...deploymentDefinitions(
+          buildConfig.deploymentPlugins,
+          process.env.AFFINE_DEPLOYMENT_PLUGINS
+        ),
         ...Object.entries(buildConfig).reduce(
           (def, [k, v]) => {
             def[`BUILD_CONFIG.${k}`] = JSON.stringify(v);

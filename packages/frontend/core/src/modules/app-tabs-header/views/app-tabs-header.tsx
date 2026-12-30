@@ -12,6 +12,7 @@ import { useCatchEventCallback } from '@affine/core/components/hooks/use-catch-e
 import type { AffineDNDData } from '@affine/core/types/dnd';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
+import { pluginTabActions } from '@affine-ext/host';
 import { CloseIcon, PlusIcon, RightSidebarIcon } from '@blocksuite/icons/rc';
 import {
   useLiveData,
@@ -127,11 +128,23 @@ const WorkbenchView = ({
     async (e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      const menu = pluginTabActions(
+        workbench.id,
+        workbench.basename,
+        view.id,
+        view.path?.pathname ?? ''
+      );
       const action = await tabsHeaderService.showContextMenu?.(
         workbench.id,
-        viewIdx
+        viewIdx,
+        menu.labels.length
+          ? { paneId: view.id, labels: menu.labels }
+          : undefined
       );
       switch (action?.type) {
+        case 'extension-choice':
+          menu.select(action.index);
+          break;
         case 'open-in-split-view': {
           track.$.appTabsHeader.$.tabAction({
             control: 'contextMenu',
@@ -172,7 +185,7 @@ const WorkbenchView = ({
           break;
       }
     },
-    [tabsHeaderService, viewIdx, workbench.id]
+    [tabsHeaderService, viewIdx, view, workbench.id, workbench.basename]
   );
 
   const contentNode = useMemo(() => {
@@ -188,7 +201,8 @@ const WorkbenchView = ({
         {!view.title ? null : (
           <div
             title={view.title}
-            className={styles.splitViewLabelText}
+            dir="auto"
+            className={clsx(styles.splitViewLabelText, 'text-line')}
             data-padding-right={tabsLength > 1 && !workbench.pinned}
           >
             {view.title}

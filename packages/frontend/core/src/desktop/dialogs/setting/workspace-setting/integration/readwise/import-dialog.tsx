@@ -8,7 +8,11 @@ import {
   Scrollable,
 } from '@affine/component';
 import { IntegrationService } from '@affine/core/modules/integration';
-import type { ReadwiseHighlight } from '@affine/core/modules/integration/type';
+import type { ReadwisePlan } from '@affine/core/modules/integration/entities/readwise-review';
+import type {
+  ReadwiseHighlight,
+  ReadwiseReview,
+} from '@affine/core/modules/integration/type';
 import { i18nTime, Trans, useI18n } from '@affine/i18n';
 import { InformationFillDuotoneIcon } from '@blocksuite/icons/rc';
 import { useLiveData, useService } from '@toeverything/infra';
@@ -29,7 +33,17 @@ import { Virtuoso } from 'react-virtuoso';
 import * as styles from './import-dialog.css';
 import { readwiseTrack } from './track';
 
-export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
+export const ImportDialog = ({
+  onClose,
+  review,
+  onComplete,
+  onUnavailable,
+}: {
+  onClose: () => void;
+  review?: ReadwiseReview;
+  onComplete?: () => void;
+  onUnavailable?: () => void;
+}) => {
   const t = useI18n();
   const readwise = useService(IntegrationService).readwise;
   const crawler = readwise.crawler;
@@ -47,6 +61,46 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
   const timestamp = crawlingData?.startTime;
   const [stage, setStage] = useState<'select' | 'writing'>('select');
   const abortControllerRef = useRef<AbortController | null>(null);
+  const [preview, setPreview] = useState<{
+    highlights: ReadwiseHighlight[];
+    plan: ReadwisePlan;
+  }>();
+  const plan = preview?.highlights === highlights ? preview.plan : undefined;
+  useEffect(() => {
+    if (
+      !review ||
+      plan ||
+      loading ||
+      error ||
+      !crawlingData?.complete ||
+      crawlingData.scope !== review.signal ||
+      !review.active()
+    )
+      return;
+    let live = true;
+    readwise
+      .prepareReview(review, highlights, books)
+      .then(plan => {
+        if (live && review.active()) setPreview({ highlights, plan });
+      })
+      .catch(() => {
+        if (live) onUnavailable?.();
+      });
+    return () => {
+      live = false;
+    };
+  }, [
+    books,
+    crawlingData?.complete,
+    crawlingData?.scope,
+    error,
+    highlights,
+    loading,
+    onUnavailable,
+    plan,
+    readwise,
+    review,
+  ]);
 
   const onOpenChange = useCallback(
     (open: boolean) => {
@@ -55,7 +109,9 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
     [onClose]
   );
   const handleConfirmImport = useCallback(
-    (ids: string[]) => {
+    (ids: ReadwiseHighlight['id'][]) => {
+      if (review && (!plan || abortControllerRef.current || !review.active()))
+        return;
       readwiseTrack.confirmIntegrationImport({
         control: 'Readwise import list',
         method: readwise.setting$('lastImportedAt').value
@@ -72,7 +128,21 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
 
       const abortController = new AbortController();
       abortControllerRef.current = abortController;
-      const signal = abortController.signal;
+      const signal = review
+        ? AbortSignal.any([review.signal, abortController.signal])
+        : abortController.signal;
+
+      if (review && plan) {
+        plan
+          .commit(ids, signal, setImportProgress)
+          .then(() => {
+            if (!signal.aborted && review.active()) onComplete?.();
+          })
+          .catch(() => {
+            if (!signal.aborted) onUnavailable?.();
+          });
+        return;
+      }
 
       const startTime = Date.now();
       readwise
@@ -85,8 +155,8 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
               done: selectedHighlights.length,
               time: (Date.now() - startTime) / 1000,
             });
-            readwise.updateSetting('lastImportedAt', timestamp);
-            onClose();
+            if (!review) readwise.updateSetting('lastImportedAt', timestamp);
+            (onComplete ?? onClose)();
           },
           onAbort: finished => {
             readwiseTrack.abortIntegrationImport({
@@ -109,23 +179,41 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
             });
           },
         })
-        .catch(console.error);
+        .catch(error => {
+          if (onUnavailable) onUnavailable();
+          else console.error(error);
+        });
     },
-    [books, highlights, onClose, readwise, t, timestamp]
+    [
+      books,
+      highlights,
+      onClose,
+      onComplete,
+      onUnavailable,
+      plan,
+      readwise,
+      review,
+      t,
+      timestamp,
+    ]
   );
   const handleStopImport = useCallback(() => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    if (review) {
+      onClose();
+      return;
+    }
     setStage('select');
     setImportProgress(0);
-  }, []);
+  }, [onClose, review]);
 
   const handleRetryCrawl = useCallback(() => {
     crawler.abort();
-    crawler.crawl();
-  }, [crawler]);
+    crawler.crawl(review ?? null);
+  }, [crawler, review]);
 
   useEffect(() => {
     return () => {
@@ -141,12 +229,14 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
   }, [crawler]);
 
   useEffect(() => {
-    crawler.crawl();
+    if (review && !review.active()) return;
+    review?.mounted();
+    crawler.crawl(review ?? null);
 
     return () => {
       crawler.abort();
     };
-  }, [crawler]);
+  }, [crawler, review]);
 
   return (
     <Modal
@@ -161,9 +251,11 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
           <CrawlerError onRetry={handleRetryCrawl} />
         ) : (
           <SelectStage
-            loading={loading}
+            loading={loading || !!(review && !plan)}
             highlights={highlights}
             onClose={onClose}
+            guarded={!!review}
+            review={plan}
             onConfirm={handleConfirmImport}
             onResetLastImportedAt={handleRetryCrawl}
           />
@@ -176,21 +268,28 @@ export const ImportDialog = ({ onClose }: { onClose: () => void }) => {
 };
 
 const CrawlerError = ({ onRetry }: { onRetry: () => void }) => {
+  const t = useI18n();
   return (
     <>
-      Unexpected error occurred, please try again.
-      <Button onClick={onRetry}>Retry</Button>
+      <div role="alert">
+        {t['com.affine.import-clipper.dialog.errorLoad']()}
+      </div>
+      <Button onClick={onRetry}>{t['Retry']()}</Button>
     </>
   );
 };
 
 const SelectStage = ({
+  guarded,
+  review,
   loading,
   highlights,
   onClose,
   onConfirm,
   onResetLastImportedAt,
 }: {
+  review?: ReadwisePlan;
+  guarded: boolean;
   loading: boolean;
   highlights: ReadwiseHighlight[];
   onClose: () => void;
@@ -204,13 +303,14 @@ const SelectStage = ({
   const [selected, setSelected] = useState<ReadwiseHighlight['id'][]>([]);
 
   const handleResetLastImportedAt = useCallback(() => {
+    if (guarded) return;
     readwiseTrack.startIntegrationImport({
       method: 'cleartimestamp',
       control: 'Readwise import list',
     });
     readwise.updateSetting('lastImportedAt', undefined);
     onResetLastImportedAt();
-  }, [onResetLastImportedAt, readwise]);
+  }, [guarded, onResetLastImportedAt, readwise]);
 
   const handleConfirmImport = useCallback(() => {
     onConfirm(selected);
@@ -230,7 +330,13 @@ const SelectStage = ({
           {t['com.affine.integration.readwise.import.title']()}
         </h3>
         <div className={styles.desc}>
-          {lastImportedAt ? (
+          {lastImportedAt && guarded ? (
+            t['com.affine.integration.readwise.import.review-from-last']({
+              lastImportedAt: i18nTime(lastImportedAt, {
+                absolute: { accuracy: 'second' },
+              }),
+            })
+          ) : lastImportedAt ? (
             <Trans
               i18nKey="com.affine.integration.readwise.import.desc-from-last"
               values={{
@@ -263,6 +369,7 @@ const SelectStage = ({
           </div>
         ) : highlights.length > 0 ? (
           <HighlightTable
+            review={review}
             selected={selected}
             setSelected={setSelected}
             highlights={highlights}
@@ -300,11 +407,34 @@ const Scroller = forwardRef<HTMLDivElement>(function Scroller(props, ref) {
   );
 });
 
+const SelectionBox = ({
+  label,
+  checked,
+  onChange,
+}: {
+  label?: string;
+  checked: boolean;
+  onChange: (event: ChangeEvent<HTMLInputElement>, checked: boolean) => void;
+}) =>
+  label ? (
+    <input
+      className={styles.reviewChoice}
+      type="checkbox"
+      aria-label={label}
+      checked={checked}
+      onChange={event => onChange(event, event.currentTarget.checked)}
+    />
+  ) : (
+    <Checkbox checked={checked} onChange={onChange} />
+  );
+
 const HighlightTable = ({
+  review,
   selected,
   setSelected,
   highlights,
 }: {
+  review?: ReadwisePlan;
   selected: ReadwiseHighlight['id'][];
   setSelected: Dispatch<SetStateAction<ReadwiseHighlight['id'][]>>;
   highlights: ReadwiseHighlight[];
@@ -323,6 +453,7 @@ const HighlightTable = ({
   );
 
   useEffect(() => {
+    if (review) return;
     readwise
       .getRefs()
       .then(refs => {
@@ -337,7 +468,7 @@ const HighlightTable = ({
         );
       })
       .catch(console.error);
-  }, [readwise]);
+  }, [readwise, review]);
 
   const handleToggleSelectAll = useCallback(
     (_: ChangeEvent, checked: boolean) => {
@@ -355,7 +486,12 @@ const HighlightTable = ({
     <div className={styles.table}>
       <div className={styles.tableHeadRow}>
         <div className={styles.tableCellSelect}>
-          <Checkbox
+          <SelectionBox
+            label={
+              review
+                ? t['com.affine.page.group-header.select-all']()
+                : undefined
+            }
             checked={selected.length === highlights.length}
             onChange={handleToggleSelectAll}
           />
@@ -377,16 +513,20 @@ const HighlightTable = ({
           const highlight = highlights[idx];
           const localUpdatedAt = updatedMap?.[highlight.id];
           const readwiseUpdatedAt = highlight.updated_at;
-          const action = readwise.getAction({
-            localUpdatedAt,
-            remoteUpdatedAt: readwiseUpdatedAt,
-            updateStrategy,
-            syncNewHighlights,
-          });
+          const target = review?.targets.get(highlight.id);
+          const action =
+            target?.action ??
+            readwise.getAction({
+              localUpdatedAt,
+              remoteUpdatedAt: readwiseUpdatedAt,
+              updateStrategy,
+              syncNewHighlights,
+            });
           return (
             <li className={styles.tableBodyRow}>
               <div className={styles.tableCellSelect}>
-                <Checkbox
+                <SelectionBox
+                  label={review ? highlight.text.slice(0, 128) : undefined}
                   checked={selected.includes(highlight.id)}
                   onChange={(_: ChangeEvent, checked: boolean) => {
                     readwiseTrack.selectIntegrationImport({
@@ -402,16 +542,52 @@ const HighlightTable = ({
                   }}
                 />
               </div>
-              <div className={styles.tableCellTitle}>
-                <a
-                  href={highlight.readwise_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className={styles.tableCellLink}
-                >
-                  {highlight.text}
-                </a>
-              </div>
+              {target ? (
+                <div className={styles.reviewText}>
+                  {target.action !== 'skip' && (
+                    <div>
+                      {t['com.affine.plugins.workspace-destination']()}{' '}
+                      <bdi>{target.title}</bdi>{' '}
+                      {target.docId && <bdi>({target.docId})</bdi>}
+                    </div>
+                  )}
+                  <div dir="auto">{highlight.text}</div>
+                  {highlight.note && (
+                    <div>
+                      {t['com.affine.plugins.confirm.doc']()}{' '}
+                      <bdi>{highlight.note}</bdi>
+                    </div>
+                  )}
+                  {target.author && (
+                    <div>
+                      {t['com.affine.integration.readwise-prop.author']()}{' '}
+                      <bdi>{target.author}</bdi>
+                    </div>
+                  )}
+                  <div>
+                    {t['Created']()}{' '}
+                    <bdi>
+                      {i18nTime(highlight.created_at, {
+                        absolute: { accuracy: 'second' },
+                      })}
+                    </bdi>
+                  </div>
+                  <div>
+                    <bdi>{highlight.readwise_url}</bdi>
+                  </div>
+                </div>
+              ) : (
+                <div className={styles.tableCellTitle}>
+                  <a
+                    href={highlight.readwise_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={styles.tableCellLink}
+                  >
+                    {highlight.text}
+                  </a>
+                </div>
+              )}
               <div className={styles.tableCellTodo}>
                 {action === 'new' ? (
                   <span className={styles.todoNew}>

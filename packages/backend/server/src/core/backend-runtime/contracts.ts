@@ -230,17 +230,21 @@ export type RuntimeQuotaMethods = RuntimeInstance & {
   ): Promise<number>;
   cleanupExpiredStorageReservationsV1(limit: number): Promise<number>;
   activateWorkspaceSeatV1(input: {
+    membershipReview?: unknown;
+    inviteLinkId?: string;
     workspaceId: string;
     actorUserId: string;
     targetUserId: string;
     requireManagePermission: boolean;
   }): Promise<boolean>;
   reserveWorkspaceReviewSeatV1(input: {
+    inviteLinkId?: string;
     workspaceId: string;
     targetUserId: string;
     inviterUserId: string;
   }): Promise<boolean>;
   reserveWorkspaceSeatsV1(input: {
+    membershipReview?: unknown;
     workspaceId: string;
     actorUserId: string;
     targets: Array<{ email: string }>;

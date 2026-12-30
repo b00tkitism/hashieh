@@ -54,6 +54,12 @@ pub const V2_IMPORT_SCHEMA_RULES: ImportSchemaRules = ImportSchemaRules {
       required: true,
     },
     ImportTableRule {
+      name: "local_deletions",
+      columns: &["doc_id"],
+      enforce_columns: true,
+      required: false,
+    },
+    ImportTableRule {
       name: "peer_clocks",
       columns: &[
         "peer",

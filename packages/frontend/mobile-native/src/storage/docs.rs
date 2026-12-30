@@ -57,6 +57,31 @@ impl DocStoragePool {
     Ok(self.inner.get(universal_id).await?.delete_doc(doc_id).await?)
   }
 
+  pub async fn delete_local_trash(
+    &self,
+    universal_id: String,
+    doc_id: String,
+    root_id: String,
+    updated_at: i64,
+    root_updated_at: i64,
+    root_update: String,
+  ) -> Result<Option<i64>> {
+    let update = decode_base64_data(&root_update)?;
+    let timestamp = self
+      .inner
+      .get(universal_id)
+      .await?
+      .delete_local_trash(
+        doc_id,
+        root_id,
+        millis_to_naive_utc(updated_at)?,
+        millis_to_naive_utc(root_updated_at)?,
+        &update,
+      )
+      .await?;
+    Ok(timestamp.map(|t| t.and_utc().timestamp_millis()))
+  }
+
   pub async fn get_doc_clocks(&self, universal_id: String, after: Option<i64>) -> Result<Vec<DocClock>> {
     Ok(
       self

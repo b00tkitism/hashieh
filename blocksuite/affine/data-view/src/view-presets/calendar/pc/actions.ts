@@ -54,7 +54,9 @@ export const openCalendarEntry = (
       items: [
         () => html`
           <div class="calendar-event-popover">
-            <div class="calendar-event-popover-title">${entry.title}</div>
+            <div dir="auto" class="calendar-event-popover-title">
+              ${entry.title}
+            </div>
             <div class="calendar-event-popover-row">
               <span class="calendar-event-popover-icon"
                 >${CalendarPanelIcon()}</span

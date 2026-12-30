@@ -4,6 +4,7 @@ import {
   createDocExplorerContext,
   DocExplorerContext,
 } from '@affine/core/components/explorer/context';
+import { useAllDocsExtensions } from '@affine/core/components/explorer/docs-view/all-docs';
 import { DocsExplorer } from '@affine/core/components/explorer/docs-view/docs-list';
 import { CollectionRulesService } from '@affine/core/modules/collection-rules';
 import { WorkspaceService } from '@affine/core/modules/workspace';
@@ -77,12 +78,14 @@ const AllDocs = () => {
     return () => subscription.unsubscribe();
   }, [collectionRulesService, explorerContextValue.groups$]);
 
+  const extensions = useAllDocsExtensions(explorerContextValue);
   if (isEmpty) {
     return <MobileAllDocsEmptyState type="docs" onAction={handleCreateDoc} />;
   }
 
   return (
-    <DocExplorerContext.Provider value={explorerContextValue}>
+    <DocExplorerContext.Provider value={extensions.value}>
+      {extensions.toolbar}
       <DocsExplorer masonryItemWidthMin={150} />
     </DocExplorerContext.Provider>
   );

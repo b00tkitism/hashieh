@@ -12,6 +12,7 @@ import { ArrowRightSmallIcon } from '@blocksuite/icons/rc';
 import { FrameworkScope, useService } from '@toeverything/infra';
 import { useCallback } from 'react';
 
+import { AiSetting } from './ai';
 import { DeleteLeaveWorkspace } from './delete-leave-workspace';
 import { EnableCloudPanel } from './enable-cloud';
 import { LabelsPanel } from './labels';
@@ -64,6 +65,7 @@ export const WorkspaceSettingDetail = ({
       </SettingWrapper>
       <TemplateDocSetting />
       <SharingPanel />
+      {server && workspace.flavour !== 'local' && <AiSetting />}
       <SettingWrapper>
         <DeleteLeaveWorkspace onCloseSetting={onCloseSetting} />
         <SettingRow

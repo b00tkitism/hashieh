@@ -60,6 +60,10 @@ export class CollectionService extends Service {
     return this.store.createCollection(collectionInfo);
   }
 
+  saveDraft(initial: CollectionInfo, draft: CollectionInfo) {
+    return this.store.saveDraft(initial, draft);
+  }
+
   updateCollection(
     id: string,
     collectionInfo: Partial<Omit<CollectionInfo, 'id'>>

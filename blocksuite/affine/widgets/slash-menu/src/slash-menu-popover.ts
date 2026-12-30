@@ -317,7 +317,17 @@ export class SlashMenu extends WithDisposable(LitElement) {
 
       // Handle position
       const updatePosition = throttle(() => {
-        this._position = getPopperPosition(this, currRage);
+        this._position = getPopperPosition(
+          // This element has no size of its own, and text from right to left
+          // begins where the menu would not fit.
+          {
+            getBoundingClientRect: () => ({
+              ...this.getBoundingClientRect(),
+              width: 280,
+            }),
+          },
+          currRage
+        );
       }, 10);
 
       this.disposables.addFromEvent(window, 'resize', updatePosition);

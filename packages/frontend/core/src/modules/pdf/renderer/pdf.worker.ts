@@ -23,6 +23,7 @@ import {
   switchMap,
 } from 'rxjs';
 
+import { pageText } from './page-text';
 import type { PDFMeta, PDFOps, RenderPageOpts } from './types';
 
 class PDFRendererBackend extends OpConsumer<PDFOps> {
@@ -30,6 +31,9 @@ class PDFRendererBackend extends OpConsumer<PDFOps> {
     super(port);
     this.register('open', this.open.bind(this));
     this.register('render', this.render.bind(this));
+    this.register('text', ({ pageNum }) =>
+      this.doc$.pipe(map(doc => (doc ? pageText(doc, pageNum) : [])))
+    );
   }
   private readonly viewer$: Observable<Viewer> = from(
     createPDFium().then(pdfium => {

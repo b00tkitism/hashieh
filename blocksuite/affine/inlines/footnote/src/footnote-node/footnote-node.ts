@@ -158,8 +158,11 @@ export class AffineFootnoteNode extends WithDisposable(ShadowlessElement) {
     window.open(normalizedUrl, '_blank', 'noopener,noreferrer');
   };
 
-  private readonly _updateFootnoteAttributes = (footnote: FootNote) => {
-    if (!this.footnote || this.readonly) {
+  private readonly _updateFootnoteAttributes = (
+    original: FootNote,
+    footnote: FootNote
+  ) => {
+    if (!this.isConnected || !this.footnote || this.readonly) {
       return;
     }
 
@@ -167,6 +170,13 @@ export class AffineFootnoteNode extends WithDisposable(ShadowlessElement) {
       return;
     }
 
+    const { index, length } = this.selfInlineRange;
+    const current = this.inlineEditor.getDeltaByRangeIndex(index + 1);
+    if (
+      length !== 1 ||
+      JSON.stringify(current?.attributes?.footnote) !== JSON.stringify(original)
+    )
+      return;
     this.inlineEditor.formatText(this.selfInlineRange, {
       footnote: footnote,
     });
@@ -193,7 +203,7 @@ export class AffineFootnoteNode extends WithDisposable(ShadowlessElement) {
           .std=${this.std}
           .abortController=${abortController}
           .onPopupClick=${this.onPopupClick ?? this.onFootnoteClick}
-          .updateFootnoteAttributes=${this._updateFootnoteAttributes}
+          .updateFootnoteAttributes=${(next: FootNote) => this._updateFootnoteAttributes(footnote, next)}
         ></footnote-popup>`;
   };
 

@@ -10,7 +10,7 @@ import {
 } from 'socket.io-client';
 
 import { AutoReconnectConnection } from '../../connection';
-import type { WorkspaceState } from '../../storage';
+import type { DocLifecycle, WorkspaceState } from '../../storage';
 import type { TelemetryAck, TelemetryBatch } from '../../telemetry/types';
 import { throwIfAborted } from '../../utils/throw-if-aborted';
 
@@ -136,10 +136,10 @@ interface ClientEvents {
       spaceType: string;
       spaceId: string;
       docId: string;
-      lifecycle: 'trash' | 'restore' | 'delete';
+      lifecycle: DocLifecycle;
       physicalDocId?: string;
     },
-    { timestamp: number; deletedDocIds?: string[] },
+    { timestamp: number; deletedDocIds?: string[]; stale?: true },
   ];
 
   'telemetry:batch': [TelemetryBatch, TelemetryAck];
@@ -286,6 +286,11 @@ export class SocketConnection extends AutoReconnectConnection<{
     SOCKET_MANAGER_CACHE.get(
       getSocketManagerKey(endpoint, isSelfHosted)
     )?.reset();
+  }
+
+  /** An open socket stays signed in although the browser has no sign-in now. */
+  static resetAllConnections() {
+    SOCKET_MANAGER_CACHE.forEach(manager => manager.reset());
   }
 
   manager = getSocketManager(this.endpoint, this.isSelfHosted);

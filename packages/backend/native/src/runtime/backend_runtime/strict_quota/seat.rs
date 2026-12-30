@@ -80,6 +80,9 @@ impl BackendRuntime {
       std::iter::once(input.target_user_id.clone()),
     )
     .await?;
+    if let Some(id) = &input.invite_link_id {
+      super::super::runtime_state::invite_link::require_active(&mut tx, &input.workspace_id, id).await?;
+    }
     let open_statuses = InvitationStatus::OPEN.map(InvitationStatus::as_str);
     let occupied: bool = sqlx::query_scalar(
       r#"SELECT EXISTS(
@@ -171,7 +174,8 @@ impl BackendRuntime {
         if self.activate_workspace_seat(connection, &input, &authorizer).await? {
           return Ok(true);
         }
-        if self.sync_workspace_seats(connection, &input.workspace_id, 1).await? {
+        // A membership approval never authorizes a paid seat expansion.
+        if input.membership_review.is_none() && self.sync_workspace_seats(connection, &input.workspace_id, 1).await? {
           return self.activate_workspace_seat(connection, &input, &authorizer).await;
         }
         Ok(false)
@@ -223,6 +227,26 @@ impl BackendRuntime {
       std::iter::once(input.target_user_id.clone()),
     )
     .await?;
+    if let Some(id) = &input.invite_link_id {
+      super::super::runtime_state::invite_link::require_active(&mut tx, &input.workspace_id, id).await?;
+    }
+    if let Some(expected) = &input.membership_review {
+      use super::super::domain_command::membership::{Change, check_seat};
+      if !input.require_manage_permission || input.invite_link_id.is_some() {
+        return Err(RuntimeError::invalid_input("workspace_membership_changed").into());
+      }
+      check_seat(
+        authorizer,
+        &mut tx,
+        &input.actor_user_id,
+        &input.workspace_id,
+        Change::Approve {
+          user_id: input.target_user_id.clone(),
+        },
+        expected,
+      )
+      .await?;
+    }
     let manage_allowed = if input.require_manage_permission {
       authorizer
         .authorize_workspace_action_in(

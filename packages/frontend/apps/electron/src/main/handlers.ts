@@ -1,7 +1,9 @@
 import { I18n } from '@affine/i18n';
+import { desktopRecordPush, pluginHandlers } from '@affine-ext/host/desktop';
 import { ipcMain } from 'electron';
 
 import { AFFINE_API_CHANNEL_NAME } from '../shared/type';
+import { getValidAccessToken, recordSession } from './auth/auth-session';
 import { authHandlers } from './auth/handlers';
 import { byokStorageHandlers } from './byok-storage/handlers';
 import { clipboardHandlers } from './clipboard';
@@ -34,6 +36,20 @@ export const i18nHandlers = {
 
 // Note: all of these handlers will be the single-source-of-truth for the apis exposed to the renderer process
 export const allHandlers = {
+  ...(BUILD_CONFIG.enablePlugins
+    ? {
+        plugins: {
+          ...pluginHandlers,
+          recordSession: (
+            _: Electron.IpcMainInvokeEvent,
+            input: { origin: string }
+          ) => recordSession(input?.origin),
+          ...(process.platform === 'linux'
+            ? { recordPush: desktopRecordPush(getValidAccessToken) }
+            : {}),
+        },
+      }
+    : {}),
   debug: debugHandlers,
   ui: uiHandlers,
   clipboard: clipboardHandlers,

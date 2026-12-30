@@ -115,6 +115,7 @@ export class CMDKQuickSearchService extends Service {
           }
         },
         {
+          globalSearch: true,
           placeholder: {
             i18nKey: 'com.affine.cmdk.docs.placeholder',
           },

@@ -1,4 +1,3 @@
-import keywords from '@blocksuite/icons/keywords/en.json';
 import * as allIcons from '@blocksuite/icons/rc';
 import { cssVarV2 } from '@toeverything/theme/v2';
 import {
@@ -16,25 +15,9 @@ import { Scrollable } from '../../../scrollbar';
 import { AffineIconRenderer } from '../../renderer/affine-icon';
 import * as pickerStyles from '../picker.css';
 import * as styles from './affine-icon-picker.css';
+import { type Icon, iconColors, icons } from './choices';
 
-type Icon = {
-  name: string;
-  keywords: string[];
-};
-
-const icons = keywords['Emoji Panel'] as Icon[];
-
-const colorList: string[] = [
-  cssVarV2.block.callout.icon.red,
-  cssVarV2.block.callout.icon.orange,
-  cssVarV2.block.callout.icon.yellow,
-  cssVarV2.block.callout.icon.green,
-  cssVarV2.block.callout.icon.teal,
-  cssVarV2.block.callout.icon.blue,
-  cssVarV2.block.callout.icon.purple,
-  cssVarV2.block.callout.icon.magenta,
-  cssVarV2.block.callout.icon.grey,
-];
+const colorList = Object.values(iconColors);
 
 const useRecentIcons = () => {
   const [recentIcons, setRecentIcons] = useState<Array<string>>([]);

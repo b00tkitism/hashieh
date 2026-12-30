@@ -2,12 +2,26 @@ import { join } from 'node:path';
 
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
-import type { Application } from 'express';
+import type { Application, Response } from 'express';
 import { static as serveStatic } from 'express';
-import isMobile from 'is-mobile';
 
 import { Config } from '../../base';
+import { isMobilePageRequest } from '../utils/mobile-page';
 import { SetupMiddleware } from './setup';
+
+/**
+ * The build puts a hash of the content into the names of these files. Browsers
+ * may keep them without asking again. Asking is not only slow: Chromium drops
+ * the compiled code of a script that it had to ask for, and compiles all of the
+ * app again at each start.
+ */
+const hashedFile = /\.[0-9a-f]{8}\.\w+$|[\\/][0-9a-f]{16}\.wasm$/;
+
+function setHeaders(res: Response, path: string) {
+  if (hashedFile.test(path)) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  }
+}
 
 @Injectable()
 export class StaticFilesResolver implements OnModuleInit {
@@ -57,6 +71,7 @@ export class StaticFilesResolver implements OnModuleInit {
         redirect: false,
         index: false,
         fallthrough: true,
+        setHeaders,
       })
     );
 
@@ -84,6 +99,7 @@ export class StaticFilesResolver implements OnModuleInit {
         redirect: false,
         index: false,
         fallthrough: true,
+        setHeaders,
       })
     );
     // END REGION
@@ -101,6 +117,7 @@ export class StaticFilesResolver implements OnModuleInit {
         redirect: false,
         index: false,
         fallthrough: true,
+        setHeaders,
         immutable: true,
         dotfiles: 'ignore',
       })
@@ -108,11 +125,7 @@ export class StaticFilesResolver implements OnModuleInit {
 
     // fallback all unknown routes
     app.get([basePath, basePath + '/*path'], this.check.use, (req, res) => {
-      const mobile =
-        env.namespaces.canary &&
-        isMobile({
-          ua: req.headers['user-agent'] ?? undefined,
-        });
+      const mobile = isMobilePageRequest(req, res, basePath);
 
       return res.sendFile(
         join(

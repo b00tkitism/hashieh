@@ -108,7 +108,7 @@ export class SurfaceRefPlaceHolder extends SignalWatcher(
         }
         <div class="surface-ref-placeholder-heading">
           ${modelNotFound ? DeleteIcon() : matchedType.icon}
-          <span class="surface-ref-title">
+          <span dir="auto" class="surface-ref-title">
             ${
               modelNotFound
                 ? `This ${matchedType.name} not available`
