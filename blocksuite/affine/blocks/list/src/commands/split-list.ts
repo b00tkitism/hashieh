@@ -5,6 +5,7 @@ import {
   matchModels,
 } from '@blocksuite/affine-shared/utils';
 import type { Command, EditorHost } from '@blocksuite/std';
+import { captureTextSplit, deleteReplacedBlocks } from '@blocksuite/store';
 
 import { canDedentListCommand, dedentListCommand } from './dedent-list.js';
 import { correctNumberedListsOrderToPrev } from './utils.js';
@@ -53,7 +54,7 @@ export const splitListCommand: Command<{
       const id = doc.addBlock('affine:paragraph', {}, parent, modelIndex);
       const paragraph = doc.getBlock(id);
       if (!paragraph) return;
-      doc.deleteBlock(model, {
+      deleteReplacedBlocks(model, id, {
         bringChildrenTo: paragraph.model,
       });
 
@@ -113,90 +114,71 @@ export const splitListCommand: Command<{
   }
 
   let newListId: string | null = null;
+  const finish = inlineIndex
+    ? captureTextSplit(doc, model.id, inlineIndex)
+    : undefined;
 
-  if (model.children.length > 0 && !model.props.collapsed) {
+  if (inlineIndex === 0) {
+    /**
+     * case 3: split the list at the start of line
+     *
+     * before:
+     * - |aaa <- split here
+     *   - bbb
+     *
+     * after:
+     * -
+     * - |aaa
+     *   - bbb
+     *
+     * Add the blank item above instead of moving the text to a new block. The
+     * text keeps its block ID, and with it links, plugin records, nested blocks
+     * and edits that other devices have not sent yet.
+     */
+    const { type, order } = model.props;
+    doc.addBlock('affine:list', { type, order }, parent, modelIndex);
+    correctNumberedListsOrderToPrev(doc, model);
+    newListId = model.id;
+  } else if (model.firstChild() && !model.props.collapsed) {
+    // A block of an absent plugin has no view. It follows the text it belongs
+    // to, but must not make the new line look indented.
+
+    /**
+     * case 4: list has children (list not collapsed), split the list not at the start of line
+     *
+     * before:
+     * - aa|a <- split here
+     *   - bbb
+     *
+     * after:
+     * - aa
+     *   - |a
+     *   - bbb
+     */
     const afterText = model.props.text.split(inlineIndex);
-    if (inlineIndex === 0) {
-      /**
-       * case 3: list has children (list not collapsed), split the list at the start of line
-       *
-       * before:
-       * - |aaa <- split here
-       *   - bbb
-       *
-       * after:
-       * -
-       * - |aaa
-       *   - bbb
-       */
-      newListId = doc.addBlock(
-        'affine:list',
-        {
-          type: model.props.type,
-          text: afterText,
-          order:
-            model.props.type === 'numbered' && model.props.order !== null
-              ? model.props.order + 1
-              : null,
-        },
-        parent,
-        modelIndex + 1
-      );
-      const newList = doc.getBlock(newListId)?.model;
-      if (!newList) return;
-      // move children to new list
-      doc.moveBlocks(model.children, newList);
+    newListId = doc.addBlock(
+      'affine:list',
+      {
+        type: model.props.type,
+        text: afterText,
+        order: model.props.type === 'numbered' ? 1 : null,
+      },
+      model,
+      0
+    );
 
-      if (model.props.type === 'numbered' && model.props.order !== null) {
-        const nextContinuousNumberedLists = getNextContinuousNumberedLists(
-          doc,
-          newListId
-        );
-        let base = model.props.order + 2;
-        nextContinuousNumberedLists.forEach(list => {
-          doc.transact(() => {
-            list.props.order = base;
-          });
-          base += 1;
-        });
-      }
-    } else {
-      /**
-       * case 4: list has children (list not collapsed), split the list not at the start of line
-       *
-       * before:
-       * - aa|a <- split here
-       *   - bbb
-       *
-       * after:
-       * - aa
-       *   - |a
-       *   - bbb
-       */
-      newListId = doc.addBlock(
-        'affine:list',
-        {
-          type: model.props.type,
-          text: afterText,
-          order: model.props.type === 'numbered' ? 1 : null,
-        },
-        model,
-        0
+    if (model.props.type === 'numbered') {
+      const nextContinuousNumberedLists = getNextContinuousNumberedLists(
+        doc,
+        newListId
       );
-
-      if (model.props.type === 'numbered') {
-        const nextContinuousNumberedLists = getNextContinuousNumberedLists(
-          doc,
-          newListId
-        );
-        let base = 2;
-        nextContinuousNumberedLists.forEach(list => {
-          doc.transact(() => {
-            list.props.order = base;
-          });
-          base += 1;
+      let base = 2;
+      nextContinuousNumberedLists.forEach(list => {
+        doc.transact(() => {
+          list.props.order = base;
         });
-      }
+        base += 1;
+      });
     }
   } else {
     /**
@@ -238,6 +220,7 @@ export const splitListCommand: Command<{
   }
 
   if (newListId) {
+    finish?.(newListId);
     host.updateComplete
       .then(() => {
         focusTextModel(std, newListId);

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import { Config } from '../../../../base';
+import { BadRequest, Config } from '../../../../base';
 import { fetchRemoteAttachment } from '../../../../native';
 
 type FetchRemoteAttachmentOptions = {
@@ -21,7 +21,7 @@ export function resolveAttachmentFetchUrl(url: string) {
   }
 
   if (!parsed.hostname) {
-    throw new Error('Invalid gs attachment URL: missing bucket');
+    throw new BadRequest('Invalid gs attachment URL: missing bucket');
   }
 
   return new URL(

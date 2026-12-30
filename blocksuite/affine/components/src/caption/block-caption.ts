@@ -147,6 +147,7 @@ export class BlockCaptionEditor<
       .disabled=${this.doc.readonly}
       placeholder="Write a caption"
       class="block-caption-editor"
+      dir="auto"
       .value=${this.caption ?? ''}
       @input=${this._onInputChange}
       @focus=${this._onInputFocus}

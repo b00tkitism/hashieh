@@ -1,44 +1,33 @@
-/**
- * Shared utility for managing table group collapsed state in sessionStorage.
- * Used by both PC and mobile table group implementations.
- */
+import type { TableSingleView } from './table-view-manager.js';
 
-/**
- * Gets the collapsed state for a specific table group from sessionStorage.
- * @param viewId - The ID of the table view
- * @param groupKey - The key of the group
- * @returns The collapsed state as a boolean, or false if not found or invalid
- */
-export function getCollapsedState(viewId: string, groupKey: string): boolean {
+/** Collapse is a local session preference, separate from shared group visibility.
+ * Use structured keys so delimiters in IDs cannot alias a different group. */
+export function collapseKey(view: TableSingleView, groupKey?: string) {
+  const grouping = view.data$.value?.groupBy;
+  return (
+    'affine:table-group:' +
+    JSON.stringify([
+      view.manager.dataSource.sessionScope,
+      view.id,
+      grouping?.columnId,
+      grouping?.name,
+      groupKey,
+    ])
+  );
+}
+
+export function getCollapsedState(key: string) {
   try {
-    const value = sessionStorage.getItem(
-      `affine:table-group:${viewId}:${groupKey}:collapsed`
-    );
-    if (!value) return false;
-    const parsed = JSON.parse(value);
-    return typeof parsed === 'boolean' ? parsed : false;
+    return sessionStorage.getItem(key) === 'true';
   } catch {
     return false;
   }
 }
 
-/**
- * Sets the collapsed state for a specific table group in sessionStorage.
- * @param viewId - The ID of the table view
- * @param groupKey - The key of the group
- * @param collapsed - The collapsed state to store
- */
-export function setCollapsedState(
-  viewId: string,
-  groupKey: string,
-  collapsed: boolean
-): void {
+export function setCollapsedState(key: string, collapsed: boolean) {
   try {
-    sessionStorage.setItem(
-      `affine:table-group:${viewId}:${groupKey}:collapsed`,
-      JSON.stringify(collapsed)
-    );
+    sessionStorage.setItem(key, JSON.stringify(collapsed));
   } catch {
-    // ignore
+    // When storage is unavailable, the mounted group still retains its state.
   }
 }

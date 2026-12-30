@@ -51,6 +51,7 @@ import { configurePDFModule } from './pdf';
 import { configurePeekViewModule } from './peek-view';
 import { configurePermissionsModule } from './permissions';
 import { configureQuickSearchModule } from './quicksearch';
+import { configureRemovedNotesModule } from './removed-notes';
 import { configSearchMenuModule } from './search-menu';
 import { configureShareDocsModule } from './share-doc';
 import { configureShareSettingModule } from './share-setting';
@@ -76,6 +77,7 @@ export function configureCommonModules(framework: Framework) {
   configureDocModule(framework);
   configureWorkspaceDBModule(framework);
   configureStorageModule(framework);
+  configureRemovedNotesModule(framework);
   configureGlobalContextModule(framework);
   configureLifecycleModule(framework);
   configureFeatureFlagModule(framework);

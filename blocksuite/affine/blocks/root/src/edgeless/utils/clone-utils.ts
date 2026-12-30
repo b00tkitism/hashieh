@@ -19,7 +19,13 @@ import {
   isGfxGroupCompatibleModel,
   type SerializedElement,
 } from '@blocksuite/std/gfx';
-import type { BlockSnapshot, Transformer } from '@blocksuite/store';
+import {
+  type BlockModel,
+  type BlockSnapshot,
+  Slice,
+  transferHooks,
+  type Transformer,
+} from '@blocksuite/store';
 
 /**
  * return all elements in the tree of the elements
@@ -40,12 +46,21 @@ export function getSortedCloneElements(elements: GfxModel[]) {
 
 export function prepareCloneData(elements: GfxModel[], std: BlockStdScope) {
   elements = sortEdgelessElements(elements);
-  const job = std.store.getTransformer();
+  const job = std.store.getTransformer([...transferHooks.snapshots]);
   const res = elements.map(element => {
     const data = serializeElement(element, elements, job);
     return data;
   });
   return res.filter((d): d is SerializedElement | BlockSnapshot => !!d);
+}
+
+/**
+ * Export one block. Unlike `Transformer.blockToSnapshot`, a slice also tells
+ * the snapshot middlewares which document the block comes from.
+ */
+export function blockToSnapshot(model: BlockModel, job: Transformer) {
+  const slice = Slice.fromModels(model.store, [model]);
+  return job.sliceToSnapshot(slice)?.content[0];
 }
 
 export function serializeElement(
@@ -54,7 +69,7 @@ export function serializeElement(
   job: Transformer
 ) {
   if (element instanceof GfxBlockElementModel) {
-    const snapshot = job.blockToSnapshot(element);
+    const snapshot = blockToSnapshot(element, job);
     if (!snapshot) {
       return;
     }
@@ -73,6 +88,10 @@ export function serializeConnector(
   const sourceId = connector.source?.id;
   const targetId = connector.target?.id;
   const serialized = connector.serialize();
+  // Without a path, one of the ends is attached to something that is not there,
+  // such as the block of an absent plugin. Keep both ends as they are, so that
+  // the copy appears together with the original.
+  if (!connector.absolutePath.length) return serialized;
   // if the source or target element not to be cloned
   // transfer connector position to absolute path
   if (sourceId && elements.every(s => s.id !== sourceId)) {
@@ -96,12 +115,22 @@ export function sortEdgelessElements(elements: GfxModel[]) {
   // Since each element has a parent-child relationship, and from-to connector relationship
   // the child element must be added before the parent element
   // and the connected elements must be added before the connector element
-  // To achieve this, we do a post-order traversal of the tree
+  // To achieve this, we do a post-order traversal of the tree, which visits the
+  // ends of a connector first. They can be in another part of the tree.
 
   if (elements.length === 0) return [];
   const result: GfxModel[] = [];
 
   const topElements = getTopElements(elements);
+  const included = new Map<string, GfxModel>();
+  topElements.forEach(element => {
+    included.set(element.id, element);
+    if (isGfxGroupCompatibleModel(element)) {
+      element.descendantElements.forEach(child =>
+        included.set(child.id, child)
+      );
+    }
+  });
 
   // the connector element must be added after the connected elements
   const moveConnectorToEnd = (elements: GfxModel[]) => {
@@ -114,7 +143,16 @@ export function sortEdgelessElements(elements: GfxModel[]) {
     return [...rest, ...connectors];
   };
 
+  const visited = new Set<GfxModel>();
   const traverse = (element: GfxModel) => {
+    if (visited.has(element)) return;
+    visited.add(element);
+    if (element instanceof ConnectorElementModel) {
+      [element.source, element.target].forEach(({ id }) => {
+        const end = id && included.get(id);
+        if (end) traverse(end);
+      });
+    }
     if (isGfxGroupCompatibleModel(element)) {
       moveConnectorToEnd(element.childElements).forEach(child =>
         traverse(child)

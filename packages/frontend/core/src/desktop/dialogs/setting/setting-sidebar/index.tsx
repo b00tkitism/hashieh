@@ -20,6 +20,7 @@ import {
 } from 'react';
 
 import { useGeneralSettingList } from '../general-setting';
+import type { SettingSidebarItem as SettingItem } from '../types';
 import { useWorkspaceSettingList } from '../workspace-setting';
 import * as style from './style.css';
 
@@ -113,6 +114,7 @@ type SettingSidebarItemProps = {
   key: string;
   testId?: string;
   beta?: boolean;
+  badge?: SettingItem['badge'];
 } & HTMLAttributes<HTMLDivElement>;
 
 const SettingSidebarItem = ({
@@ -121,10 +123,20 @@ const SettingSidebarItem = ({
   title,
   testId,
   beta,
+  badge,
   ...props
 }: SettingSidebarItemProps) => {
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-current={isActive ? 'page' : undefined}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          event.currentTarget.click();
+        }
+      }}
       {...props}
       title={title}
       data-testid={testId}
@@ -135,6 +147,16 @@ const SettingSidebarItem = ({
       <div className={style.sidebarSelectItemIcon}>{icon}</div>
       <div className={style.sidebarSelectItemName}>{title}</div>
       {beta ? <div className={style.sidebarSelectItemBeta}>Beta</div> : null}
+      {badge ? (
+        <div
+          className={style.sidebarSelectItemBeta}
+          role="img"
+          aria-label={badge.label}
+          title={badge.label}
+        >
+          {badge.text}
+        </div>
+      ) : null}
     </div>
   );
 };

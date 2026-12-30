@@ -9,6 +9,7 @@ import {
   DocModeProvider,
   EditorSettingProvider,
   QuickSearchProvider,
+  type QuickSearchResult,
 } from '@blocksuite/affine-shared/services';
 import type { Command } from '@blocksuite/std';
 
@@ -24,35 +25,37 @@ export const insertLinkByQuickSearchCommand: Command<
     return;
   }
 
+  const insertDoc = (
+    result: Extract<QuickSearchResult, { docId: string }>
+  ): InsertedLinkType => {
+    const editorMode = std.get(DocModeProvider).getEditorMode();
+    const editorSettings = std.get(EditorSettingProvider);
+    let flavour: LinkableFlavour = 'affine:embed-linked-doc';
+    if (editorMode === 'edgeless') {
+      flavour = editorSettings.setting$.value.docCanvasPreferView ?? flavour;
+    }
+
+    const insertCommand =
+      flavour === 'affine:embed-linked-doc'
+        ? insertEmbedLinkedDocCommand
+        : insertEmbedSyncedDocCommand;
+
+    const [success] = std.command.exec(insertCommand, {
+      docId: result.docId,
+      params: result.params,
+    });
+
+    return success ? { flavour } : null;
+  };
+  let inserted: InsertedLinkType | undefined;
   const insertedLinkType: Promise<InsertedLinkType> = quickSearchService
-    .openQuickSearch()
+    .openQuickSearch(std.host, docId => {
+      if (inserted === undefined) inserted = insertDoc({ docId });
+    })
     .then(result => {
+      if (inserted !== undefined) return inserted;
       if (!result) return null;
-
-      // add linked doc
-      if ('docId' in result) {
-        const editorMode = std.get(DocModeProvider).getEditorMode();
-        const editorSettings = std.get(EditorSettingProvider);
-        let flavour: LinkableFlavour = 'affine:embed-linked-doc';
-        if (editorMode === 'edgeless') {
-          flavour =
-            editorSettings.setting$.value.docCanvasPreferView ?? flavour;
-        }
-
-        const insertCommand =
-          flavour === 'affine:embed-linked-doc'
-            ? insertEmbedLinkedDocCommand
-            : insertEmbedSyncedDocCommand;
-
-        std.command.exec(insertCommand, {
-          docId: result.docId,
-          params: result.params,
-        });
-
-        return {
-          flavour,
-        };
-      }
+      if ('docId' in result) return insertDoc(result);
 
       // add normal link;
       if ('externalUrl' in result) {

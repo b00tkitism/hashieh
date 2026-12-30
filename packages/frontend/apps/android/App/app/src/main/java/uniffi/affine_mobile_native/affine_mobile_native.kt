@@ -815,6 +815,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -851,6 +853,8 @@ fun uniffi_affine_mobile_native_checksum_method_docstoragepool_crawl_doc_data(
 fun uniffi_affine_mobile_native_checksum_method_docstoragepool_delete_blob(
 ): Short
 fun uniffi_affine_mobile_native_checksum_method_docstoragepool_delete_doc(
+): Short
+fun uniffi_affine_mobile_native_checksum_method_docstoragepool_delete_local_trash(
 ): Short
 fun uniffi_affine_mobile_native_checksum_method_docstoragepool_disconnect(
 ): Short
@@ -990,6 +994,8 @@ fun uniffi_affine_mobile_native_fn_method_docstoragepool_crawl_doc_data(`ptr`: P
 fun uniffi_affine_mobile_native_fn_method_docstoragepool_delete_blob(`ptr`: Pointer,`universalId`: RustBuffer.ByValue,`key`: RustBuffer.ByValue,`permanently`: Byte,
 ): Long
 fun uniffi_affine_mobile_native_fn_method_docstoragepool_delete_doc(`ptr`: Pointer,`universalId`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,
+): Long
+fun uniffi_affine_mobile_native_fn_method_docstoragepool_delete_local_trash(`ptr`: Pointer,`universalId`: RustBuffer.ByValue,`docId`: RustBuffer.ByValue,`rootId`: RustBuffer.ByValue,`updatedAt`: Long,`rootUpdatedAt`: Long,`rootUpdate`: RustBuffer.ByValue,
 ): Long
 fun uniffi_affine_mobile_native_fn_method_docstoragepool_disconnect(`ptr`: Pointer,`universalId`: RustBuffer.ByValue,
 ): Long
@@ -1228,6 +1234,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_affine_mobile_native_checksum_method_docstoragepool_delete_doc() != 4005.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_affine_mobile_native_checksum_method_docstoragepool_delete_local_trash() != 50424.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_affine_mobile_native_checksum_method_docstoragepool_disconnect() != 20410.toShort()) {
@@ -1788,6 +1797,8 @@ public interface DocStoragePoolInterface {
     
     suspend fun `deleteDoc`(`universalId`: kotlin.String, `docId`: kotlin.String)
     
+    suspend fun `deleteLocalTrash`(`universalId`: kotlin.String, `docId`: kotlin.String, `rootId`: kotlin.String, `updatedAt`: kotlin.Long, `rootUpdatedAt`: kotlin.Long, `rootUpdate`: kotlin.String): kotlin.Long?
+
     suspend fun `disconnect`(`universalId`: kotlin.String)
     
     suspend fun `getBlob`(`universalId`: kotlin.String, `key`: kotlin.String): Blob?
@@ -2102,6 +2113,27 @@ open class DocStoragePool: Disposable, AutoCloseable, DocStoragePoolInterface
     }
 
     
+    @Throws(UniffiException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `deleteLocalTrash`(`universalId`: kotlin.String, `docId`: kotlin.String, `rootId`: kotlin.String, `updatedAt`: kotlin.Long, `rootUpdatedAt`: kotlin.Long, `rootUpdate`: kotlin.String) : kotlin.Long? {
+        return uniffiRustCallAsync(
+        callWithPointer { thisPtr ->
+            UniffiLib.INSTANCE.uniffi_affine_mobile_native_fn_method_docstoragepool_delete_local_trash(
+                thisPtr,
+                FfiConverterString.lower(`universalId`),FfiConverterString.lower(`docId`),FfiConverterString.lower(`rootId`),FfiConverterLong.lower(`updatedAt`),FfiConverterLong.lower(`rootUpdatedAt`),FfiConverterString.lower(`rootUpdate`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.INSTANCE.ffi_affine_mobile_native_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.INSTANCE.ffi_affine_mobile_native_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.INSTANCE.ffi_affine_mobile_native_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalLong.lift(it) },
+        // Error FFI converter
+        UniffiException.ErrorHandler,
+    )
+    }
+
+
     @Throws(UniffiException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
     override suspend fun `disconnect`(`universalId`: kotlin.String) {

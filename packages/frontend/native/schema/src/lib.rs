@@ -111,6 +111,11 @@ ALTER TABLE peer_clocks ADD COLUMN cache_token INTEGER NOT NULL DEFAULT 0;
 "#,
     None,
   ),
+  (
+    "local_deletions",
+    "CREATE TABLE local_deletions (doc_id VARCHAR PRIMARY KEY NOT NULL);",
+    None,
+  ),
 ];
 
 pub fn get_migrator() -> Migrator {

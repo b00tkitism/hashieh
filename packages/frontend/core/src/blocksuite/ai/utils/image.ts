@@ -82,18 +82,51 @@ function convertToPng(blob: Blob): Promise<Blob | null> {
   });
 }
 
-export function readBlobAsURL(blob: Blob | File) {
+export function readBlobAsURL(blob: Blob | File, signal?: AbortSignal) {
   return new Promise<string>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = e => {
-      if (typeof e.target?.result === 'string') {
-        resolve(e.target.result);
+    const cleanup = () => {
+      reader.onload = null;
+      reader.onerror = null;
+      reader.onabort = null;
+      signal?.removeEventListener('abort', abort);
+    };
+    const abort = () => {
+      cleanup();
+      reader.abort();
+      reject(
+        signal?.reason ??
+          new DOMException('Image preparation cancelled', 'AbortError')
+      );
+    };
+    reader.onload = () => {
+      const result = reader.result;
+      cleanup();
+      if (typeof result === 'string') {
+        resolve(result);
       } else {
-        reject();
+        reject(new Error('Image could not be read.'));
       }
     };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
+    reader.onerror = () => {
+      cleanup();
+      reject(new Error('Image could not be read.'));
+    };
+    reader.onabort = () => {
+      cleanup();
+      reject(new DOMException('Image preparation cancelled', 'AbortError'));
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      reader.readAsDataURL(blob);
+    } catch {
+      cleanup();
+      reject(new Error('Image could not be read.'));
+    }
   });
 }
 

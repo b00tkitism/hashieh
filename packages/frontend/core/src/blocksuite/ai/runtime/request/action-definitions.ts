@@ -56,14 +56,14 @@ export const actionDefinitions = {
     buildContent: options => options.input,
     buildParams: options => {
       const contexts = options.contexts as
-        | {
-            docs?: unknown;
-            files?: unknown;
-          }
+        | Partial<NonNullable<BlockSuitePresets.ChatOptions['contexts']>>
         | undefined;
       return {
         docs: contexts?.docs,
         files: contexts?.files,
+        selectedMarkdown: contexts?.selectedMarkdown,
+        selectedSnapshot: contexts?.selectedSnapshot,
+        html: contexts?.html,
         liveEditorContext:
           typeof options.liveEditorContext === 'string'
             ? options.liveEditorContext

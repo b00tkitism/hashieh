@@ -18,6 +18,7 @@ import {
   DocLinksService,
   type Link,
 } from '@affine/core/modules/doc-link';
+import { backlinkTarget } from '@affine/core/modules/doc-link/backlink-target';
 import { toDocSearchParams } from '@affine/core/modules/navigation/utils';
 import { GlobalSessionStateService } from '@affine/core/modules/storage';
 import { WorkbenchLink } from '@affine/core/modules/workbench';
@@ -28,8 +29,6 @@ import type {
   ExtensionType,
   TransformerMiddleware,
 } from '@blocksuite/affine/store';
-import { ToggleDownIcon } from '@blocksuite/icons/rc';
-import * as Collapsible from '@radix-ui/react-collapsible';
 import {
   LiveData,
   useFramework,
@@ -52,6 +51,11 @@ import {
   AffineSharedPageReference,
 } from '../../components/affine/reference-link';
 import { LitTextRenderer } from '../ai/components/text-renderer';
+import {
+  BacklinkPreviews,
+  BacklinkSection,
+  previewStyle,
+} from './backlink-section';
 import * as styles from './bi-directional-link-panel.css';
 
 const PREFIX = 'bi-directional-link-panel-collapse:';
@@ -119,18 +123,14 @@ const CollapsibleSection = ({
   }, [open, setOpen]);
 
   return (
-    <Collapsible.Root open={open} onOpenChange={handleToggle}>
-      <Collapsible.Trigger className={styles.link}>
-        {title}
-        {length ? (
-          <ToggleDownIcon
-            className={styles.collapsedIcon}
-            data-collapsed={!open}
-          />
-        ) : null}
-      </Collapsible.Trigger>
-      <Collapsible.Content>{children}</Collapsible.Content>
-    </Collapsible.Root>
+    <BacklinkSection
+      open={open}
+      onOpenChange={handleToggle}
+      length={length}
+      title={title}
+    >
+      {children}
+    </BacklinkSection>
   );
 };
 
@@ -343,26 +343,14 @@ export const LinkPreview = ({
     );
   }
   return (
-    <div className={styles.linkPreviewContainer}>
+    <BacklinkPreviews>
       {linkGroup.links.map(link => {
         if (!link.markdownPreview) {
           return null;
         }
         const searchParams = new URLSearchParams();
-        const displayMode = link.displayMode || 'page';
+        const { mode: displayMode, blockId } = backlinkTarget(link);
         searchParams.set('mode', displayMode);
-
-        let blockId = link.blockId;
-        if (link.parentFlavour === 'affine:database' && link.parentBlockId) {
-          // if parentBlockFlavour is 'affine:database',
-          // we will fallback to the database block instead
-          blockId = link.parentBlockId;
-        } else if (displayMode === 'edgeless' && link.noteBlockId) {
-          // if note has displayMode === 'edgeless' && has noteBlockId,
-          // set noteBlockId as blockId
-          blockId = link.noteBlockId;
-        }
-
         searchParams.set('blockIds', blockId);
 
         const to = {
@@ -379,7 +367,7 @@ export const LinkPreview = ({
           <WorkbenchLink
             to={to}
             key={link.blockId}
-            className={styles.linkPreview}
+            className={previewStyle}
             onClick={() => {
               track.doc.biDirectionalLinksPanel.backlinkPreview.navigate();
             }}
@@ -403,7 +391,7 @@ export const LinkPreview = ({
           </WorkbenchLink>
         );
       })}
-    </div>
+    </BacklinkPreviews>
   );
 };
 

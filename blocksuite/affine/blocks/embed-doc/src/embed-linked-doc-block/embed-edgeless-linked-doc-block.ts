@@ -17,6 +17,7 @@ import {
   isNewViewTrigger,
 } from '@blocksuite/affine-shared/utils';
 import { Bound } from '@blocksuite/global/gfx';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 
 import { EmbedLinkedDocBlockComponent } from './embed-linked-doc-block.js';
 
@@ -25,7 +26,7 @@ export class EmbedEdgelessLinkedDocBlockComponent extends toEdgelessEmbedBlock(
 ) {
   override convertToEmbed = () => {
     const { caption, xywh } = this.model.props;
-    const { store, id } = this.model;
+    const { id } = this.model;
 
     const style = 'syncedDoc';
     const bound = Bound.deserialize(xywh);
@@ -54,7 +55,7 @@ export class EmbedEdgelessLinkedDocBlockComponent extends toEdgelessEmbedBlock(
       elements: [newId],
     });
 
-    store.deleteBlock(this.model);
+    deleteReplacedBlocks(this.model, newId);
   };
 
   protected override _handleClick = (evt: MouseEvent): void => {

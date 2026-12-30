@@ -56,7 +56,8 @@ export class FrameCardTitleEditor extends WithDisposable(ShadowlessElement) {
           e.stopPropagation();
         });
 
-        this.disposables.addFromEvent(inlineEditorContainer, 'keydown', e => {
+        // The text gets the keys for Undo first.
+        this.disposables.addFromEvent(this, 'keydown', e => {
           e.stopPropagation();
           if (e.key === 'Enter' && !this._isComposing) {
             this._unmount();
@@ -94,10 +95,11 @@ export class FrameCardTitleEditor extends WithDisposable(ShadowlessElement) {
       display: 'block',
     });
     return html`<rich-text
+      class="canvas-text"
       .yText=${this.frameModel.props.title.yText}
       .enableFormat=${false}
       .enableAutoScrollHorizontally=${true}
-      .enableUndoRedo=${false}
+      .store=${this.frameModel.store}
       .wrapText=${false}
       style=${inlineEditorStyle}
     ></rich-text>`;

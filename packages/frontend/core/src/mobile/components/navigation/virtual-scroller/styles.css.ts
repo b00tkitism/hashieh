@@ -23,6 +23,11 @@ export const list = style({
   padding: '0 8px 32px',
 });
 
+export const trash = style({
+  display: 'block',
+  padding: '0 8px 32px',
+});
+
 export const row = style({
   boxSizing: 'border-box',
   width: '100%',

@@ -449,7 +449,7 @@ export class DatabaseHeaderColumn extends SignalWatcher(
             <uni-lit .uni="${column.icon}"></uni-lit>
           </div>
           <div class="affine-database-column-text-content">
-            <div class="affine-database-column-text-input">
+            <div dir="auto" class="affine-database-column-text-input">
               ${column.name$.value}
             </div>
           </div>

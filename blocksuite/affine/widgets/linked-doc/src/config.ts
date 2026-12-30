@@ -39,6 +39,7 @@ export type LinkedMenuItem = {
   name: string | TemplateResult<1>;
   icon: TemplateResult<1>;
   suffix?: string | TemplateResult<1>;
+  ariaLabel?: string;
   // disabled?: boolean;
   action: LinkedMenuAction;
 };

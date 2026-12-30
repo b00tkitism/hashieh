@@ -22,6 +22,7 @@ type WAAPIAnimationParams = Parameters<typeof waapi.animate>[1];
 
 const contentOptions: Dialog.DialogContentProps = {
   ['data-testid' as string]: 'peek-view-modal',
+  ['data-yields-to-page' as string]: '',
   onPointerDownOutside: e => {
     const el = e.target as HTMLElement;
     if (
@@ -61,6 +62,7 @@ export type PeekViewModalContainerProps = PropsWithChildren<{
   mode?: PeekViewMode;
   animation?: PeekViewAnimation;
   testId?: string;
+  label?: string;
   /** Whether to apply shadow & bg */
   dialogFrame?: boolean;
 }>;
@@ -77,6 +79,7 @@ export const PeekViewModalContainer = forwardRef<
     target,
     controls,
     children,
+    label,
     onAnimationStart,
     onAnimationEnd,
     animation = 'fadeBottom',
@@ -407,7 +410,9 @@ export const PeekViewModalContainer = forwardRef<
                     [styles.dialog]: dialogFrame,
                   })}
                 >
-                  <Dialog.Title style={{ display: 'none' }} />
+                  <Dialog.Title style={{ display: 'none' }}>
+                    {label}
+                  </Dialog.Title>
                   <div style={{ height: '100%' }} ref={contentRef}>
                     {children}
                   </div>

@@ -16,6 +16,8 @@ import type { DataViewDataType, ViewMeta } from '../view/data-view.js';
 import type { ViewManager } from '../view-manager/view-manager.js';
 
 export interface DataSource {
+  /** Distinguish session-only display preferences across documents and workspaces. */
+  readonly sessionScope?: readonly string[];
   readonly$: ReadonlySignal<boolean>;
   properties$: ReadonlySignal<string[]>;
   featureFlags$: ReadonlySignal<DatabaseFlags>;

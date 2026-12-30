@@ -1,42 +1,53 @@
 /**
  * @vitest-environment happy-dom
  */
+import { html } from 'lit';
+import { ref } from 'lit/directives/ref.js';
 import { describe, expect, test, vi } from 'vitest';
 
+import { AIAppEvents } from '../../provider/ai-app-events';
 import { AIChatContent } from './ai-chat-content';
+
+vi.unstubAllGlobals();
+
+class ScrollMessages extends HTMLElement {
+  readonly updateComplete = Promise.resolve(true);
+}
+
+class ScrollContent extends AIChatContent {
+  override render() {
+    return html`<ai-chat-scroll-messages
+      ${ref(this['chatMessagesRef'])}
+    ></ai-chat-scroll-messages>`;
+  }
+}
+
+customElements.define('ai-chat-scroll-messages', ScrollMessages);
+customElements.define('ai-chat-scroll-content', ScrollContent);
 
 describe('AIChatContent pinned scroll tracking', () => {
   test('records scroll position from the chat messages host', async () => {
-    let scrollEndHandler: (() => void) | undefined;
-
-    const chatMessages = {
-      scrollTop: 256,
-      updateComplete: Promise.resolve(),
-      addEventListener: vi.fn((event: string, handler: EventListener) => {
-        if (event === 'scrollend') {
-          scrollEndHandler = handler as () => void;
-        }
-      }),
-    };
-
-    const content = {
-      chatMessagesRef: { value: chatMessages },
-      _scrollListenersInitialized: false,
-      lastScrollTop: undefined,
-    } as unknown as AIChatContent;
-
-    (AIChatContent.prototype as any)._initializeScrollListeners.call(content);
-    await chatMessages.updateComplete;
-    await Promise.resolve();
-
-    expect(chatMessages.addEventListener).toHaveBeenCalledWith(
-      'scrollend',
-      expect.any(Function)
-    );
-
-    scrollEndHandler?.();
-
-    expect((content as any).lastScrollTop).toBe(256);
+    const content = new ScrollContent();
+    content.subscriptionService = {
+      subscription: { revalidate: vi.fn() },
+    } as unknown as AIChatContent['subscriptionService'];
+    document.body.append(content);
+    try {
+      await content.updateComplete;
+      const messages = content.querySelector<ScrollMessages>(
+        'ai-chat-scroll-messages'
+      )!;
+      await messages.updateComplete;
+      messages.scrollTop = 256;
+      messages.dispatchEvent(new Event('scrollend'));
+      expect(content['lastScrollTop']).toBe(256);
+      content.remove();
+      messages.scrollTop = 512;
+      messages.dispatchEvent(new Event('scrollend'));
+      expect(content['lastScrollTop']).toBe(256);
+    } finally {
+      content.remove();
+    }
   });
 });
 
@@ -73,11 +84,36 @@ describe('AIChatContent runtime snapshot sync', () => {
       value: vi.fn(),
     });
 
-    (content as any).updated(new Map([['runtimeSnapshot', null]]));
+    content['updated'](new Map([['runtimeSnapshot', null]]));
 
     expect(content.messages).toEqual([runtimeMessage]);
     expect(content.isHistoryLoading).toBe(true);
     expect(content.chatContextValue.messages).toEqual([]);
     expect(content.chatContextValue.status).toBe('idle');
+  });
+
+  test('preview panel open and close emit the originating chat element', () => {
+    const first = new ScrollContent();
+    const second = new ScrollContent();
+    const seen: Array<{ target: HTMLElement; open: boolean }> = [];
+    const sub = AIAppEvents.previewPanelOpenChange.subscribe(target => {
+      seen.push({
+        target,
+        open: (target as AIChatContent).isPreviewPanelOpen,
+      });
+    });
+    try {
+      first.openPreviewPanel(html`<div>preview</div>`);
+      second.closePreviewPanel();
+      first.closePreviewPanel(true);
+      expect(seen).toEqual([
+        { target: first, open: true },
+        { target: second, open: false },
+        { target: first, open: false },
+      ]);
+      expect(first.isPreviewPanelOpen).toBe(false);
+    } finally {
+      sub.unsubscribe();
+    }
   });
 });

@@ -27,7 +27,7 @@ import {
 import {
   EmbedLinkedDocBlockSchema,
   EmbedSyncedDocBlockSchema,
-  type TextAlign,
+  TextAlign,
 } from '@blocksuite/affine-model';
 import {
   textAlignConfigs,
@@ -57,6 +57,7 @@ import {
 import {
   getMostCommonValue,
   isInsideBlockByFlavour,
+  isRightToLeft,
 } from '@blocksuite/affine-shared/utils';
 import { tableViewMeta } from '@blocksuite/data-view/view-presets';
 import {
@@ -154,7 +155,7 @@ const conversionsActionGroup = {
 const alignActionGroup = {
   id: 'b.align',
   when: ({ chain }) => isFormatSupported(chain).run()[0],
-  generate({ chain }) {
+  generate({ chain, std }) {
     const [ok, { selectedModels = [] }] = chain
       .tryAll(chain => [
         chain.pipe(getTextSelectionCommand),
@@ -164,16 +165,20 @@ const alignActionGroup = {
       .run();
     if (!ok) return null;
 
+    const [first] = selectedModels;
+    const block = first && std.view.getBlock(first.id);
+    const start =
+      block && isRightToLeft(block) ? TextAlign.Right : TextAlign.Left;
     const alignment =
       textAlignConfigs.find(
         ({ textAlign }) =>
           textAlign ===
-          getMostCommonValue(
+          (getMostCommonValue(
             selectedModels.map(
               ({ props }) => props as { textAlign?: TextAlign }
             ),
             'textAlign'
-          )
+          ) ?? start)
       ) ?? textAlignConfigs[0];
     const update = (textAlign: TextAlign) => {
       chain.pipe(updateBlockAlign, { textAlign }).run();
@@ -349,7 +354,7 @@ const turnIntoLinkedDoc = {
         types: ['block', 'text'],
         mode: 'flat',
       })
-      .pipe(draftSelectedModelsCommand)
+      .pipe(draftSelectedModelsCommand, { wholeLines: true })
       .run();
     if (!ok || !draftedModels || !selectedModels?.length) return;
 
@@ -361,12 +366,13 @@ const turnIntoLinkedDoc = {
     promptDocTitle(std, autofill)
       .then(async title => {
         if (title === null) return;
-        await convertSelectedBlocksToLinkedDoc(
+        const linkedDoc = await convertSelectedBlocksToLinkedDoc(
           std,
           store,
           draftedModels,
           title
         );
+        if (!linkedDoc) return;
         notifyDocCreated(std);
 
         track('DocCreated', {
@@ -411,7 +417,7 @@ export const builtinToolbarConfig = {
           icon: CopyIcon(),
           run({ chain, host }) {
             const [ok] = chain
-              .pipe(getSelectedModelsCommand)
+              .pipe(getSelectedModelsCommand, { includeContainers: true })
               .pipe(draftSelectedModelsCommand)
               .pipe(copySelectedModelsCommand)
               .run();

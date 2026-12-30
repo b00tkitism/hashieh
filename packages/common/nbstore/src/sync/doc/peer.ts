@@ -30,6 +30,7 @@ type Job =
   | {
       type: 'connect';
       docId: string;
+      requireDiff?: boolean;
     }
   | {
       type: 'push';
@@ -55,7 +56,9 @@ type Job =
 
 interface Status {
   docs: Set<string>;
-  connectedDocs: Set<string>;
+  /** The exact remote clock checked against local content on this connection.
+   * Merely hearing about a clock never makes it a confirmed delivery. */
+  connectedDocs: Map<string, number | undefined>;
   docErrors: Map<string, Error>;
   retryOnLocalUpdate: Set<string>;
   jobDocQueue: AsyncPriorityQueue;
@@ -67,6 +70,7 @@ interface Status {
   retrying: boolean;
   skipped: boolean;
   errorMessage: string | null;
+  errorName: string | null;
 }
 
 interface PeerState {
@@ -83,6 +87,8 @@ interface PeerDocState {
   synced: boolean;
   retrying: boolean;
   errorMessage: string | null;
+  errorName: string | null;
+  removed: boolean;
 }
 
 interface DocSyncPeerOptions {
@@ -167,6 +173,10 @@ export class DocSyncPeer {
    */
   private readonly uniqueId = `sync:${this.peerId}:${nanoid()}`;
   private readonly prioritySettings = new Map<string, number>();
+  // A batch loses its priority as soon as the queue drains or disconnects.
+  private readonly liveBatches = new WeakSet<Job[]>();
+  private readonly deliveryWaiters = new Map<string, number>();
+  private readonly refusalTickets = new WeakMap<Error, string>();
 
   readonly syncMetadata: DocSyncStorage;
   readonly workspaceState$ = new BehaviorSubject<PeerWorkspaceState | null>(
@@ -228,6 +238,46 @@ export class DocSyncPeer {
       this.status.remoteClocks.setIfBigger(docId, new Date(timestamp));
     for (const docId of allowed) this.actions.addDoc(docId);
     this.statusUpdatedSubject$.next(true);
+  }
+
+  /**
+   * Tokens only grow, so a lower one belongs to a new database: the browser had
+   * removed the old one. It has to learn again which docs the server knows and
+   * which ones it never got.
+   */
+  private async restoreWorkspaceState(signal?: AbortSignal) {
+    const known = this.workspaceState$.value;
+    if (!known) return;
+    const read = () =>
+      this.syncMetadata.getPeerWorkspaceState(
+        this.metadataPeer,
+        this.local.spaceId
+      );
+    let state = await read();
+    if (signal?.aborted || state.cacheToken >= known.cacheToken) return;
+    while (
+      known.ready &&
+      !state.ready &&
+      !(await this.syncMetadata.installPeerWorkspaceState(
+        this.metadataPeer,
+        this.local.spaceId,
+        state.cacheToken,
+        { ...known, docs: known.docs.filter(doc => !doc.pendingCreate) }
+      ))
+    ) {
+      state = await read();
+    }
+    for (const { docId, pendingCreate } of known.docs) {
+      if (!pendingCreate) continue;
+      await this.local.pushDocUpdate({
+        docId,
+        bin: new Uint8Array([0, 0]),
+        createForPeer: this.metadataPeer,
+      });
+    }
+    if (signal?.aborted) return;
+    this.workspaceState$.next({ ...known, cacheToken: -1 });
+    await this.readWorkspaceState(signal);
   }
 
   private async revokeWorkspaceState(signal = this.signal) {
@@ -353,7 +403,7 @@ export class DocSyncPeer {
 
   private status: Status = {
     docs: new Set<string>(),
-    connectedDocs: new Set<string>(),
+    connectedDocs: new Map(),
     docErrors: new Map<string, Error>(),
     retryOnLocalUpdate: new Set<string>(),
     jobDocQueue: new AsyncPriorityQueue(),
@@ -365,6 +415,7 @@ export class DocSyncPeer {
     retrying: false,
     skipped: false,
     errorMessage: null,
+    errorName: null,
   };
   private readonly statusUpdatedSubject$ = new Subject<string | true>();
 
@@ -463,17 +514,22 @@ export class DocSyncPeer {
     })
   );
 
-  docState$(docId: string) {
+  docState$(docId: string, delivery = false) {
     return new Observable<PeerDocState>(subscribe => {
       const next = () => {
-        const docErrorMessage =
-          this.status.docErrors.get(docId)?.message ?? null;
-        if (this.status.skipped) {
+        const docError = this.status.docErrors.get(docId);
+        const docErrorMessage = docError?.message ?? null;
+        // A private doc outside the current account cannot be delivered, even
+        // before inventory is ready or when the peer uses protocol 1.
+        const excluded = this.remote.canSyncDoc?.(docId) === false;
+        if (this.status.skipped || excluded) {
           subscribe.next({
             syncing: false,
             synced: true,
             retrying: false,
             errorMessage: null,
+            errorName: null,
+            removed: excluded,
           });
           return;
         }
@@ -495,9 +551,14 @@ export class DocSyncPeer {
           errorMessage: removed
             ? null
             : (docErrorMessage ?? this.status.errorMessage),
+          errorName: removed ? null : (docError?.name ?? this.status.errorName),
+          removed,
         });
       };
       next();
+      if (delivery && !subscribe.closed) {
+        subscribe.add(this.preferPendingDelivery(docId));
+      }
       return this.statusUpdatedSubject$.subscribe(updatedId => {
         if (updatedId === true || updatedId === docId) next();
       });
@@ -505,7 +566,11 @@ export class DocSyncPeer {
   }
 
   private readonly jobs = {
-    connect: async (docId: string, signal?: AbortSignal) => {
+    connect: async (
+      docId: string,
+      signal?: AbortSignal,
+      requireDiff = false
+    ) => {
       if (
         this.workspaceState$.value?.docs.some(
           doc => doc.docId === docId && doc.pendingCreate
@@ -522,7 +587,7 @@ export class DocSyncPeer {
             timestamp: local.timestamp,
           });
           this.status.remoteClocks.setIfBigger(docId, timestamp);
-          this.status.connectedDocs.add(docId);
+          this.status.connectedDocs.set(docId, undefined);
         }
         return;
       }
@@ -552,18 +617,23 @@ export class DocSyncPeer {
           )?.timestamp ?? null;
         const hasRemoteClock = remoteClock.getTime() > 0;
         const hasPulled = pulled !== null && pulled.getTime() > 0;
-        if (
-          hasRemoteClock
-            ? !hasPulled ||
-              (pulled !== null && pulled.getTime() < remoteClock.getTime())
-            : (this.prioritySettings.get(docId) ?? 0) > 0 &&
-              (!clock || !hasPulled)
-        ) {
-          await this.jobs.pull(docId, signal);
+        const outdated = hasRemoteClock
+          ? !hasPulled ||
+            (pulled !== null && pulled.getTime() < remoteClock.getTime())
+          : (this.prioritySettings.get(docId) ?? 0) > 0 &&
+            (!clock || !hasPulled);
+        if (requireDiff || outdated) {
+          const checked = await this.jobs.pull(docId, signal);
+          this.status.connectedDocs.set(docId, checked);
+        } else {
+          // An earlier upload acknowledgement may have advanced the stored
+          // pulled clock past another writer's update. Only a full diff in
+          // this connection can establish an exact match.
+          if (!this.status.connectedDocs.has(docId))
+            this.status.connectedDocs.set(docId, undefined);
         }
       }
 
-      this.status.connectedDocs.add(docId);
       this.statusUpdatedSubject$.next(docId);
     },
     push: async (
@@ -693,7 +763,10 @@ export class DocSyncPeer {
           }
         }
       }
-      this.status.connectedDocs.add(docId);
+      this.status.connectedDocs.set(
+        docId,
+        remoteDocRecord?.timestamp.getTime()
+      );
     },
     pull: async (docId: string, signal?: AbortSignal) => {
       await this.prepareRemoteDoc(docId);
@@ -725,6 +798,7 @@ export class DocSyncPeer {
         timestamp: remoteClock,
       });
       this.schedule({ type: 'push', docId, clock: timestamp });
+      return remoteClock.getTime();
     },
     save: async (
       docId: string,
@@ -842,19 +916,44 @@ export class DocSyncPeer {
         return;
       }
 
-      this.status.remoteClocks.setIfBigger(docId, remoteClock);
+      const advanced = this.status.remoteClocks.setIfBigger(docId, remoteClock);
       if (!this.eligible(docId)) return;
       this.actions.addDoc(docId);
 
       if (isEmptyUpdate(update)) {
-        this.schedule({ type: 'pull', docId, remoteClock });
+        const repair =
+          origin === 'cloud:invalidation' && remoteClock.getTime() > 0;
+        // A first invalidation can announce every visible note. Skip only
+        // an exact clock checked against content in this connection.
+        if (
+          repair &&
+          !error &&
+          this.status.connectedDocs.get(docId) === remoteClock.getTime()
+        )
+          return;
+        // A queued legacy connection already reads the local state. Make it
+        // fetch a full diff even if its persisted clocks appear current, so
+        // the repair and connection do not download the same content twice.
+        if (repair && !advanced && !error && !this.remote.workspaceStateScope) {
+          const queued = this.status.jobMap
+            .get(docId)
+            ?.find(job => job.type === 'connect');
+          if (queued) {
+            queued.requireDiff = true;
+            return;
+          }
+        }
+        this.schedule({ type: 'pull', docId, remoteClock }, repair && advanced);
       } else {
-        this.schedule({
-          type: 'save',
-          docId,
-          remoteClock: remoteClock,
-          update,
-        });
+        this.schedule(
+          {
+            type: 'save',
+            docId,
+            remoteClock: remoteClock,
+            update,
+          },
+          this.status.connectedDocs.has(docId)
+        );
       }
     },
   };
@@ -867,6 +966,13 @@ export class DocSyncPeer {
         this.syncMetadata.connection.waitForConnected(signal),
       ]);
       await this.readWorkspaceState();
+      const off = this.local.connection.onStatusChanged(status => {
+        if (status !== 'connected') return;
+        this.restoreWorkspaceState(signal).catch(error =>
+          console.warn('Failed to restore the list of docs', error)
+        );
+      });
+      signal?.addEventListener('abort', off, { once: true });
     }
     while (true) {
       let shouldRetry = true;
@@ -887,13 +993,14 @@ export class DocSyncPeer {
         );
         this.status.errorMessage =
           err instanceof Error ? err.message : `${err}`;
+        this.status.errorName = err instanceof Error ? err.name : null;
         this.status.retrying = shouldRetry;
         this.statusUpdatedSubject$.next(true);
       } finally {
         // reset all status
         this.status = {
           docs: new Set(),
-          connectedDocs: new Set(),
+          connectedDocs: new Map(),
           docErrors: new Map(),
           retryOnLocalUpdate: new Set(),
           jobDocQueue: new AsyncPriorityQueue(),
@@ -907,6 +1014,7 @@ export class DocSyncPeer {
           retrying: shouldRetry,
           // error message from last retry
           errorMessage: this.status.errorMessage,
+          errorName: this.status.errorName,
         };
         this.statusUpdatedSubject$.next(true);
       }
@@ -991,6 +1099,7 @@ export class DocSyncPeer {
       // reset retrying flag after connected with server
       this.status.retrying = false;
       this.status.errorMessage = null;
+      this.status.errorName = null;
       this.statusUpdatedSubject$.next(true);
 
       // subscribe local doc updates
@@ -1129,9 +1238,11 @@ export class DocSyncPeer {
           const pull = remove(jobs, j => j.type === 'pull');
           if (pull && pull.length > 0) {
             if (
-              !(await this.runRemoteDocJob(docId, signal, () =>
-                this.jobs.pull(docId, signal)
-              ))
+              !(await this.runRemoteDocJob(docId, signal, async () => {
+                const checked = await this.jobs.pull(docId, signal);
+                if (this.status.connectedDocs.has(docId))
+                  this.status.connectedDocs.set(docId, checked);
+              }))
             ) {
               break;
             }
@@ -1142,7 +1253,11 @@ export class DocSyncPeer {
           if (connect && connect.length > 0) {
             if (
               !(await this.runRemoteDocJob(docId, signal, () =>
-                this.jobs.connect(docId, signal)
+                this.jobs.connect(
+                  docId,
+                  signal,
+                  connect.some(job => job.type === 'connect' && job.requireDiff)
+                )
               ))
             ) {
               break;
@@ -1220,6 +1335,8 @@ export class DocSyncPeer {
         docId,
         error,
       });
+      // A repeated failure, even with a reused Error instance, requires a new review.
+      if (error instanceof Error) this.refusalTickets.delete(error);
       this.status.docErrors.set(
         docId,
         error instanceof Error ? error : new Error(message)
@@ -1271,7 +1388,7 @@ export class DocSyncPeer {
     });
   }
 
-  private schedule(job: Job) {
+  private schedule(job: Job, live = false) {
     if (!this.eligible(job.docId)) return;
     const error = this.status.docErrors.get(job.docId);
     if (
@@ -1288,17 +1405,72 @@ export class DocSyncPeer {
       return;
     }
 
-    const priority = this.getJobPriority(job.docId);
-    this.status.jobDocQueue.push(job.docId, priority);
-
     const existingJobs = this.status.jobMap.get(job.docId) ?? [];
     existingJobs.push(job);
+    if (live) this.liveBatches.add(existingJobs);
     this.status.jobMap.set(job.docId, existingJobs);
+    this.status.jobDocQueue.push(job.docId, this.getJobPriority(job.docId));
     this.statusUpdatedSubject$.next(job.docId);
   }
 
   private getJobPriority(docId: string) {
-    return this.prioritySettings.get(docId) ?? 0;
+    const priority = this.prioritySettings.get(docId) ?? 0;
+    if (this.deliveryWaiters.has(docId)) return Math.max(priority, 50);
+    // Keep an incoming edit ahead of the initial scan, below open notes.
+    const jobs = this.status.jobMap.get(docId);
+    return jobs && this.liveBatches.has(jobs)
+      ? Math.max(priority, 5)
+      : priority;
+  }
+
+  /** A delivery barrier can move queued work ahead of background sync,
+   * below the open document and workspace root. It must never connect a
+   * new document or retry a refusal, both of which addPriority can do. */
+  private preferPendingDelivery(id: string) {
+    const count = this.deliveryWaiters.get(id) ?? 0;
+    this.deliveryWaiters.set(id, count + 1);
+    if (!count)
+      this.status.jobDocQueue.setPriority(id, this.getJobPriority(id));
+    return () => {
+      const remaining = (this.deliveryWaiters.get(id) ?? 1) - 1;
+      if (remaining) {
+        this.deliveryWaiters.set(id, remaining);
+      } else {
+        this.deliveryWaiters.delete(id);
+        this.status.jobDocQueue.setPriority(id, this.getJobPriority(id));
+      }
+    };
+  }
+
+  /** Capture the current refusal for review, or retry only that exact failure.
+   * Check and consume in one worker turn, independently of throttled UI state. */
+  refusedDelivery(id: string, reason: string, ticket?: string): string | null {
+    const error = this.status.docErrors.get(id);
+    if (
+      !error ||
+      error.name !== reason ||
+      !isRemotePermissionError(error) ||
+      this.signal?.aborted ||
+      !this.status.syncing ||
+      this.status.retrying ||
+      !this.status.docs.has(id) ||
+      !this.eligible(id)
+    )
+      return null;
+    const current = this.refusalTickets.get(error);
+    if (ticket === undefined) {
+      const key = current ?? nanoid();
+      this.refusalTickets.set(error, key);
+      return key;
+    }
+    if (!current || ticket !== current) return null;
+    this.retryRefusal(id);
+    return current;
+  }
+
+  private retryRefusal(id: string) {
+    this.status.docErrors.delete(id);
+    this.schedule({ type: 'pullAndPush', docId: id });
   }
 
   addPriority(id: string, priority: number) {
@@ -1306,7 +1478,11 @@ export class DocSyncPeer {
     const newPriority = oldPriority + priority;
     this.prioritySettings.set(id, newPriority);
     this.status.jobDocQueue.setPriority(id, this.getJobPriority(id));
-    if (oldPriority <= 0 && newPriority > 0 && this.status.syncing) {
+    const refusal = this.status.docErrors.get(id);
+    if (priority > 0 && refusal && isRemotePermissionError(refusal)) {
+      // The user can have got the right back. Each request tries once.
+      this.retryRefusal(id);
+    } else if (oldPriority <= 0 && newPriority > 0 && this.status.syncing) {
       if (!this.status.docs.has(id)) {
         this.actions.addDoc(id);
       } else {

@@ -21,6 +21,8 @@ declare global {
     };
     'workspace.members.updated': {
       workspaceId: string;
+      /** null for pending invitations, absent when the scope is unknown. */
+      affectedUserId?: string | null;
     };
     'workspace.invite_link.created': {
       workspaceId: string;

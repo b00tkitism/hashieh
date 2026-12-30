@@ -1,5 +1,6 @@
 import { DebugLogger } from '@affine/debug';
 import type { ListedBlobRecord } from '@affine/nbstore';
+import { pluginBlobKeys } from '@affine-ext/host/blob-refs';
 import {
   effect,
   Entity,
@@ -83,13 +84,19 @@ export class UnusedBlobs extends Entity {
     );
 
     const blobs = await this.listManageableBlobs();
-    const usedBlobs = await this.getUsedBlobs(abortSignal);
+    const usedBlobs = await this.getUsedBlobs(
+      new Set(blobs?.map(blob => blob.key)),
+      abortSignal
+    );
     abortSignal?.throwIfAborted();
 
     return blobs?.filter(blob => !usedBlobs.has(blob.key)) ?? [];
   }
 
-  private async getUsedBlobs(signal?: AbortSignal): Promise<Set<string>> {
+  private async getUsedBlobs(
+    known: ReadonlySet<string>,
+    signal?: AbortSignal
+  ): Promise<Set<string>> {
     const workspace = this.workspaceService.workspace;
     const frontend = workspace.engine.doc;
     const storage = frontend.storage;
@@ -127,6 +134,7 @@ export class UnusedBlobs extends Entity {
           const blob = block.get('prop:sourceId');
           if (typeof blob === 'string') usedBlobs.add(blob);
         }
+        for (const blob of pluginBlobKeys(doc, known)) usedBlobs.add(blob);
       } finally {
         doc.destroy();
       }

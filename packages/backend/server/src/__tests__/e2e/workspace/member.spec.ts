@@ -13,6 +13,7 @@ import {
   WorkspaceInviteLinkExpireTime,
   WorkspaceMemberStatus,
 } from '@affine/graphql';
+import { getRealtimeInputKey } from '@affine/realtime';
 import { faker } from '@faker-js/faker';
 import {
   WorkspaceMemberSource,
@@ -410,6 +411,292 @@ e2e('should create user if not exist', async t => {
 
   const u2 = await app.get(Models).user.getUserByEmail(email);
   t.truthy(u2, 'failed to create user');
+});
+
+e2e(
+  'member role pages exclude invitation rows, private fields and revoked accounts',
+  async t => {
+    const { owner, workspace } = await createWorkspace();
+    const workspaceId = workspace.id;
+    const admin = await app.create(Mockers.User);
+    const guest = await app.create(Mockers.User);
+    const member = await app.create(Mockers.User);
+    await app.create(Mockers.WorkspaceUser, {
+      workspaceId,
+      userId: guest.id,
+      status: WorkspaceMemberStatus.Pending,
+    });
+    await app.create(Mockers.WorkspaceUser, {
+      workspaceId,
+      userId: admin.id,
+      type: ModelWorkspaceRole.Admin,
+    });
+    await app.create(Mockers.WorkspaceUser, { workspaceId, userId: member.id });
+    const sockets = await Promise.all(
+      [owner, admin, member, guest].map(user => createRealtimeClient(app, user))
+    );
+    t.teardown(() => sockets.forEach(socket => socket.disconnect()));
+    const page = (index: number, skip = 0, take = 2) =>
+      realtimeRequest(sockets[index], 'workspace.member-roles.get', {
+        workspaceId,
+        skip,
+        take,
+      });
+    for (const [index, account] of [owner, admin, member].entries()) {
+      const first = await page(index);
+      const second = await page(index, 2);
+      t.is(first.accountId, account.id);
+      t.is(first.workspaceId, workspaceId);
+      for (const op of [
+        'workspace.access.get',
+        'workspace.config.get',
+      ] as const) {
+        const current = await realtimeRequest(sockets[index], op, {
+          workspaceId,
+        });
+        t.is(current.accountId, account.id);
+        t.is(current.workspaceId, workspaceId);
+      }
+      t.true(first.hasMore);
+      t.false(second.hasMore);
+      t.is(first.members.length, 2);
+      t.is(second.members.length, 1);
+      const entries = [...first.members, ...second.members];
+      t.deepEqual(
+        Object.fromEntries(entries.map(({ id, role }) => [id, role])),
+        {
+          [owner.id]: 'Owner',
+          [admin.id]: 'Admin',
+          [member.id]: 'Collaborator',
+        }
+      );
+      for (const entry of entries)
+        t.deepEqual(Object.keys(entry).sort(), [
+          'avatarUrl',
+          'id',
+          'name',
+          'role',
+        ]);
+      t.deepEqual(await page(index, 3), {
+        accountId: account.id,
+        workspaceId,
+        members: [],
+        hasMore: false,
+      });
+    }
+    await t.throwsAsync(page(3));
+    for (const size of [0, 101, -1, 1.5]) await t.throwsAsync(page(0, 0, size));
+    const topic = 'workspace.members.changed';
+    const clientVersion = '0.27.5';
+    const subscribe = (index: number) =>
+      sockets[index].timeout(5000).emitWithAck('realtime:subscribe', {
+        topic,
+        input: { workspaceId },
+        clientVersion,
+      });
+    t.truthy((await subscribe(3)).error);
+    const {
+      data: { subscriptionId },
+    } = await subscribe(0);
+    t.truthy(subscriptionId);
+    const change = new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('Missing member role change event')),
+        5000
+      );
+      sockets[0].once('realtime:event', event => {
+        clearTimeout(timer);
+        resolve(event);
+      });
+    });
+    await app.models.workspaceUser.set(
+      workspaceId,
+      admin.id,
+      ModelWorkspaceRole.Collaborator
+    );
+    t.like(await change, {
+      topic,
+      event: { changed: true, reason: 'member-role-changed' },
+    });
+    t.deepEqual(
+      (
+        await sockets[0].timeout(5000).emitWithAck('realtime:unsubscribe', {
+          subscriptionId,
+          clientVersion,
+        })
+      ).data,
+      { ok: true }
+    );
+    t.is(
+      (await page(0, 0, 3)).members.find(row => row.id === admin.id)?.role,
+      'Collaborator'
+    );
+    // Policy listeners must hear about their own rights immediately. Other
+    // people's membership changes refresh the roster without detaching them.
+    const mine = { workspaceId, self: true } as const;
+    const watch = async (
+      index: number,
+      input: { workspaceId: string; self?: true }
+    ) =>
+      sockets[index].timeout(5000).emitWithAck('realtime:subscribe', {
+        topic: 'workspace.access.changed',
+        input,
+        clientVersion,
+      });
+    const subscribed = sockets.slice(0, 3);
+    for (const [index, socket] of subscribed.entries()) {
+      const current = await realtimeRequest(socket, 'workspace.access.get', {
+        workspaceId,
+      });
+      t.is(current.personalAccessEvents, 1);
+      t.truthy((await watch(index, mine)).data?.subscriptionId);
+      t.truthy((await watch(index, { workspaceId })).data?.subscriptionId);
+    }
+    const forged = { ...mine, accountId: admin.id };
+    t.truthy((await watch(0, forged)).error);
+    const checkUpdates = async (
+      target: number,
+      reason: string,
+      change: () => Promise<unknown>
+    ) => {
+      const received = subscribed.map(() => [] as unknown[]);
+      const delivered = subscribed.map(
+        (socket, index) =>
+          new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error('Missing roster update')),
+              5000
+            );
+            socket.on('realtime:event', ({ topic, event, inputKey }) => {
+              if (
+                topic !== 'workspace.access.changed' ||
+                event.reason !== reason
+              )
+                return;
+              received[index].push({ inputKey, event });
+              if (event.personalAccessEvents === true) {
+                clearTimeout(timer);
+                resolve();
+              }
+            });
+          })
+      );
+      await Promise.all([...delivered, change()]);
+      const common = {
+        inputKey: getRealtimeInputKey({ workspaceId }),
+        event: { changed: true, reason, personalAccessEvents: true },
+      };
+      const personal = {
+        inputKey: getRealtimeInputKey(mine),
+        event: { changed: true, reason },
+      };
+      for (const [index, events] of received.entries()) {
+        t.deepEqual(events, index === target ? [personal, common] : [common]);
+      }
+    };
+    await checkUpdates(1, 'member-role-changed', () =>
+      app.models.workspaceUser.set(
+        workspaceId,
+        admin.id,
+        ModelWorkspaceRole.Admin
+      )
+    );
+    await app.login(owner);
+    await checkUpdates(2, 'members-updated', async () => {
+      const { revokeMember } = await app.gql({
+        query: revokeMemberPermissionMutation,
+        variables: { workspaceId, userId: member.id },
+      });
+      t.true(revokeMember);
+    });
+    t.truthy((await watch(2, mine)).error);
+    await t.throwsAsync(page(2));
+    t.false((await page(0)).hasMore);
+  }
+);
+
+e2e('active member lookup is scoped, private and paged', async t => {
+  const { owner, workspace } = await createWorkspace();
+  const workspaceId = workspace.id;
+  const member = await app.create(Mockers.User, {
+    name: 'سارا Willow@private.example',
+    avatarUrl: '/avatars/sara',
+  });
+  const guest = await app.create(Mockers.User);
+  const admin = await app.create(Mockers.User, { name: '\t\n \u00a0' });
+  const disabled = await app.create(Mockers.User, { disabled: true });
+  const pending = await app.create(Mockers.User, { registered: false });
+  await app.create(Mockers.WorkspaceUser, {
+    workspaceId,
+    userId: guest.id,
+    status: WorkspaceMemberStatus.Pending,
+  });
+  await app.create(Mockers.WorkspaceUser, {
+    workspaceId,
+    userId: admin.id,
+    type: ModelWorkspaceRole.Admin,
+  });
+  for (const user of [member, disabled, pending])
+    await app.create(Mockers.WorkspaceUser, { workspaceId, userId: user.id });
+  const sockets = await Promise.all(
+    [owner, admin, member, guest].map(user => createRealtimeClient(app, user))
+  );
+  t.teardown(() => sockets.forEach(socket => socket.disconnect()));
+  const search = (index: number, query = '', after?: string, take = 2) =>
+    realtimeRequest(sockets[index], 'workspace.people.get', {
+      workspaceId,
+      query,
+      after,
+      take,
+    });
+  const resolve = (index: number, memberId: string) =>
+    realtimeRequest(sockets[index], 'workspace.people.get', {
+      workspaceId,
+      memberId,
+    });
+  const sara = {
+    id: member.id,
+    name: 'سارا Willow',
+    avatarUrl: '/avatars/sara',
+  };
+  for (const [index, account] of [owner, admin, member].entries()) {
+    const first = await search(index);
+    const second = await search(index, '', first.members[1].id);
+    t.is(first.accountId, account.id);
+    t.is(first.workspaceId, workspaceId);
+    t.true(first.hasMore);
+    t.false(second.hasMore);
+    t.is(first.members.length, 2);
+    t.is(second.members.length, 1);
+    t.deepEqual(
+      [...first.members, ...second.members].map(m => m.id).sort(),
+      [admin.id, member.id, owner.id].sort()
+    );
+    t.deepEqual((await resolve(index, member.id)).members, [sara]);
+    const unnamed = [{ id: admin.id, name: admin.id, avatarUrl: null }];
+    t.deepEqual((await resolve(index, admin.id)).members, unnamed);
+    t.deepEqual((await search(index, admin.id)).members, unnamed);
+    for (const query of ['سارا', 'WILLOW'])
+      t.deepEqual((await search(index, query)).members, [sara]);
+    for (const query of ['private.example', member.email, '%', '_']) {
+      const match = await search(index, query);
+      t.deepEqual(match.members, []);
+      t.false(match.hasMore);
+    }
+    for (const id of [disabled.id, guest.id, pending.id, randomUUID()])
+      t.deepEqual((await resolve(index, id)).members, []);
+  }
+  await t.throwsAsync(search(3));
+  await t.throwsAsync(resolve(3, owner.id));
+  for (const size of [0, 51, -1, 1.5])
+    await t.throwsAsync(search(0, '', undefined, size));
+  await t.throwsAsync(search(0, 'a'.repeat(129)));
+  await t.throwsAsync(resolve(0, ''));
+  await app.models.workspaceUser.delete(workspaceId, member.id);
+  await t.throwsAsync(search(2));
+  await t.throwsAsync(resolve(2, owner.id));
+  t.deepEqual((await resolve(0, member.id)).members, []);
+  t.false((await search(0)).hasMore);
 });
 
 e2e('should support pagination for member', async t => {
