@@ -1,4 +1,5 @@
-import type { Value, VariableRef } from '../expression/types.js';
+import type { VariableRef } from '../expression/types.js';
+import { filterLiteral } from './date.js';
 import { filterMatcher } from './filter-fn/matcher.js';
 import type { Filter } from './types.js';
 
@@ -6,9 +7,6 @@ const evalRef = (ref: VariableRef, row: Record<string, unknown>): unknown => {
   return row[ref.name];
 };
 
-const evalValue = (value?: Value): unknown => {
-  return value?.value;
-};
 export const evalFilter = (
   filterGroup: Filter,
   row: Record<string, unknown>
@@ -23,7 +21,7 @@ export const evalFilter = (
       const expectArgLen = func.args.length;
       const args: unknown[] = [];
       for (let i = 0; i < expectArgLen; i++) {
-        const argValue = evalValue(filter.args[i]);
+        const argValue = filterLiteral(filter.args[i]);
         const argType = func.args[i];
         if (argValue == null || argType == null) {
           return true;

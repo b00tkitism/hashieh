@@ -3,6 +3,7 @@ import { EditPropsStore } from '@blocksuite/affine-shared/services';
 import { type Container, createIdentifier } from '@blocksuite/global/di';
 import { type BlockStdScope, StdIdentifier } from '@blocksuite/std';
 import {
+  getGfxBlockById,
   GfxBlockElementModel,
   GfxControllerIdentifier,
   type GfxModel,
@@ -145,8 +146,7 @@ export class EdgelessCRUDExtension extends Extension {
     if (!surface) {
       return null;
     }
-    const el = surface.getElementById(id) ?? this.std.store.getModelById(id);
-    return el as GfxModel | null;
+    return surface.getElementById(id) ?? getGfxBlockById(this.std.store, id);
   }
 
   getElementsByType<K extends keyof SurfaceElementModelMap>(

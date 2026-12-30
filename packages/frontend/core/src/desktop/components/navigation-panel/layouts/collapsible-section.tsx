@@ -1,3 +1,4 @@
+import { SidebarSectionMenu } from '@affine/core/components/plugin-menu/navigation';
 import { CategoryDivider } from '@affine/core/modules/app-sidebar/views';
 import { NavigationPanelService } from '@affine/core/modules/navigation-panel';
 import * as Collapsible from '@radix-ui/react-collapsible';
@@ -71,6 +72,7 @@ export const CollapsibleSection = ({
         ref={headerRef}
         className={clsx(header, headerClassName)}
       >
+        <SidebarSectionMenu section={path[0]} title={title} />
         {actions}
       </CategoryDivider>
       <Collapsible.Content

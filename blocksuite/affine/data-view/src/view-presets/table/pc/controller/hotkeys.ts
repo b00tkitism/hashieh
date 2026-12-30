@@ -1,6 +1,7 @@
 import { popupTargetFromElement } from '@blocksuite/affine-components/context-menu';
 import type { ReactiveController } from 'lit';
 
+import { openTableCellMenu } from '../../menu-keyboard.js';
 import { TableViewAreaSelection, TableViewRowSelection } from '../../selection';
 import { handleCharStartEdit } from '../../utils.js';
 import type { TableViewCellContainer } from '../cell.js';
@@ -67,6 +68,19 @@ export class TableHotkeysController implements ReactiveController {
   }
 
   hostConnected() {
+    const openMenu = (event: KeyboardEvent) =>
+      openTableCellMenu(
+        event,
+        this.selectionController,
+        this.logic.view.readonly$.peek(),
+        cell =>
+          popRowMenu(
+            this.logic,
+            popupTargetFromElement(cell),
+            this.selectionController,
+            { rowId: cell.rowId, columnId: cell.columnId }
+          )
+      );
     this.host?.disposables.add(
       this.logic.bindHotkey({
         Backspace: () => {
@@ -365,44 +379,22 @@ export class TableHotkeysController implements ReactiveController {
           }
           return;
         },
-        '/': context => {
-          const selection = this.selectionController.selection;
-          if (!selection) {
-            return;
-          }
-          if (TableViewRowSelection.is(selection)) {
-            // open multi-rows context-menu
-            return;
-          }
-          if (selection.isEditing) {
-            return;
-          }
-          const cell = this.selectionController.getCellContainer(
-            selection.groupKey,
-            selection.focus.rowIndex,
-            selection.focus.columnIndex
-          );
-          if (cell) {
-            context.get('keyboardState').raw.preventDefault();
-            const row = {
-              id: cell.rowId,
-              groupKey: selection.groupKey,
-            };
-            this.selectionController.selection = TableViewRowSelection.create({
-              rows: [row],
-            });
-            popRowMenu(
-              this.logic,
-              popupTargetFromElement(cell),
-              this.selectionController
-            );
-          }
-        },
+        '/': context => openMenu(context.get('keyboardState').raw),
+        'Shift-F10': context => openMenu(context.get('keyboardState').raw),
+        ContextMenu: context => openMenu(context.get('keyboardState').raw),
       })
     );
     this.host?.disposables.add(
       this.logic.handleEvent('keyDown', ctx => {
-        const event = ctx.get('keyboardState').raw;
+        const keyboard = ctx.get('keyboardState');
+        const event = keyboard.raw;
+        if (
+          keyboard.composing ||
+          event.isComposing ||
+          this.logic.view.readonly$.peek()
+        )
+          return false;
+        if (openMenu(event)) return true;
         return handleCharStartEdit<TableViewCellContainer>({
           event,
           selection: this.selectionController.selection,

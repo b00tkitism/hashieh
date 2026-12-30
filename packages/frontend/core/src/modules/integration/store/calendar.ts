@@ -5,11 +5,14 @@ import {
   calendarEventsQuery,
   type UpdateWorkspaceCalendarsMutation,
   updateWorkspaceCalendarsMutation,
+  workspaceCalendarAvailabilityQuery,
   type WorkspaceCalendarItemInput,
   type WorkspaceCalendarsQuery,
   workspaceCalendarsQuery,
+  workspaceCalendarSubscriptionsQuery,
 } from '@affine/graphql';
 import { Store } from '@toeverything/infra';
+import { BehaviorSubject } from 'rxjs';
 
 import type { WorkspaceServerService } from '../../cloud';
 import type { WorkspaceService } from '../../workspace';
@@ -30,6 +33,36 @@ export class CalendarStore extends Store {
     return this.workspaceService.workspace.id;
   }
 
+  /** Native refreshes invalidate any concurrent external projection. No
+   * account or event data is retained in this signal. */
+  readonly revision$ = new BehaviorSubject(0);
+
+  /** Read just the active actor, workspace selection and subscription labels.
+   * Keep these scoped reads independent of the settings and event caches. */
+  async fetchSelectedCalendars(signal: AbortSignal) {
+    const gql = this.gql;
+    if (!gql) throw new Error('Calendar unavailable');
+    return gql({
+      query: workspaceCalendarSubscriptionsQuery,
+      variables: { workspaceId: this.workspaceId },
+      context: { signal },
+    });
+  }
+
+  async fetchCalendarAvailability(
+    from: string,
+    to: string,
+    signal: AbortSignal
+  ) {
+    const gql = this.gql;
+    if (!gql) throw new Error('Calendar unavailable');
+    return gql({
+      query: workspaceCalendarAvailabilityQuery,
+      variables: { workspaceId: this.workspaceId, from, to },
+      context: { signal },
+    });
+  }
+
   async fetchAccounts(signal?: AbortSignal) {
     const gql = this.gql;
     if (!gql)
@@ -40,6 +73,7 @@ export class CalendarStore extends Store {
       query: calendarAccountsQuery,
       context: { signal },
     });
+    this.revision$.next(this.revision$.value + 1);
     return data.currentUser?.calendarAccounts ?? [];
   }
 
@@ -52,6 +86,7 @@ export class CalendarStore extends Store {
       variables: { workspaceId: this.workspaceId },
       context: { signal },
     });
+    this.revision$.next(this.revision$.value + 1);
     return data.workspace.calendars;
   }
 
@@ -69,6 +104,7 @@ export class CalendarStore extends Store {
         },
       },
     });
+    this.revision$.next(this.revision$.value + 1);
     return data.updateWorkspaceCalendars satisfies UpdateWorkspaceCalendarsMutation['updateWorkspaceCalendars'];
   }
 
@@ -90,6 +126,7 @@ export class CalendarStore extends Store {
       },
       context: { signal },
     });
+    this.revision$.next(this.revision$.value + 1);
     const calendars = data.workspace.calendars;
     const calendar = calendars.find(item => item.id === workspaceCalendarId);
     return calendar?.events ?? [];

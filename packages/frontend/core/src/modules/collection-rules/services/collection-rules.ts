@@ -18,6 +18,23 @@ export class CollectionRulesService extends Service {
     super();
   }
 
+  /** Saved collections and unsaved previews use the same matching rules. */
+  watchCollection(
+    filters: FilterParams[],
+    extraAllowList: string[],
+    immediate = false
+  ) {
+    return this.watch({
+      filters,
+      immediate,
+      extraAllowList,
+      extraFilters: [
+        { type: 'system', key: 'trash', method: 'is', value: 'false' },
+        { type: 'system', key: 'empty-journal', method: 'is', value: 'false' },
+      ],
+    });
+  }
+
   watch(options: {
     /**
      * Primary filters
@@ -39,6 +56,8 @@ export class CollectionRulesService extends Service {
      * Note: If the primary filters match no items, these extraFilters will not be applied.
      */
     extraFilters?: FilterParams[];
+    /** Bypass display throttling when the result controls access to a note. */
+    immediate?: boolean;
   }): Observable<{
     groups: {
       key: string;
@@ -233,14 +252,18 @@ export class CollectionRulesService extends Service {
     });
 
     // STEP 4: Merge the results
+    const updates$ = options.immediate
+      ? grouped$
+      : grouped$.pipe(
+          throttleTime(300, undefined, { leading: true, trailing: true })
+        );
     const final$: Observable<{
       groups: {
         key: string;
         items: string[];
       }[];
       filterErrors: any[];
-    }> = grouped$.pipe(
-      throttleTime(300, undefined, { leading: true, trailing: true }), // throttle the results to avoid too many re-renders
+    }> = updates$.pipe(
       map(({ grouped, ordered, filtered, filterErrors }) => {
         const result: { key: string; items: string[] }[] = [];
 

@@ -5,7 +5,9 @@ import { DocStorageModule } from '../doc';
 import { MailModule } from '../mail';
 import { PermissionModule } from '../permission';
 import { StorageModule } from '../storage';
+import { InboxRealtimeProvider } from './inbox';
 import { NotificationJob } from './job';
+import { MentionRealtimeProvider } from './mentions';
 import { NotificationRealtimeProvider } from './realtime';
 import { NotificationResolver, UserNotificationResolver } from './resolver';
 import { NotificationService } from './service';
@@ -15,14 +17,22 @@ import { NotificationService } from './service';
   providers: [NotificationService],
   exports: [NotificationService],
 })
-class NotificationCoreModule {}
+export class NotificationCoreModule {}
 
 @Module({
-  imports: [PermissionModule, StorageModule, NotificationCoreModule],
+  imports: [
+    PermissionModule,
+    StorageModule,
+    BackendRuntimeModule,
+    DocStorageModule,
+    NotificationCoreModule,
+  ],
   providers: [
     UserNotificationResolver,
     NotificationResolver,
     NotificationRealtimeProvider,
+    MentionRealtimeProvider,
+    InboxRealtimeProvider,
   ],
   exports: [NotificationCoreModule],
 })

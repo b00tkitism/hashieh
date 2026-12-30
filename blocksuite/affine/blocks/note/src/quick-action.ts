@@ -52,13 +52,9 @@ export const quickActionConfig: QuickActionConfig[] = [
       promptDocTitle(std, autofill)
         .then(title => {
           if (title === null) return;
-          convertSelectedBlocksToLinkedDoc(
-            std,
-            doc,
-            draftedModels,
-            title
-          ).catch(console.error);
-          notifyDocCreated(std);
+          convertSelectedBlocksToLinkedDoc(std, doc, draftedModels, title)
+            .then(linkedDoc => linkedDoc && notifyDocCreated(std))
+            .catch(console.error);
         })
         .catch(console.error);
     },

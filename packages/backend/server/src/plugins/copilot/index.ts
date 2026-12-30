@@ -24,6 +24,7 @@ import {
   COPILOT_KERNEL_PROVIDERS,
   COPILOT_TRANSCRIPT_REALTIME_PROVIDERS,
 } from './module-providers';
+import { PluginGenerationController } from './plugin-generation-controller';
 
 const COPILOT_SHARED_IMPORTS = [
   DocStorageModule,
@@ -86,6 +87,7 @@ export class CopilotApiModule {}
   controllers: [
     CopilotAttachmentController,
     CopilotController,
+    PluginGenerationController,
     WorkspaceMcpController,
   ],
 })

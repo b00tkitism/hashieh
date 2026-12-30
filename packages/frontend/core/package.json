@@ -8,6 +8,7 @@
     "./bootstrap": "./src/bootstrap/index.ts"
   },
   "dependencies": {
+    "@affine-ext/host": "workspace:*",
     "@affine/component": "workspace:*",
     "@affine/debug": "workspace:*",
     "@affine/electron-api": "workspace:*",
@@ -17,6 +18,7 @@
     "@affine/i18n": "workspace:*",
     "@affine/nbstore": "workspace:*",
     "@affine/reader": "workspace:*",
+    "@affine/realtime": "workspace:*",
     "@affine/templates": "workspace:*",
     "@affine/track": "workspace:*",
     "@atlaskit/pragmatic-drag-and-drop": "^2.0.0",

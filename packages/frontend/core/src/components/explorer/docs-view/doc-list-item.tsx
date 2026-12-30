@@ -17,6 +17,7 @@ import {
   ResizeTidyUpIcon,
 } from '@blocksuite/icons/rc';
 import { useLiveData, useService } from '@toeverything/infra';
+import clsx from 'clsx';
 import {
   type HTMLProps,
   memo,
@@ -283,7 +284,7 @@ const DocTitle = memo(function DocTitle({
 }: HTMLProps<HTMLDivElement>) {
   if (!id) return null;
   return (
-    <div {...props}>
+    <div dir="auto" {...props} className={clsx(props.className, 'text-line')}>
       <RawDocTitle id={id} />
     </div>
   );
@@ -299,7 +300,7 @@ const DocPreview = memo(function DocPreview({
   if (!id || !showDocPreview) return null;
 
   return (
-    <div {...props}>
+    <div dir="auto" {...props}>
       <RawDocPreview id={id} loading={loading} />
     </div>
   );
@@ -338,9 +339,13 @@ export const ListViewDoc = ({ docId }: DocListItemProps) => {
             className={styles.listTitle}
             data-testid="doc-list-item-title"
           />
-          <DocPreview id={docId} className={styles.listPreview} />
+          <DocPreview
+            id={docId}
+            className={clsx(styles.listPreview, 'text-line')}
+          />
         </div>
         <div className={styles.listSpace} />
+        {contextValue.extensions?.values(docId, false)}
         <ListViewProperties docId={docId} />
         {quickActions.map(action => {
           return (
@@ -410,6 +415,7 @@ export const CardViewDoc = ({ docId }: DocListItemProps) => {
           )}
         </header>
         <DocPreview id={docId} className={styles.cardPreviewContainer} />
+        {contextValue.extensions?.values(docId, true)}
         <CardViewProperties docId={docId} />
       </li>
     </ContextMenu>

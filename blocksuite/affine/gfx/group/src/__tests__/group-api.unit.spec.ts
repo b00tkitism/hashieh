@@ -14,6 +14,7 @@ type TestElement = {
   index: string;
   group: TestElement | null;
   childElements: TestElement[];
+  childIds: string[];
   removeChildren?: (elements: TestElement[]) => void;
   addChildren?: (elements: TestElement[]) => void;
 };
@@ -30,6 +31,7 @@ const createElement = (
   index,
   group,
   childElements: [],
+  childIds: [],
 });
 
 const createUngroupFixture = () => {
@@ -41,6 +43,7 @@ const createUngroupFixture = () => {
   const childB = createElement('child-b', 'c1', group);
 
   group.childElements = [childB, childA];
+  group.childIds = ['child-b', 'child-a'];
   parent.childElements = [left, group, right];
 
   parent.removeChildren = vi.fn();

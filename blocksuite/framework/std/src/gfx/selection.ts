@@ -236,7 +236,10 @@ export class GfxSelectionManager extends GfxExtension {
           this.slots.cursorUpdated.next(cursor[0]);
         }
 
-        if ((surface.length === 0 && this.empty) || this.equals(surface)) {
+        if (
+          (surface.length === 0 && this.empty && !this.editing) ||
+          this.equals(surface)
+        ) {
           return;
         }
 

@@ -7,8 +7,8 @@ import {
 import {
   getFontMetrics,
   getFontString,
+  getLinesRTL,
   getLineWidth,
-  isRTL,
   measureTextInDOM,
   wrapTextDeltas,
 } from '@blocksuite/affine-gfx-text';
@@ -133,10 +133,12 @@ function renderText(
   ctx.textAlign = textAlign;
   ctx.textBaseline = 'alphabetic';
 
+  const linesRTL = getLinesRTL(text.toString(), lines);
+
   for (const [lineIndex, line] of lines.entries()) {
     for (const delta of line) {
       const str = delta.insert;
-      const rtl = isRTL(str);
+      const rtl = linesRTL[lineIndex];
       const shouldTemporarilyAttach = rtl && !ctx.canvas.isConnected;
       if (shouldTemporarilyAttach) {
         // to correctly render RTL text mixed with LTR, we have to append it

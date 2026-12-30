@@ -32,9 +32,7 @@ export class EmbedLoomBlockComponent extends EmbedBlockComponent<
   };
 
   refreshData = () => {
-    refreshEmbedLoomUrlData(this, this.fetchAbortController.signal).catch(
-      console.error
-    );
+    refreshEmbedLoomUrlData(this, this.beginPreview()).catch(console.error);
   };
 
   private _handleDoubleClick(event: MouseEvent) {
@@ -147,7 +145,7 @@ export class EmbedLoomBlockComponent extends EmbedBlockComponent<
                 : bannerImage
             }
           </div>
-          <div class="affine-embed-loom-content">
+          <div dir="auto" class="affine-embed-loom-content">
             <div class="affine-embed-loom-content-header">
               <div class="affine-embed-loom-content-title-icon">
                 ${titleIcon}

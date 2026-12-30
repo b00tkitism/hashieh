@@ -23,7 +23,9 @@ const optionsSchema = z.object({
         z.function().returns(z.void()),
         z.custom<EditorHost>(),
         z.custom<AffineInlineEditor>(),
-        z.instanceof(AbortSignal)
+        z.instanceof(AbortSignal),
+        // Close only. The caller has already replaced the trigger and query.
+        z.function().returns(z.void())
       )
       .returns(
         z.union([

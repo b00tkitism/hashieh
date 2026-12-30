@@ -180,6 +180,13 @@ export const ungroupCommand: Command<{ group: GroupElementModel }, {}> = (
       return;
     }
 
+    // The blocks of absent plugins have no element, only an ID in the group. The
+    // group would stay for them, although nobody can see or select it.
+    const visible = new Set(elements.map(element => element.id));
+    const hidden = group.childIds
+      .filter(id => !visible.has(id))
+      .map(id => (std.store.getModelById(id) ?? { id }) as GfxModel);
+
     const orderedElements = [...elements].sort((a, b) =>
       gfx.layer.compare(a, b)
     );
@@ -205,7 +212,7 @@ export const ungroupCommand: Command<{ group: GroupElementModel }, {}> = (
         batchRemoveChildren(parent, [group]);
       }
 
-      batchRemoveChildren(group, elements);
+      batchRemoveChildren(group, [...elements, ...hidden]);
 
       // keep relative index order of group children after ungroup
       orderedElements.forEach((element, idx) => {
@@ -216,7 +223,10 @@ export const ungroupCommand: Command<{ group: GroupElementModel }, {}> = (
       });
 
       if (parent !== null) {
-        batchAddChildren(parent, orderedElements);
+        batchAddChildren(parent, [
+          ...orderedElements,
+          ...hidden.filter(({ id }) => std.store.hasBlock(id)),
+        ]);
       }
     });
 

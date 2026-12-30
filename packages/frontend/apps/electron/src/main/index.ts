@@ -1,5 +1,6 @@
 import path from 'node:path';
 
+import { checkPluginSafeMode } from '@affine-ext/host/desktop';
 import * as Sentry from '@sentry/electron/main';
 import { IPCMode } from '@sentry/electron/main';
 import { app, protocol } from 'electron';
@@ -62,7 +63,8 @@ app.commandLine.appendSwitch('force-color-profile', 'srgb');
 
 // use the same data for internal & beta for testing
 if (overrideSession) {
-  const appName = buildType === 'stable' ? 'AFFiNE' : `AFFiNE-${buildType}`;
+  const appName =
+    buildType === 'stable' ? 'BetterAFFiNE' : `BetterAFFiNE-${buildType}`;
   const userDataPath = path.join(app.getPath('appData'), appName);
   app.setPath('userData', userDataPath);
   app.setPath('sessionData', userDataPath);
@@ -115,6 +117,7 @@ registerSecurityRestrictions();
 app
   .whenReady()
   .then(registerProtocol)
+  .then(BUILD_CONFIG.enablePlugins ? checkPluginSafeMode : undefined)
   .then(registerHandlers)
   .then(registerEvents)
   .then(launch)
@@ -141,7 +144,7 @@ if (process.env.SENTRY_RELEASE) {
   });
 }
 
-protocol.registerSchemesAsPrivileged([
+const schemes: Electron.CustomScheme[] = [
   {
     scheme: 'assets',
     privileges: {
@@ -150,6 +153,11 @@ protocol.registerSchemesAsPrivileged([
       supportFetchAPI: true,
       standard: true,
       stream: true,
+      // Keep the compiled code of the app between starts, as for web pages.
+      // Chromium compares the content, so an update runs its own code.
+      codeCache: true,
     },
   },
-]);
+];
+
+protocol.registerSchemesAsPrivileged(schemes);

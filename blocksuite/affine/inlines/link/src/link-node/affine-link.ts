@@ -17,7 +17,7 @@ import {
   ZERO_WIDTH_FOR_EMPTY_LINE,
 } from '@blocksuite/std/inline';
 import type { DeltaInsert } from '@blocksuite/store';
-import { css, html } from 'lit';
+import { css, html, nothing } from 'lit';
 import { property } from 'lit/decorators.js';
 import { type StyleInfo, styleMap } from 'lit/directives/style-map.js';
 
@@ -149,6 +149,7 @@ export class AffineLink extends WithDisposable(ShadowlessElement) {
       rel="noopener noreferrer"
       target="_blank"
       style=${styleMap(style)}
+      class=${/^(\w+:\/\/|www\.)/.test(this.delta.insert) ? 'ltr-text' : nothing}
       @click=${this.openLink}
       @auxclick=${this.openLink}
       @mouseup=${this._onMouseUp}

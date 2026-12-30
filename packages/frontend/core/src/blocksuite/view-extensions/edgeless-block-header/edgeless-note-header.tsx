@@ -1,5 +1,6 @@
 import { IconButton } from '@affine/component';
 import { DocService } from '@affine/core/modules/doc';
+import { useSignalValue } from '@affine/core/modules/doc-info/utils';
 import { EditorService } from '@affine/core/modules/editor';
 import { useInsidePeekView } from '@affine/core/modules/peek-view/view/modal-container';
 import { extractEmojiIcon } from '@affine/core/utils';
@@ -54,7 +55,7 @@ const EdgelessNoteToggleButton = ({ note }: { note: NoteBlockModel }) => {
     const { selection } = gfx;
 
     const dispose = selection.slots.updated.subscribe(() => {
-      if (selection.has(note.id) && selection.editing) {
+      if (selection.has(note.id) && selection.editing && !note.store.readonly) {
         note.store.transact(() => {
           note.props.edgeless.collapse = false;
         });
@@ -159,12 +160,13 @@ const NoteCopyLinkButton = ({ note }: { note: NoteBlockModel }) => {
 
 export const EdgelessNoteHeader = ({ note }: { note: NoteBlockModel }) => {
   const insidePeekView = useInsidePeekView();
+  const readonly = useSignalValue(note.store.readonly$);
 
   if (!note.isPageBlock()) return null;
 
   return (
     <div className={styles.header} data-testid="edgeless-page-block-header">
-      <EdgelessNoteToggleButton note={note} />
+      {!readonly && <EdgelessNoteToggleButton note={note} />}
       <OpenInPageButton />
       {!insidePeekView && <PageBlockInfoButton note={note} />}
       <NoteCopyLinkButton note={note} />

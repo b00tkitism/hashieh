@@ -89,6 +89,9 @@ export class QuickSearch extends Entity {
     });
   };
 
+  readonly globalQuery$ = this.state$.map(state =>
+    state?.options.globalSearch ? state.query : undefined
+  );
   query$ = this.state$.map(s => s?.query || '');
 
   setQuery = (query: string) => {

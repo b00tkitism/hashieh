@@ -12,6 +12,7 @@ import {
 } from '@blocksuite/icons/lit';
 import { html } from 'lit';
 
+import { dataViewMenuGroups } from '../../../core/action-menu.js';
 import type { KanbanSelectionController } from './controller/selection.js';
 import type { KanbanViewUILogic } from './kanban-view-ui-logic.js';
 
@@ -35,12 +36,24 @@ export const popCardMenu = (
   kanbanViewLogic: KanbanViewUILogic,
   ele: PopupTarget,
   rowId: string,
-  selection: KanbanSelectionController
+  selection: KanbanSelectionController,
+  columnId?: string
 ) => {
   const groups = (selection.view.groupTrait.groupsDataList$.value ?? []).filter(
     (v): v is NonNullable<typeof v> => v != null
   );
+  const active = selection.selection;
   popFilterableSimpleMenu(ele, [
+    ...dataViewMenuGroups({
+      view: kanbanViewLogic.view,
+      rowId,
+      columnId,
+      selectedRowIds:
+        active?.selectionType === 'card'
+          ? active.cards.map(v => v.cardId)
+          : [rowId],
+      current: () => selection.selection === active,
+    }),
     menu.action({
       name: 'Expand Card',
       prefix: ExpandFullIcon(),

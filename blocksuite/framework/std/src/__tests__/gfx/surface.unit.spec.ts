@@ -5,7 +5,7 @@ import {
 import { describe, expect, test, vi } from 'vitest';
 
 import { effects } from '../../effects.js';
-import type { TestShapeElement } from '../test-gfx-element.js';
+import { TestShapeElement } from '../test-gfx-element.js';
 import {
   RootBlockSchemaExtension,
   type SurfaceBlockModel,
@@ -41,6 +41,90 @@ const commonSetup = () => {
 };
 
 describe('surface basic', () => {
+  test('an element that comes back under its ID gets a new model', () => {
+    const { surfaceModel } = commonSetup();
+    const id = surfaceModel.addElement({
+      type: 'testShape',
+      xywh: '[0,0,10,10]',
+    });
+    const before = surfaceModel.getElementById(id)!;
+    const events: string[] = [];
+    surfaceModel.elementRemoved.subscribe(({ model }) => {
+      expect(model).toBe(before);
+      events.push('removed');
+    });
+    surfaceModel.elementAdded.subscribe(payload => {
+      expect(payload).toEqual({ id, local: true });
+      events.push('added');
+    });
+    // What another device sees of a deletion and its Undo at once.
+    const elements = surfaceModel.elements.getValue()!;
+    const copy = elements.get(id)!.clone();
+    copy.set('xywh', '[50,50,10,10]');
+    surfaceModel.store.spaceDoc.transact(() => {
+      elements.delete(id);
+      elements.set(id, copy);
+    });
+    expect(events).toEqual(['removed', 'added']);
+    const after = surfaceModel.getElementById(id)!;
+    expect(after).not.toBe(before);
+    expect(after.xywh).toBe('[50,50,10,10]');
+    expect(surfaceModel.getElementsByType('testShape')).toEqual([after]);
+    surfaceModel.updateElement(id, { xywh: '[70,70,10,10]' });
+    expect(copy.get('xywh')).toBe('[70,70,10,10]');
+  });
+
+  test('native element data stages without middleware, live models or document writes', () => {
+    const { surfaceModel } = commonSetup();
+    const changes = vi.fn();
+    const middleware = vi.fn(() => {
+      throw new Error('Editing preferences must not run while staging');
+    });
+    surfaceModel.store.spaceDoc.on('update', changes);
+    surfaceModel.applyMiddlewares([middleware]);
+    const data = surfaceModel.createElementData(
+      { type: 'testShape', xywh: '[10,20,30,40]' },
+      'draft-shape'
+    );
+    expect(data.doc).toBeNull();
+    expect(surfaceModel.elementModels).toHaveLength(0);
+    expect(changes).not.toHaveBeenCalled();
+    expect(middleware).not.toHaveBeenCalled();
+    surfaceModel.store.spaceDoc.transact(() => {
+      surfaceModel.elements.getValue()?.set('draft-shape', data);
+    });
+    expect(changes).toHaveBeenCalledOnce();
+    expect(surfaceModel.getElementById('draft-shape')?.xywh).toBe(
+      '[10,20,30,40]'
+    );
+  });
+
+  test('failed native drafts dispose temporary models and restore constructor state', () => {
+    const { surfaceModel } = commonSetup();
+    const destroyed = vi.spyOn(TestShapeElement.prototype, 'onDestroyed');
+    expect(() =>
+      surfaceModel.createElementData({ type: 'testShape', h: 20 })
+    ).toThrow();
+    expect(destroyed).toHaveBeenCalledOnce();
+    class FailedShape extends TestShapeElement {
+      constructor(...args: ConstructorParameters<typeof TestShapeElement>) {
+        super(...args);
+        throw new Error('Invalid staged shape');
+      }
+    }
+    surfaceModel['_extendElement']({ failure: FailedShape });
+    expect(() => surfaceModel.createElementData({ type: 'failure' })).toThrow(
+      'Invalid staged shape'
+    );
+    expect(Reflect.get(FailedShape, '_decoratorState')).toBeUndefined();
+    expect(surfaceModel['_decoratorState'].creating).toBe(false);
+    expect(surfaceModel['_decoratorState'].skipField).toBe(false);
+    expect(
+      surfaceModel.createElementData({ type: 'testShape' }).doc
+    ).toBeNull();
+    expect(surfaceModel.elementModels).toHaveLength(0);
+    destroyed.mockRestore();
+  });
   test('addElement should work correctly', () => {
     const { surfaceModel: model } = commonSetup();
     const id = model.addElement({
@@ -382,6 +466,26 @@ describe('surface group index cache', () => {
     expect(model._groupChildIdsMap.has('group-2')).toBe(false);
     expect(model._parentGroupMap.has('x')).toBe(false);
     expect(model._parentGroupMap.has('y')).toBe(false);
+  });
+
+  test('a parent found by getGroup should be forgotten with the child', () => {
+    const { surfaceModel } = commonSetup();
+    const model = surfaceModel as any;
+    const shapeId = surfaceModel.addElement({ type: 'testShape' });
+    const children = new Set([shapeId]);
+    const group = {
+      id: 'group-3',
+      hasChild: ({ id }: { id: string }) => children.has(id),
+    };
+    model._groupLikeModels.set(group.id, group);
+
+    for (const previous of [undefined, []]) {
+      children.add(shapeId);
+      expect(surfaceModel.getGroup(shapeId)).toBe(group);
+      children.clear();
+      model._syncGroupChildrenIndex(group.id, [], previous);
+      expect(surfaceModel.getGroup(shapeId)).toBeNull();
+    }
   });
 
   test('getGroup should recover from stale cache and update reverse lookup', () => {

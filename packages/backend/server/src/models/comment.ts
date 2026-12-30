@@ -1,5 +1,10 @@
+import type { CommentEntryQuery, CommentEntrySnapshot } from '@affine/realtime';
 import { Injectable } from '@nestjs/common';
-import { Comment as CommentType, Reply as ReplyType } from '@prisma/client';
+import {
+  type Comment as CommentType,
+  Prisma,
+  type Reply as ReplyType,
+} from '@prisma/client';
 import { z } from 'zod';
 
 import { CommentNotFound } from '../base';
@@ -188,6 +193,76 @@ export class CommentModel extends BaseModel {
     }));
 
     return commentWithReplies;
+  }
+
+  /** Read threads and their replies separately. Keep the global sequence
+   * private and permit continuation after a soft-deleted entry. */
+  async entries({
+    workspaceId,
+    docId,
+    threadId,
+    id,
+    after,
+    limit,
+  }: CommentEntryQuery) {
+    const scope = { workspaceId, docId };
+    const cursor =
+      after &&
+      (threadId
+        ? await this.db.reply.findFirst({
+            where: { ...scope, commentId: threadId, id: after },
+            select: { sid: true },
+          })
+        : await this.db.comment.findFirst({
+            where: { ...scope, id: after },
+            select: { sid: true },
+          }));
+    if (after && !cursor) return { items: [], hasMore: false, stale: true };
+    const read = async (replies: boolean) => {
+      const table = replies ? Prisma.sql`replies` : Prisma.sql`comments`;
+      const parent = replies
+        ? Prisma.sql`entry.comment_id`
+        : Prisma.sql`entry.id`;
+      const source = replies ? Prisma.sql`root` : Prisma.sql`entry`;
+      const thread = replies
+        ? Prisma.sql`INNER JOIN comments root ON root.id = entry.comment_id
+        AND root.workspace_id=entry.workspace_id AND root.doc_id=entry.doc_id AND root.deleted_at IS NULL`
+        : Prisma.empty;
+      return this.db.$queryRaw<CommentEntrySnapshot[]>`
+        SELECT entry.id, ${parent} AS "threadId", ${replies ? 'reply' : 'comment'}::text AS kind,
+          ${source}.resolved AS resolved,
+          CASE WHEN ${source}.content->>'mode'='edgeless' THEN 'edgeless' ELSE 'page' END AS mode,
+          (extract(epoch from entry.created_at)*1000)::float8 AS "createdAt",
+          (extract(epoch from entry.updated_at)*1000)::float8 AS "updatedAt",
+          jsonb_build_object('id',u.id,'name',u.name,'avatarUrl',u.avatar_url) AS "user",
+          jsonb_build_object(
+            'snapshot', CASE WHEN octet_length((entry.content->'snapshot')::text)<=196608
+              THEN entry.content->'snapshot' ELSE NULL END,
+            'preview', CASE WHEN jsonb_typeof(entry.content->'preview')='string'
+              AND octet_length((entry.content->'preview')::text)<=65536
+              THEN entry.content->'preview' ELSE NULL END
+          ) AS content
+        FROM ${table} entry
+        INNER JOIN users u ON u.id=entry.user_id
+        ${thread}
+        WHERE entry.workspace_id=${workspaceId} AND entry.doc_id=${docId} AND entry.deleted_at IS NULL
+          ${id ? Prisma.sql`AND entry.id=${id}` : Prisma.empty}
+          ${threadId ? Prisma.sql`AND entry.comment_id=${threadId}` : Prisma.empty}
+          ${cursor ? Prisma.sql`AND entry.sid > ${cursor.sid}` : Prisma.empty}
+        ORDER BY entry.sid ASC LIMIT ${id ? 1 : limit + 1}
+      `;
+    };
+    let rows = await read(!!threadId);
+    if (id && !rows.length) rows = await read(true);
+    const items: CommentEntrySnapshot[] = [];
+    let remaining = 1024 * 1024;
+    for (const row of rows.slice(0, limit)) {
+      const size = Buffer.byteLength(JSON.stringify(row));
+      if (items.length && size > remaining) break;
+      items.push(row);
+      remaining -= size;
+    }
+    return { items, hasMore: items.length < rows.length, stale: false };
   }
 
   async listChanges(

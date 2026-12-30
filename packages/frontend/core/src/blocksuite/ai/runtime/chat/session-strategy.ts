@@ -21,13 +21,15 @@ export type OpenSessionResult =
 export interface AIChatSessionStrategy {
   loadInitialSession(
     scope: AIChatScope,
-    request: AIRequestService
+    request: AIRequestService,
+    signal?: AbortSignal
   ): Promise<CopilotChatHistoryFragment | null>;
   createDraftSession(scope: AIChatScope): AIChatTab;
   createSession(
     scope: AIChatScope,
     request: AIRequestService,
-    options?: { pinned?: boolean }
+    options?: { pinned?: boolean },
+    signal?: AbortSignal
   ): Promise<CopilotChatHistoryFragment | null | undefined>;
   canOpenAsTab(
     session: CopilotChatHistoryFragment,
@@ -39,23 +41,48 @@ export interface AIChatSessionStrategy {
   ): OpenSessionResult;
 }
 
+async function loadSessionHistory(
+  request: AIRequestService,
+  workspaceId: string,
+  sessionId: string,
+  fallback: CopilotChatHistoryFragment | null,
+  signal?: AbortSignal
+) {
+  if (signal?.aborted) return null;
+  const session = await request.getSession(workspaceId, sessionId, signal);
+  return signal?.aborted ? null : (session ?? fallback);
+}
+
 export class DocAIChatSessionStrategy implements AIChatSessionStrategy {
-  async loadInitialSession(scope: AIChatScope, request: AIRequestService) {
-    if (scope.kind !== 'doc') return null;
-    const pinned = await request.getSessions(scope.workspaceId, undefined, {
-      pinned: true,
-      limit: 1,
-    });
+  async loadInitialSession(
+    scope: AIChatScope,
+    request: AIRequestService,
+    signal?: AbortSignal
+  ) {
+    if (scope.kind !== 'doc' || signal?.aborted) return null;
+    const pinned = await request.getSessions(
+      scope.workspaceId,
+      undefined,
+      { pinned: true, limit: 1 },
+      signal
+    );
+    if (signal?.aborted) return null;
     if (Array.isArray(pinned) && pinned[0]) {
-      return (
-        (await request.getSession(scope.workspaceId, pinned[0].sessionId)) ??
-        pinned[0]
+      return loadSessionHistory(
+        request,
+        scope.workspaceId,
+        pinned[0].sessionId,
+        pinned[0],
+        signal
       );
     }
     if (scope.pendingSessionId) {
-      return (
-        (await request.getSession(scope.workspaceId, scope.pendingSessionId)) ??
-        null
+      return loadSessionHistory(
+        request,
+        scope.workspaceId,
+        scope.pendingSessionId,
+        null,
+        signal
       );
     }
 
@@ -66,13 +93,18 @@ export class DocAIChatSessionStrategy implements AIChatSessionStrategy {
         action: false,
         fork: false,
         limit: 1,
-      }
+      },
+      signal
     );
+    if (signal?.aborted) return null;
     const session = docSessions?.[0];
     if (!session) return null;
-    return (
-      (await request.getSession(scope.workspaceId, session.sessionId)) ??
-      session
+    return loadSessionHistory(
+      request,
+      scope.workspaceId,
+      session.sessionId,
+      session,
+      signal
     );
   }
 
@@ -83,16 +115,20 @@ export class DocAIChatSessionStrategy implements AIChatSessionStrategy {
   createSession(
     scope: AIChatScope,
     request: AIRequestService,
-    options: { pinned?: boolean } = {}
+    options: { pinned?: boolean } = {},
+    signal?: AbortSignal
   ) {
-    if (scope.kind !== 'doc') return Promise.resolve(null);
-    return request.createSessionWithHistory({
-      workspaceId: scope.workspaceId,
-      docId: scope.docId,
-      promptName: 'Chat With AFFiNE AI',
-      reuseLatestChat: false,
-      pinned: options.pinned,
-    });
+    if (scope.kind !== 'doc' || signal?.aborted) return Promise.resolve(null);
+    return request.createSessionWithHistory(
+      {
+        workspaceId: scope.workspaceId,
+        docId: scope.docId,
+        promptName: 'Chat With AFFiNE AI',
+        reuseLatestChat: false,
+        pinned: options.pinned,
+      },
+      signal
+    );
   }
 
   canOpenAsTab(session: CopilotChatHistoryFragment, scope: AIChatScope) {
@@ -121,16 +157,27 @@ export class DocAIChatSessionStrategy implements AIChatSessionStrategy {
 }
 
 export class WorkspaceAIChatSessionStrategy implements AIChatSessionStrategy {
-  async loadInitialSession(scope: AIChatScope, request: AIRequestService) {
-    const sessions = await request.getSessions(scope.workspaceId, undefined, {
-      pinned: true,
-      limit: 1,
-    });
+  async loadInitialSession(
+    scope: AIChatScope,
+    request: AIRequestService,
+    signal?: AbortSignal
+  ) {
+    if (signal?.aborted) return null;
+    const sessions = await request.getSessions(
+      scope.workspaceId,
+      undefined,
+      { pinned: true, limit: 1 },
+      signal
+    );
+    if (signal?.aborted) return null;
     const session = sessions?.[0];
     if (!session) return null;
-    return (
-      (await request.getSession(scope.workspaceId, session.sessionId)) ??
-      session
+    return loadSessionHistory(
+      request,
+      scope.workspaceId,
+      session.sessionId,
+      session,
+      signal
     );
   }
 
@@ -141,14 +188,19 @@ export class WorkspaceAIChatSessionStrategy implements AIChatSessionStrategy {
   createSession(
     scope: AIChatScope,
     request: AIRequestService,
-    options: { pinned?: boolean } = {}
+    options: { pinned?: boolean } = {},
+    signal?: AbortSignal
   ) {
-    return request.createSessionWithHistory({
-      workspaceId: scope.workspaceId,
-      promptName: 'Chat With AFFiNE AI',
-      reuseLatestChat: false,
-      pinned: options.pinned,
-    });
+    if (signal?.aborted) return Promise.resolve(null);
+    return request.createSessionWithHistory(
+      {
+        workspaceId: scope.workspaceId,
+        promptName: 'Chat With AFFiNE AI',
+        reuseLatestChat: false,
+        pinned: options.pinned,
+      },
+      signal
+    );
   }
 
   canOpenAsTab(session: CopilotChatHistoryFragment, scope: AIChatScope) {
@@ -161,7 +213,11 @@ export class WorkspaceAIChatSessionStrategy implements AIChatSessionStrategy {
 }
 
 export class ForkAIChatSessionStrategy implements AIChatSessionStrategy {
-  async loadInitialSession(scope: AIChatScope, request: AIRequestService) {
+  async loadInitialSession(
+    scope: AIChatScope,
+    request: AIRequestService,
+    signal?: AbortSignal
+  ) {
     if (
       scope.kind !== 'fork' &&
       scope.kind !== 'chat-block' &&
@@ -171,9 +227,13 @@ export class ForkAIChatSessionStrategy implements AIChatSessionStrategy {
     }
     const parentSessionId =
       'parentSessionId' in scope ? scope.parentSessionId : undefined;
-    if (!parentSessionId) return null;
-    return (
-      (await request.getSession(scope.workspaceId, parentSessionId)) ?? null
+    if (!parentSessionId || signal?.aborted) return null;
+    return loadSessionHistory(
+      request,
+      scope.workspaceId,
+      parentSessionId,
+      null,
+      signal
     );
   }
 
@@ -184,31 +244,45 @@ export class ForkAIChatSessionStrategy implements AIChatSessionStrategy {
   async createSession(
     scope: AIChatScope,
     request: AIRequestService,
-    options: { pinned?: boolean } = {}
+    options: { pinned?: boolean } = {},
+    signal?: AbortSignal
   ) {
+    if (signal?.aborted) return null;
     const docId = 'docId' in scope ? scope.docId : undefined;
     const parentSessionId =
       'parentSessionId' in scope ? scope.parentSessionId : undefined;
     if (!parentSessionId) {
-      return request.createSessionWithHistory({
-        workspaceId: scope.workspaceId,
-        docId,
-        promptName: 'Chat With AFFiNE AI',
-        reuseLatestChat: false,
-        pinned: options.pinned,
-      });
+      return request.createSessionWithHistory(
+        {
+          workspaceId: scope.workspaceId,
+          docId,
+          promptName: 'Chat With AFFiNE AI',
+          reuseLatestChat: false,
+          pinned: options.pinned,
+        },
+        signal
+      );
     }
 
     const latestMessageId =
       'latestMessageId' in scope ? scope.latestMessageId : undefined;
-    const forkSessionId = await request.forkChat({
-      workspaceId: scope.workspaceId,
-      docId: docId ?? '',
-      sessionId: parentSessionId,
-      ...(latestMessageId ? { latestMessageId } : {}),
-    });
-    if (!forkSessionId) return null;
-    return request.getSession(scope.workspaceId, forkSessionId);
+    const forkSessionId = await request.forkChat(
+      {
+        workspaceId: scope.workspaceId,
+        docId: docId ?? '',
+        sessionId: parentSessionId,
+        ...(latestMessageId ? { latestMessageId } : {}),
+      },
+      signal
+    );
+    if (!forkSessionId || signal?.aborted) return null;
+    return loadSessionHistory(
+      request,
+      scope.workspaceId,
+      forkSessionId,
+      null,
+      signal
+    );
   }
 
   canOpenAsTab(session: CopilotChatHistoryFragment, scope: AIChatScope) {

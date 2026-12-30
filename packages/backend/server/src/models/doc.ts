@@ -650,6 +650,29 @@ export class DocModel extends BaseModel {
     );
   }
 
+  /** Keyset pagination over published pages only. Do not fetch bodies, titles or counts. */
+  async publishedPage(
+    workspaceId: string,
+    after: string | undefined,
+    limit: number
+  ) {
+    const cursor = after
+      ? Prisma.sql`AND page.page_id > ${after}`
+      : Prisma.empty;
+    return this.db.$queryRaw<{ docId: string; mode: number }[]>`
+      SELECT page.page_id AS "docId", page.mode
+      FROM workspace_pages page
+      JOIN doc_access_policies policy ON policy.workspace_id=page.workspace_id AND policy.doc_id=page.page_id
+      WHERE page.workspace_id=${workspaceId} ${cursor}
+        AND page.lifecycle_state IS DISTINCT FROM 'deleted' AND NOT page.blocked
+        AND policy.visibility='public' AND policy.public_role='external'
+        AND policy.published_at IS NOT NULL AND page.published_at IS NOT NULL
+        AND (EXISTS (SELECT 1 FROM snapshots WHERE workspace_id=page.workspace_id AND guid=page.page_id)
+          OR EXISTS (SELECT 1 FROM updates WHERE workspace_id=page.workspace_id AND guid=page.page_id))
+      ORDER BY page.page_id LIMIT ${limit}
+    `;
+  }
+
   /**
    * Find the workspace public doc metas.
    */

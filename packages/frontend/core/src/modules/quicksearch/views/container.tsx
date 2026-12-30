@@ -1,8 +1,10 @@
 import { UserFriendlyError } from '@affine/error';
 import { useI18n } from '@affine/i18n';
+import { PluginSearchResults } from '@affine-ext/host';
 import { useLiveData, useServices } from '@toeverything/infra';
 import { useCallback, useMemo } from 'react';
 
+import { WorkspaceService } from '../../workspace';
 import { QuickSearchService } from '../services/quick-search';
 import type { QuickSearchGroup } from '../types/group';
 import type { QuickSearchItem } from '../types/item';
@@ -10,12 +12,14 @@ import { CMDK } from './cmdk';
 import { QuickSearchModal } from './modal';
 
 export const QuickSearchContainer = () => {
-  const { quickSearchService } = useServices({
+  const { quickSearchService, workspaceService } = useServices({
     QuickSearchService,
+    WorkspaceService,
   });
   const quickSearch = quickSearchService.quickSearch;
   const open = useLiveData(quickSearch.show$);
   const query = useLiveData(quickSearch.query$);
+  const globalQuery = useLiveData(quickSearch.globalQuery$);
   const loading = useLiveData(quickSearch.isLoading$);
   const loadingProgress = useLiveData(quickSearch.loadingProgress$);
   const items = useLiveData(quickSearch.items$);
@@ -88,7 +92,14 @@ export const QuickSearchContainer = () => {
         onSubmit={handleSubmit}
         inputLabel={options?.label && i18n.t(options.label)}
         placeholder={options?.placeholder && i18n.t(options.placeholder)}
-      />
+      >
+        {open && globalQuery ? (
+          <PluginSearchResults
+            workspace={workspaceService.workspace.id}
+            query={globalQuery}
+          />
+        ) : null}
+      </CMDK>
     </QuickSearchModal>
   );
 };

@@ -151,12 +151,13 @@ export class TableSingleView extends SingleViewBase<TableViewData> {
         const sorted = sortByManually(
           ids,
           v => v,
-          this.groupProperties.map(v => v.key)
+          this.groupProperties.filter(v => !v.implicitOrder).map(v => v.key)
         );
         // If descending order is requested, reverse the sorted array
         return asc === false ? sorted.reverse() : sorted;
       },
       sortRow: (key, rows) => {
+        if (this.sortManager.hasSort$.value) return rows;
         const property = this.groupProperties.find(v => v.key === key);
         return sortByManually(
           rows,
@@ -171,7 +172,9 @@ export class TableSingleView extends SingleViewBase<TableViewData> {
             groupProperties: keys.map(key => {
               const property = map.get(key);
               if (property) {
-                return property;
+                return property.implicitOrder
+                  ? { ...property, implicitOrder: false }
+                  : property;
               }
               return {
                 key,
@@ -223,15 +226,7 @@ export class TableSingleView extends SingleViewBase<TableViewData> {
             }
             list[idx] = { ...target, hide };
           } else {
-            const order = (this.groupTrait.groupsDataListAll$.value ?? [])
-              .map(g => g?.key)
-              .filter((k): k is string => !!k);
-            let insertPos = 0;
-            for (const k of order) {
-              if (k === key) break;
-              if (list.some(g => g.key === k)) insertPos++;
-            }
-            list.splice(insertPos, 0, { key, hide, manuallyCardSort: [] });
+            list.push({ key, hide, manuallyCardSort: [], implicitOrder: true });
           }
           return { groupProperties: list };
         });
@@ -324,6 +319,7 @@ export class TableSingleView extends SingleViewBase<TableViewData> {
     () => {
       return this.propertiesRaw$.value.map(property => {
         return {
+          ...property.viewData$.value,
           id: property.id,
           hide: property.hide$.value,
           width: property.width$.value,
@@ -434,10 +430,12 @@ export class TableProperty extends PropertyBase {
     updater: (viewData: TableColumnData) => Partial<TableColumnData>
   ): void {
     this.tableView.dataUpdate(data => {
+      const current = data.columns.some(column => column.id === this.id)
+        ? data.columns
+        : this.tableView.computedProperties$.value;
       return {
-        ...data,
-        columns: this.tableView.computedProperties$.value.map(v =>
-          v.id === this.id ? { ...v, ...updater(v) } : v
+        columns: current.map(v =>
+          v.id === this.id ? { ...v, ...updater({ ...v }) } : v
         ),
       };
     });

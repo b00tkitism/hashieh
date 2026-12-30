@@ -1,12 +1,15 @@
 import './setup';
 
 import { Telemetry } from '@affine/core/components/telemetry';
+import { bootPluginHost } from '@affine-ext/host';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { App } from './app';
-
-function mountApp() {
+async function mountApp() {
+  await bootPluginHost('mobile');
+  // As on the desktop page: the app comes with the first files, not with some
+  // two hundred small ones after them.
+  const { App } = await import(/* webpackMode: "eager" */ './app');
   // oxlint-disable-next-line no-non-null-assertion
   const root = document.getElementById('app')!;
   createRoot(root).render(
@@ -17,8 +20,8 @@ function mountApp() {
   );
 }
 
-try {
-  mountApp();
-} catch (err) {
+mountApp().catch(err => {
   console.error('Failed to bootstrap app', err);
-}
+  // The page itself shows a sentence instead of an empty page.
+  window.dispatchEvent(new Event('app-start-failed'));
+});

@@ -14,6 +14,7 @@ import {
 } from '@blocksuite/affine-shared/utils';
 import { IS_MAC } from '@blocksuite/global/env';
 import { KeymapExtension, TextSelection } from '@blocksuite/std';
+import { captureTextSplit } from '@blocksuite/store';
 
 import { addParagraphCommand } from './commands/add-paragraph.js';
 import {
@@ -149,13 +150,20 @@ export const ParagraphKeymapExtension = KeymapExtension(
 
         raw.preventDefault();
 
-        if (model.props.type.startsWith('h') && model.props.collapsed) {
+        // At the start, the blank line goes above the heading and its section.
+        const isStart = inlineRange.index === 0 && !isEnd;
+        if (
+          model.props.type.startsWith('h') &&
+          model.props.collapsed &&
+          !isStart
+        ) {
           const parent = store.getParent(model);
           if (!parent) return true;
           const index = parent.children.indexOf(model);
           if (index === -1) return true;
           const collapsedSiblings = calculateCollapsedSiblings(model);
 
+          const finish = captureTextSplit(store, model.id, inlineRange.index);
           const rightText = model.props.text.split(inlineRange.index);
           const newId = store.addBlock(
             model.flavour,
@@ -164,6 +172,7 @@ export const ParagraphKeymapExtension = KeymapExtension(
             index + collapsedSiblings.length + 1
           );
 
+          finish(newId);
           focusTextModel(std, newId);
 
           return true;
