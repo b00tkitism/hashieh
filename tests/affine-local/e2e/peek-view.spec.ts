@@ -10,9 +10,11 @@ import {
   clickNewPageButton,
   createLinkedPage,
   createSyncedPageInEdgeless,
+  getBlockSuiteEditorTitle,
   type,
   waitForEmptyEditor,
 } from '@affine-test/kit/utils/page-logic';
+import { getCurrentDocIdFromUrl } from '@affine-test/kit/utils/url';
 import { expect } from '@playwright/test';
 
 test.beforeEach(async ({ page }) => {
@@ -227,26 +229,30 @@ test('can open peek view for embedded frames', async ({ page }) => {
   await expect(peekView).toBeHidden();
 });
 
-test.skip('can open peek view for fav link', async ({ page }) => {
-  // give current page a title
-  await page.keyboard.insertText('test page title');
+test('can open peek view for fav link', async ({ page }) => {
+  const id = getCurrentDocIdFromUrl(page);
+  await getBlockSuiteEditorTitle(page).fill('test page title');
   await page.getByTestId('pin-button').click();
-  await expect(page.locator('[data-testid="pin-button"].active')).toBeVisible();
-
-  await page
-    .getByTestId('favourites')
-    .locator('[data-favourite-page-item]:has-text("test page title")')
-    .click({
-      modifiers: ['Shift'],
-    });
+  const favorite = page
+    .getByTestId('navigation-panel-favorites')
+    .getByTestId(`navigation-panel-doc-${id}`);
+  await expect(favorite).toHaveText('test page title');
+  await page.getByTestId('all-pages').click();
+  await expect(page).toHaveURL(/\/all(?:[?#]|$)/);
+  const origin = page.url();
+  await favorite.getByRole('link').click({ modifiers: ['Shift'] });
 
   // verify peek view is opened
   await expect(page.getByTestId('peek-view-modal')).toBeVisible();
   await expect(page.getByTestId('peek-view-modal')).toContainText(
     'test page title'
   );
+  await expect(page).toHaveURL(origin);
 
   // can close modal when navigate
-  await openHomePage(page);
+  await page
+    .locator('[data-testid="peek-view-control"][data-action-name="open"]')
+    .click();
   await expect(page.getByTestId('peek-view-modal')).not.toBeVisible();
+  await expect.poll(() => getCurrentDocIdFromUrl(page)).toBe(id);
 });
