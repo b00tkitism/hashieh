@@ -34,6 +34,9 @@ export async function refreshEmbedYoutubeUrlData(
     creatorUrl = null,
     creatorImage = null;
 
+  const { url } = embedYoutubeElement.model.props;
+  const stale = () =>
+    signal?.aborted || embedYoutubeElement.model.props.url !== url;
   try {
     embedYoutubeElement.loading = true;
 
@@ -60,7 +63,7 @@ export async function refreshEmbedYoutubeUrlData(
       creatorImage = null,
     } = youtubeUrlData);
 
-    if (signal?.aborted || embedYoutubeElement.store.readonly) return;
+    if (stale() || embedYoutubeElement.store.readonly) return;
 
     embedYoutubeElement.store.updateBlock(embedYoutubeElement.model, {
       image,
@@ -71,9 +74,9 @@ export async function refreshEmbedYoutubeUrlData(
       creatorImage,
     });
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) return;
+    if (stale() || isAbortError(error)) return;
     throw error;
   } finally {
-    embedYoutubeElement.loading = false;
+    if (!stale()) embedYoutubeElement.loading = false;
   }
 }

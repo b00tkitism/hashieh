@@ -16,7 +16,7 @@ import {
   UploadIcon,
 } from '@blocksuite/icons/lit';
 import { Signal } from '@preact/signals-core';
-import { css, html, type TemplateResult } from 'lit';
+import { css, html, type PropertyValues, type TemplateResult } from 'lit';
 import { property, query, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 
@@ -119,6 +119,12 @@ export class ChatPanelAddPopover extends SignalWatcher(
   `;
 
   private accessor _query = '';
+  private picker?: { controller: AbortController; popup: AbortController };
+  private pickerSequence = 0;
+  private focusFrame?: number;
+  private scrollFrame?: number;
+  private activatedKey?: string;
+  private menuIsCurrent = () => false;
 
   @property({ attribute: false })
   accessor independentMode: boolean | undefined;
@@ -131,15 +137,16 @@ export class ChatPanelAddPopover extends SignalWatcher(
 
   private readonly _toggleMode = (mode: AddPopoverMode) => {
     this._mode = mode;
-    this._activatedIndex = 0;
     this._query = '';
     this._updateSearchGroup();
     this._focusSearchInput();
   };
 
   private _focusSearchInput() {
-    requestAnimationFrame(() => {
-      this.searchInput.focus();
+    if (this.focusFrame !== undefined) cancelAnimationFrame(this.focusFrame);
+    this.focusFrame = requestAnimationFrame(() => {
+      this.focusFrame = undefined;
+      if (this.isConnected) this.searchInput?.focus();
     });
   }
 
@@ -167,24 +174,55 @@ export class ChatPanelAddPopover extends SignalWatcher(
     ],
   };
 
-  private readonly _addFileChip = async () => {
-    const files = await openFilesWith();
-    if (!files || files.length === 0) return;
+  private readonly _addFileChip = () => this.pickFiles(false);
 
-    this.abortController.abort();
-    await addFilesToChat(files, {
-      addImages: this.addImages,
-      addChip: this.addChip,
-    });
-    this._track('file');
-  };
+  private readonly _addImageChip = () => this.pickFiles(true);
 
-  private readonly _addImageChip = async () => {
-    const images = await openFilesWith('Images');
-    if (!images) return;
-    this.abortController.abort();
-    this.addImages(images);
-  };
+  private async pickFiles(imagesOnly: boolean) {
+    const { abortController, addImages, addChip } = this;
+    if (!this.isConnected || abortController.signal.aborted) return;
+    const sequence = ++this.pickerSequence;
+    this.picker?.controller.abort();
+    if (
+      sequence !== this.pickerSequence ||
+      !this.isConnected ||
+      this.abortController !== abortController ||
+      abortController.signal.aborted
+    )
+      return;
+    const picker = {
+      controller: new AbortController(),
+      popup: abortController,
+    };
+    this.picker = picker;
+    const signal = AbortSignal.any([
+      picker.controller.signal,
+      abortController.signal,
+    ]);
+    const isCurrent = () =>
+      this.isConnected &&
+      this.picker === picker &&
+      this.abortController === abortController &&
+      !signal.aborted;
+    try {
+      const files = await openFilesWith(imagesOnly ? 'Images' : 'Any', true, {
+        signal,
+      });
+      if (!files?.length || !isCurrent()) return;
+      this.picker = undefined;
+      abortController.abort();
+      if (imagesOnly) addImages(files);
+      else {
+        await addFilesToChat(files, { addImages, addChip });
+        this._track('file');
+      }
+    } catch {
+      if (isCurrent()) console.warn('AI chat files could not be selected.');
+    } finally {
+      if (this.picker === picker) this.picker = undefined;
+      picker.controller.abort();
+    }
+  }
 
   private readonly uploadGroup: MenuGroup = {
     name: 'Upload',
@@ -250,12 +288,12 @@ export class ChatPanelAddPopover extends SignalWatcher(
 
   private get _flattenMenuGroup() {
     return this._menuGroup.flatMap(group => {
-      return resolveSignal(group.items);
+      return resolveSignal(group.items).map(item => ({
+        key: JSON.stringify([group.name, item.key]),
+        item,
+      }));
     });
   }
-
-  @state()
-  private accessor _activatedIndex = 0;
 
   @state()
   private accessor _mode: AddPopoverMode = AddPopoverMode.Default;
@@ -289,7 +327,7 @@ export class ChatPanelAddPopover extends SignalWatcher(
   override connectedCallback() {
     super.connectedCallback();
     this._updateSearchGroup();
-    document.addEventListener('keydown', this._handleKeyDown);
+    this.addEventListener('keydown', this._handleKeyDown);
   }
 
   override firstUpdated() {
@@ -297,15 +335,46 @@ export class ChatPanelAddPopover extends SignalWatcher(
   }
 
   override disconnectedCallback() {
+    this.picker?.controller.abort();
+    this.picker = undefined;
+    if (this.focusFrame !== undefined) cancelAnimationFrame(this.focusFrame);
+    this.focusFrame = undefined;
+    if (this.scrollFrame !== undefined) cancelAnimationFrame(this.scrollFrame);
+    this.scrollFrame = undefined;
     super.disconnectedCallback();
-    document.removeEventListener('keydown', this._handleKeyDown);
+    this.removeEventListener('keydown', this._handleKeyDown);
     this._menuGroupAbortController.abort();
   }
 
+  protected override willUpdate(_changedProperties: PropertyValues) {
+    if (this.picker && this.picker.popup !== this.abortController)
+      this.picker.controller.abort();
+  }
+
   override render() {
+    const {
+      abortController,
+      addChip,
+      addImages,
+      searchMenuConfig,
+      docDisplayConfig,
+    } = this;
+    const search = this._menuGroupAbortController;
+    const isCurrent = () =>
+      this.isConnected &&
+      this.abortController === abortController &&
+      !abortController.signal.aborted &&
+      this._menuGroupAbortController === search &&
+      !search.signal.aborted &&
+      this.addChip === addChip &&
+      this.addImages === addImages &&
+      this.searchMenuConfig === searchMenuConfig &&
+      this.docDisplayConfig === docDisplayConfig;
+    this.menuIsCurrent = isCurrent;
+    this.activatedKey ??= this._flattenMenuGroup[0]?.key;
     return html`<div class="ai-add-popover" data-testid="ai-add-popover">
       ${this._renderSearchInput()} ${this._renderDivider()}
-      ${this._renderMenuGroup(this._menuGroup)}
+      ${this._renderMenuGroup(this._menuGroup, isCurrent)}
     </div>`;
   }
 
@@ -342,7 +411,7 @@ export class ChatPanelAddPopover extends SignalWatcher(
     return html`<div class="no-result">No Result</div>`;
   }
 
-  private _renderMenuGroup(groups: MenuGroup[]) {
+  private _renderMenuGroup(groups: MenuGroup[], isCurrent: () => boolean) {
     let startIndex = 0;
     return repeat(
       groups,
@@ -353,7 +422,7 @@ export class ChatPanelAddPopover extends SignalWatcher(
         const menuGroup = html`<div class="menu-group">
           ${
             items.length > 0
-              ? this._renderMenuItems(items, startIndex)
+              ? this._renderMenuItems(group.name, items, startIndex, isCurrent)
               : (group.noResult?.() ?? this._renderNoResult())
           }
           ${
@@ -368,23 +437,30 @@ export class ChatPanelAddPopover extends SignalWatcher(
     );
   }
 
-  private _renderMenuItems(items: MenuItem[], startIndex: number) {
+  private _renderMenuItems(
+    group: string,
+    items: MenuItem[],
+    startIndex: number,
+    isCurrent: () => boolean
+  ) {
     return html`<div class="menu-items">
       ${repeat(
         items,
         item => item.key,
-        ({ key, name, icon, action, testId }, idx) => {
+        ({ key, name, icon, testId }, idx) => {
           const curIdx = startIndex + idx;
+          const identity = JSON.stringify([group, key]);
           return html`<icon-button
             width="280px"
             height="30px"
             data-id=${key}
             data-index=${curIdx}
+            data-menu-key=${identity}
             data-testid=${testId}
             .text=${name}
-            hover=${this._activatedIndex === curIdx}
-            @click=${() => action()?.catch(console.error)}
-            @mousemove=${() => (this._activatedIndex = curIdx)}
+            hover=${this.activatedKey === identity}
+            @click=${() => this._activateItem(identity, isCurrent)}
+            @mousemove=${() => this._selectItem(identity, isCurrent)}
           >
             ${icon}
           </icon-button>`;
@@ -406,7 +482,6 @@ export class ChatPanelAddPopover extends SignalWatcher(
 
   private _updateQuery(query: string) {
     this._query = query;
-    this._activatedIndex = 0;
     this._updateSearchGroup();
   }
 
@@ -418,6 +493,7 @@ export class ChatPanelAddPopover extends SignalWatcher(
   private _updateSearchGroup() {
     this._menuGroupAbortController.abort();
     this._menuGroupAbortController = new AbortController();
+    this.activatedKey = undefined;
     switch (this._mode) {
       case AddPopoverMode.Tags: {
         this._searchGroups = [
@@ -488,67 +564,107 @@ export class ChatPanelAddPopover extends SignalWatcher(
   }
 
   private readonly _addDocChip = async (meta: DocMeta) => {
+    if (!this.isConnected || this.abortController.signal.aborted) return;
+    const { addChip } = this;
+    const docId = meta.id;
+    const mode = this.docDisplayConfig.getDocPrimaryMode(docId);
+    const method = docId === this.docId ? 'cur-doc' : 'doc';
     this.abortController.abort();
-    await this.addChip({
-      docId: meta.id,
+    await addChip({
+      docId,
       state: 'finished',
     });
-    const mode = this.docDisplayConfig.getDocPrimaryMode(meta.id);
-    const method = meta.id === this.docId ? 'cur-doc' : 'doc';
     this._track(method, mode);
   };
 
   private readonly _addTagChip = async (tag: TagMeta) => {
+    if (!this.isConnected || this.abortController.signal.aborted) return;
+    const { addChip } = this;
+    const tagId = tag.id;
     this.abortController.abort();
-    await this.addChip({
-      tagId: tag.id,
+    await addChip({
+      tagId,
       state: 'finished',
     });
     this._track('tags');
   };
 
   private readonly _addCollectionChip = async (collection: CollectionMeta) => {
+    if (!this.isConnected || this.abortController.signal.aborted) return;
+    const { addChip } = this;
+    const collectionId = collection.id;
     this.abortController.abort();
-    await this.addChip({
-      collectionId: collection.id,
+    await addChip({
+      collectionId,
       state: 'finished',
     });
     this._track('collections');
   };
 
   private readonly _handleKeyDown = (event: KeyboardEvent) => {
-    if (event.isComposing) return;
+    const isCurrent = this.menuIsCurrent;
+    if (event.isComposing || !isCurrent()) return;
 
     const { key } = event;
 
     if (key === 'ArrowDown' || key === 'ArrowUp') {
       event.preventDefault();
-      const totalItems = this._flattenMenuGroup.length;
+      const entries = this._flattenMenuGroup;
+      const totalItems = entries.length;
       if (totalItems === 0) return;
-
-      if (key === 'ArrowDown') {
-        this._activatedIndex = (this._activatedIndex + 1) % totalItems;
-      } else if (key === 'ArrowUp') {
-        this._activatedIndex =
-          (this._activatedIndex - 1 + totalItems) % totalItems;
-      }
-      this._scrollItemIntoView();
+      const currentIndex = entries.findIndex(
+        entry => entry.key === this.activatedKey
+      );
+      const nextIndex =
+        key === 'ArrowDown'
+          ? (currentIndex + 1) % totalItems
+          : (currentIndex < 0
+              ? totalItems - 1
+              : currentIndex - 1 + totalItems) % totalItems;
+      this._selectItem(entries[nextIndex].key, isCurrent);
+      this._scrollItemIntoView(isCurrent);
     } else if (key === 'Enter') {
       event.preventDefault();
-      this._flattenMenuGroup[this._activatedIndex]
-        .action()
-        ?.catch(console.error);
+      if (this.activatedKey !== undefined)
+        this._activateItem(this.activatedKey, isCurrent);
     } else if (key === 'Escape') {
       event.preventDefault();
       this.abortController.abort();
     }
   };
 
-  private _scrollItemIntoView() {
-    requestAnimationFrame(() => {
-      const element = this.renderRoot.querySelector(
-        `[data-index="${this._activatedIndex}"]`
-      );
+  private _selectItem(key: string, isCurrent: () => boolean) {
+    if (
+      !isCurrent() ||
+      !this._flattenMenuGroup.some(entry => entry.key === key)
+    )
+      return;
+    this.activatedKey = key;
+    this.requestUpdate();
+  }
+
+  private _activateItem(key: string, isCurrent: () => boolean) {
+    if (!isCurrent()) return;
+    const entry = this._flattenMenuGroup.find(entry => entry.key === key);
+    if (!entry) return;
+    try {
+      Promise.resolve(entry.item.action()).catch(() => {
+        console.warn('AI chat source could not be selected.');
+      });
+    } catch {
+      console.warn('AI chat source could not be selected.');
+    }
+  }
+
+  private _scrollItemIntoView(isCurrent: () => boolean) {
+    if (this.scrollFrame !== undefined) cancelAnimationFrame(this.scrollFrame);
+    const key = this.activatedKey;
+    this.scrollFrame = requestAnimationFrame(() => {
+      this.scrollFrame = undefined;
+      if (!isCurrent() || this.activatedKey !== key) return;
+      const element = Array.from(
+        this.renderRoot.querySelectorAll<HTMLElement>('[data-menu-key]')
+      ).find(item => item.dataset.menuKey === key);
       if (element) {
         element.scrollIntoView({
           behavior: 'smooth',

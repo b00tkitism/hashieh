@@ -76,25 +76,28 @@ export function isAttachmentChip(chip: ChatChip): chip is AttachmentChip {
 
 export function getChipKey(chip: ChatChip) {
   if (isDocChip(chip)) {
-    return chip.docId;
+    return `${chip.origin === 'selection' ? 'selection:' : ''}doc:${chip.docId}`;
   }
   if (isFileChip(chip)) {
-    return chip.file.name;
+    return chip.file;
   }
   if (isTagChip(chip)) {
-    return chip.tagId;
+    return `tag:${chip.tagId}`;
   }
   if (isCollectionChip(chip)) {
-    return chip.collectionId;
+    return `collection:${chip.collectionId}`;
   }
   if (isSelectedContextChip(chip)) {
-    return chip.uuid;
+    return `selection:${chip.uuid}`;
   }
+  if (isAttachmentChip(chip))
+    return `${chip.origin === 'selection' ? 'selection:' : ''}attachment:${chip.sourceId}`;
   return null;
 }
 
 export function omitChip(chips: ChatChip[], chip: ChatChip) {
   return chips.filter(item => {
+    if (item.origin !== chip.origin) return true;
     if (isDocChip(chip)) {
       return !isDocChip(item) || item.docId !== chip.docId;
     }
@@ -119,6 +122,7 @@ export function omitChip(chips: ChatChip[], chip: ChatChip) {
 
 export function findChipIndex(chips: ChatChip[], chip: ChatChip) {
   return chips.findIndex(item => {
+    if (item.origin !== chip.origin) return false;
     if (isDocChip(chip)) {
       return isDocChip(item) && item.docId === chip.docId;
     }

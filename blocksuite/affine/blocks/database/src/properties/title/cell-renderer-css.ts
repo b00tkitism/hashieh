@@ -22,7 +22,7 @@ export const headerAreaIconStyle = css({
   height: 'max-content',
   display: 'flex',
   alignItems: 'center',
-  marginRight: '8px',
+  marginInlineEnd: '8px',
   padding: '2px',
   borderRadius: '4px',
   marginTop: '2px',

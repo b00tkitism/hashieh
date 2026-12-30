@@ -45,6 +45,14 @@ export class LinkedDocPopover extends SignalWatcher(
 
   private readonly _expanded = new Map<string, boolean>();
 
+  // Results may arrive after an arrow key or hover. Preserve the user's
+  // explicit choice until a different query, even if its row disappears.
+  private _manualQuery: string | undefined;
+  private _highlight(key: string) {
+    this._manualQuery = this._query ?? undefined;
+    this._activatedItemKey = key;
+  }
+
   private _menusItemsEffectCleanup: () => void = () => {};
 
   private readonly _updateLinkedDocGroup = async () => {
@@ -58,13 +66,21 @@ export class LinkedDocPopover extends SignalWatcher(
       this.context.close();
       return;
     }
-    this._linkedDocGroup = await this.context.config.getMenus(
+    if (this._manualQuery !== undefined && this._manualQuery !== query) {
+      this._manualQuery = undefined;
+      this._activatedItemKey = null;
+    }
+    const { signal } = this._updateLinkedDocGroupAbortController;
+    const groups = await this.context.config.getMenus(
       query,
       this._abort,
       this.context.std.host,
       this.context.inlineEditor,
-      this._updateLinkedDocGroupAbortController.signal
+      signal,
+      this.context.close
     );
+    if (signal.aborted || !this.isConnected) return;
+    this._linkedDocGroup = groups;
 
     this._menusItemsEffectCleanup();
 
@@ -80,6 +96,7 @@ export class LinkedDocPopover extends SignalWatcher(
   };
 
   private readonly _updateAutoFocusedItem = () => {
+    if (this._manualQuery !== undefined) return;
     // Get the auto-focused item key from the config
     const autoFocusedItemKey = this.context.config.autoFocusedItemKey?.(
       this._linkedDocGroup,
@@ -113,9 +130,11 @@ export class LinkedDocPopover extends SignalWatcher(
   }
 
   private get _flattenActionList() {
-    return this._actionGroup.flatMap(group =>
-      group.items.map(item => ({ ...item, groupName: group.name }))
-    );
+    return this._actionGroup
+      .filter(group => !resolveSignal(group.hidden))
+      .flatMap(group =>
+        group.items.map(item => ({ ...item, groupName: group.name }))
+      );
   }
 
   private get _query() {
@@ -230,16 +249,19 @@ export class LinkedDocPopover extends SignalWatcher(
       },
       onMove: step => {
         const itemLen = this._flattenActionList.length;
-        const nextIndex = (itemLen + this._activatedItemIndex + step) % itemLen;
+        if (!itemLen) return;
+        const index = this._activatedItemIndex;
+        const nextIndex =
+          (itemLen + (index < 0 && step < 0 ? 0 : index) + step) % itemLen;
         const item = this._flattenActionList[nextIndex];
         if (item) {
-          this._activatedItemKey = item.key;
+          this._highlight(item.key);
         }
         this.scrollToFocusedItem();
       },
       onConfirm: () => {
         this._flattenActionList[this._activatedItemIndex]
-          .action()
+          ?.action()
           ?.catch(console.error);
       },
       onAbort: () => {
@@ -293,8 +315,13 @@ export class LinkedDocPopover extends SignalWatcher(
                   : nothing
               }
             </div>
-            <div class="group" style=${group.styles ?? ''}>
-              ${group.items.map(({ key, name, icon, action }) => {
+            <div
+              class="group"
+              role="group"
+              aria-label=${group.name}
+              style=${group.styles ?? ''}
+            >
+              ${group.items.map(({ key, name, icon, action, ariaLabel }) => {
                 const tooltip = this._showTooltip
                   ? html`<affine-tooltip
                       tip-position=${'right'}
@@ -310,6 +337,8 @@ export class LinkedDocPopover extends SignalWatcher(
                   width="260px"
                   height="30px"
                   data-id=${key}
+                  role=${ariaLabel ? 'button' : nothing}
+                  aria-label=${ariaLabel ?? nothing}
                   .text=${name}
                   hover=${this._activatedItemKey === key}
                   @pointerdown=${(e: PointerEvent) => {
@@ -322,7 +351,7 @@ export class LinkedDocPopover extends SignalWatcher(
                   }}
                   @mousemove=${() => {
                     // Use `mousemove` instead of `mouseover` to avoid navigate conflict with keyboard
-                    this._activatedItemKey = key;
+                    this._highlight(key);
                     // show tooltip whether text length overflows
                     for (const button of this.iconButtons.values()) {
                       if (button.dataset.id == key && button.textElement) {
@@ -413,7 +442,8 @@ export class LinkedDocPopover extends SignalWatcher(
     const index = this._flattenActionList.findIndex(
       item => item.key === this._activatedItemKey
     );
-    return index === -1 ? 0 : index;
+    // A withdrawn contribution must never turn Enter into a different action.
+    return index === -1 && this._manualQuery === undefined ? 0 : index;
   }
 
   @state()

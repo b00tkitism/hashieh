@@ -31,7 +31,7 @@ type Route = { Component: React.ComponentType };
  **/
 const MobileRouteContainer = ({ route }: { route: Route }) => {
   return (
-    <AffineErrorBoundary>
+    <AffineErrorBoundary height="100dvh">
       <Suspense>
         <route.Component />
       </Suspense>
@@ -60,7 +60,7 @@ const warpedRoutes = workbenchRoutes.map((originalRoute: RouteObject) => {
     Component: () => {
       return <MobileRouteContainer route={route} />;
     },
-    errorElement: <AffineErrorComponent />,
+    errorElement: <AffineErrorComponent height="100dvh" />,
   };
 });
 

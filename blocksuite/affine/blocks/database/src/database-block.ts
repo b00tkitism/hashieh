@@ -8,6 +8,7 @@ import { DropIndicator } from '@blocksuite/affine-components/drop-indicator';
 import { PeekViewProvider } from '@blocksuite/affine-components/peek';
 import { toast } from '@blocksuite/affine-components/toast';
 import type { DatabaseBlockModel } from '@blocksuite/affine-model';
+import { focusPage } from '@blocksuite/affine-rich-text';
 import { EDGELESS_TOP_CONTENTEDITABLE_SELECTOR } from '@blocksuite/affine-shared/consts';
 import {
   BlockElementCommentManager,
@@ -50,6 +51,7 @@ import { Slice } from '@blocksuite/store';
 import { autoUpdate } from '@floating-ui/dom';
 import { computed, signal } from '@preact/signals-core';
 import { html, nothing } from 'lit';
+import { guard } from 'lit/directives/guard.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { styleMap } from 'lit/directives/style-map.js';
 
@@ -74,6 +76,18 @@ import { DatabaseSelection } from './selection.js';
 import { currentViewStorage } from './utils/current-view.js';
 import { getSingleDocIdFromText } from './utils/title-doc.js';
 import type { DatabaseViewExtensionOptions } from './view';
+
+type RowDetailRequest = {
+  signal: AbortSignal;
+  validate?(): boolean;
+  failed: boolean;
+  openDoc?: (id: string) => void;
+};
+type RowDetail = {
+  view: SingleView;
+  rowId: string;
+  request?: RowDetailRequest;
+};
 
 export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBlockModel> {
   private readonly clickDatabaseOps = (e: MouseEvent) => {
@@ -175,16 +189,58 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
     ></affine-database-title>`;
   };
 
+  /** A cancellable native panel request, distinct even from another open of
+   * the same row. The caller releases its validation hook after mounting. */
+  openRowDetail(
+    view: SingleView,
+    rowId: string,
+    signal: AbortSignal,
+    validate: () => boolean
+  ) {
+    const root = this.dataViewRootLogic.value;
+    const target = root.dataViewRenderer;
+    if (
+      signal.aborted ||
+      !target ||
+      root.currentView$.peek()?.view !== view ||
+      view.readonly$.peek()
+    )
+      return;
+    const request: RowDetailRequest = { signal, validate, failed: false };
+    const data: RowDetail = { view, rowId, request };
+    root.config.detailPanelConfig.openDetailPanel(target, data).catch(() => {
+      request.failed = true;
+    });
+    return {
+      get failed() {
+        return request.failed;
+      },
+      matches(detail: HTMLElement) {
+        return (
+          !!request.openDoc &&
+          'openDoc' in detail &&
+          detail.openDoc === request.openDoc
+        );
+      },
+      release() {
+        request.validate = undefined;
+      },
+    };
+  }
+
   createTemplate = (
-    data: {
-      view: SingleView;
-      rowId: string;
-    },
-    openDoc: (docId: string) => void
+    data: RowDetail,
+    openDoc: (docId: string) => void,
+    close: () => void
   ) => {
-    return createRecordDetail({
+    const detail = createRecordDetail({
       ...data,
       openDoc,
+      onRemoved: () => {
+        close();
+        // The focus was in the panel.
+        requestAnimationFrame(() => focusPage(this.host));
+      },
       detail: {
         header: uniMap(
           createUniComponentFromWebComponent(BlockRenderer),
@@ -203,6 +259,18 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
         ),
       },
     });
+    const { request } = data;
+    if (!request) return detail;
+    request.openDoc = openDoc;
+    // Rendering may be deferred by the native peek service. Recheck at
+    // insertion so cancellation cannot flash a stale detail on screen.
+    return html`${guard([request.signal], () => {
+      if (request.signal.aborted || request.validate?.() === false) {
+        request.failed = true;
+        return nothing;
+      }
+      return detail;
+    })}`;
   };
 
   headerWidget: DataViewWidget = defineUniComponent(
@@ -461,7 +529,9 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
           });
         },
         detailPanelConfig: {
-          openDetailPanel: (target, data) => {
+          openDetailPanel: (target, data: RowDetail) => {
+            const { request } = data;
+            if (request?.signal.aborted) return Promise.resolve();
             const peekViewService = this.std.getOptional(PeekViewProvider);
             if (peekViewService) {
               const openDoc = (docId: string) => {
@@ -477,6 +547,10 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
                 this.model.store.getBlock(data.rowId)?.model?.text
               );
               if (doc) {
+                if (request) {
+                  request.failed = true;
+                  return Promise.resolve();
+                }
                 return openDoc(doc);
               }
               const abort = new AbortController();
@@ -485,22 +559,34 @@ export class DatabaseBlockComponent extends CaptionedBlockComponent<DatabaseBloc
                   .peek(
                     {
                       target,
-                      template: this.createTemplate(data, docId => {
-                        // abort.abort();
-                        openDoc(docId).then(focusBack).catch(focusBack);
-                      }),
+                      template: this.createTemplate(
+                        data,
+                        docId => {
+                          // abort.abort();
+                          openDoc(docId).then(focusBack).catch(focusBack);
+                        },
+                        () => abort.abort()
+                      ),
                     },
-                    { abortSignal: abort.signal }
+                    {
+                      abortSignal: request
+                        ? AbortSignal.any([request.signal, abort.signal])
+                        : abort.signal,
+                    }
                   )
                   .then(focusBack)
-                  .catch(focusBack);
+                  .catch(() => {
+                    if (request) request.failed = true;
+                    focusBack();
+                  });
               });
             } else {
-              return popSideDetail(
-                this.createTemplate(data, () => {
-                  //
-                })
-              );
+              return popSideDetail(close => {
+                request?.signal.addEventListener('abort', close, {
+                  once: true,
+                });
+                return this.createTemplate(data, () => {}, close);
+              });
             }
           },
         },

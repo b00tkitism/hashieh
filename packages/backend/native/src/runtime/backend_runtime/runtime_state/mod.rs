@@ -7,7 +7,7 @@ pub(super) use super::{
 
 mod captcha;
 mod dto;
-mod invite_link;
+pub(super) mod invite_link;
 mod store;
 use store::RuntimeStateStore;
 

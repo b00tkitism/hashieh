@@ -1,3 +1,5 @@
+import { PageRevisionDialog } from '@affine/core/components/affine/page-history-modal/revision-dialog';
+import { MemberPickerDialog } from '@affine/core/components/member-selector/picker-dialog';
 import {
   type DialogComponentProps,
   type GLOBAL_DIALOG_SCHEMA,
@@ -21,6 +23,7 @@ import { DateSelectorDialog } from './selectors/date';
 import { DocSelectorDialog } from './selectors/doc';
 import { TagSelectorDialog } from './selectors/tag';
 import { SettingDialog } from './setting';
+import { ImportDialog as ReadwiseImport } from './setting/workspace-setting/integration/readwise/import-dialog';
 import { SignInDialog } from './sign-in';
 import { VerifyEmailDialog } from './verify-email';
 
@@ -47,6 +50,16 @@ const WORKSPACE_DIALOGS = {
   'collection-selector': CollectionSelectorDialog,
   'date-selector': DateSelectorDialog,
   setting: SettingDialog,
+  'member-picker': MemberPickerDialog,
+  'page-revision': PageRevisionDialog,
+  'readwise-import': ({ review, close }) => (
+    <ReadwiseImport
+      review={review}
+      onClose={() => close('cancelled')}
+      onComplete={() => close('completed')}
+      onUnavailable={() => close('unavailable')}
+    />
+  ),
   import: ImportDialog,
 } satisfies {
   [key in keyof WORKSPACE_DIALOG_SCHEMA]?: React.FC<

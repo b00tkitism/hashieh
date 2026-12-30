@@ -1,5 +1,4 @@
 import {
-  Avatar,
   Divider,
   Menu,
   MenuItem,
@@ -27,6 +26,7 @@ import {
 
 import { ConfigModal } from '../mobile';
 import { InlineMemberList } from './inline-member-list';
+import { MemberOptions } from './options';
 import * as styles from './styles.css';
 
 export interface MemberSelectorProps {
@@ -45,27 +45,6 @@ export interface MemberSelectorInlineProps extends MemberSelectorProps {
   ref?: React.Ref<MenuRef>;
   onEditorClose?: () => void;
 }
-
-interface MemberSelectItemProps {
-  member: Member;
-  style?: React.CSSProperties;
-}
-
-const MemberSelectItem = ({ member, style }: MemberSelectItemProps) => {
-  const { name, avatarUrl } = member;
-
-  return (
-    <div className={styles.memberItemListMode} style={style}>
-      <Avatar
-        url={avatarUrl}
-        name={name ?? ''}
-        size={20}
-        className={styles.memberItemAvatar}
-      />
-      <div className={styles.memberItemLabel}>{name}</div>
-    </div>
-  );
-};
 
 export const MemberSelector = ({
   selected,
@@ -256,27 +235,12 @@ export const MemberSelector = ({
               <div className={styles.memberSelectorEmpty}>Nothing here yet</div>
             )}
 
-            {searchedMembers.map((member, idx) => {
-              const commonProps = {
-                ...(safeFocusedIndex === idx ? { focused: 'true' } : {}),
-                onClick: () => onSelectTagOption(member),
-                onMouseEnter: () => setFocusedIndex(idx),
-                ['data-testid']: 'tag-selector-item',
-                ['data-focused']: safeFocusedIndex === idx,
-                className: styles.memberSelectorItem,
-              };
-
-              return (
-                <div
-                  key={member.id}
-                  {...commonProps}
-                  data-member-id={member.id}
-                  data-member-name={member.name}
-                >
-                  <MemberSelectItem member={member} />
-                </div>
-              );
-            })}
+            <MemberOptions
+              items={searchedMembers}
+              focused={safeFocusedIndex}
+              onFocus={setFocusedIndex}
+              onSelect={onSelectTagOption}
+            />
           </Scrollable.Viewport>
           <Scrollable.Scrollbar style={{ transform: 'translateX(6px)' }} />
         </Scrollable.Root>

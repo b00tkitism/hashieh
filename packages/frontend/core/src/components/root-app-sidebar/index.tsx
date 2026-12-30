@@ -1,4 +1,3 @@
-// Import is already correct, no changes needed
 import {
   AddPageButton,
   AppDownloadButton,
@@ -17,6 +16,7 @@ import { CMDKQuickSearchService } from '@affine/core/modules/quicksearch/service
 import type { Workspace } from '@affine/core/modules/workspace';
 import { useI18n } from '@affine/i18n';
 import { track } from '@affine/track';
+import { PluginSlot } from '@affine-ext/host';
 import type { Store } from '@blocksuite/affine/store';
 import {
   AiOutlineIcon,
@@ -226,6 +226,7 @@ export const RootAppSidebar = memo((): ReactElement => {
         </MenuItem>
       </SidebarContainer>
       <SidebarScrollableContainer>
+        <PluginSlot id="app.sidebar" />
         <NavigationPanelFavorites />
         <NavigationPanelOrganize />
         <NavigationPanelMigrationFavorites />

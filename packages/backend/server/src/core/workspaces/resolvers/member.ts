@@ -166,7 +166,10 @@ export class WorkspaceMemberResolver {
       }
       throw error;
     }
-    this.event.emit('workspace.members.updated', { workspaceId });
+    this.event.emit('workspace.members.updated', {
+      workspaceId,
+      ...(role !== 'owner' && { affectedUserId: userId }),
+    });
 
     return true;
   }
@@ -198,6 +201,15 @@ export class WorkspaceMemberResolver {
       throw error;
     }
 
+    return this.finishRemoval(me, workspaceId, userId, previousState);
+  }
+
+  async finishRemoval(
+    me: CurrentUser,
+    workspaceId: string,
+    userId: string,
+    previousState: string
+  ) {
     if (previousState === 'active' || previousState === 'pending') {
       await this.syncSeatsAfterRemoval(workspaceId);
     }
@@ -217,6 +229,7 @@ export class WorkspaceMemberResolver {
 
     this.event.emit('workspace.members.updated', {
       workspaceId,
+      affectedUserId: userId,
     });
 
     return true;
@@ -260,6 +273,7 @@ export class WorkspaceMemberResolver {
 
     this.event.emit('workspace.members.updated', {
       workspaceId,
+      affectedUserId: user.id,
     });
 
     return true;

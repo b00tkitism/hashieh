@@ -1,4 +1,3 @@
-import { sourceScopedBlobUrl } from '@affine/nbstore/cloud';
 import { parsePageDoc } from '@affine/reader';
 import { LifeCycleWatcher } from '@blocksuite/affine/std';
 import { Extension, type Store } from '@blocksuite/affine/store';
@@ -6,11 +5,13 @@ import { type Container, createIdentifier } from '@blocksuite/global/di';
 import { LiveData } from '@toeverything/infra';
 import type { Subscription } from 'rxjs';
 
+import { getMarkdownParserContext, MovedBlocks } from '../../utils';
 import { applyPatchToDoc } from '../utils/apply-model/apply-patch-to-doc';
 import {
   generateRenderDiff,
   type RenderDiffs,
 } from '../utils/apply-model/generate-render-diff';
+import { parseMarkdownToBlocks } from '../utils/apply-model/markdown-diff';
 
 interface RejectMap {
   deletes: string[];
@@ -170,6 +171,8 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
 
   private originalMarkdown: string | null = null;
   private changedMarkdown: string | null = null;
+  // The user can accept the changes of one answer in any order.
+  private moved = new MovedBlocks();
 
   isBatchingApply = false;
 
@@ -203,6 +206,7 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
 
   setChangedMarkdown(changedMarkdown: string) {
     this.changedMarkdown = changedMarkdown;
+    this.moved = new MovedBlocks();
     this.clearRejects();
     this._refreshDiff();
   }
@@ -210,6 +214,7 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
   async apply(doc: Store, changedMarkdown: string) {
     this.originalMarkdown = await this.getMarkdownFromDoc(doc);
     this.changedMarkdown = changedMarkdown;
+    this.moved = new MovedBlocks();
     this.clearRejects();
     this._refreshDiff();
   }
@@ -224,6 +229,30 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
       this.changedMarkdown
     );
     this.diffMap$.next(diffMap);
+  }
+
+  // An accepted change must not be offered again. The document can write it in
+  // another way than the AI did, hold it in several blocks, or in a block with
+  // a new ID because its type changed.
+  private async _settle(doc: Store, newIds: Map<string, string[]>) {
+    const markdown = await this.getMarkdownFromDoc(doc);
+    this.originalMarkdown = markdown;
+    if (this.changedMarkdown) {
+      const blocks = new Map(
+        parseMarkdownToBlocks(markdown).map(block => [block.id, block])
+      );
+      this.changedMarkdown = parseMarkdownToBlocks(this.changedMarkdown)
+        .flatMap(block => {
+          const ids = newIds.get(block.id);
+          return ids ? ids.flatMap(id => blocks.get(id) ?? []) : [block];
+        })
+        .map(
+          ({ id, type, content }) =>
+            `<!-- block_id=${id} flavour=${type} -->\n${content}\n`
+        )
+        .join('\n');
+    }
+    this._refreshDiff();
   }
 
   getDiff(): RenderDiffs {
@@ -251,22 +280,32 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
     const { deletes, updates, inserts } = this.diffMap$.value;
 
     try {
-      for (const [id, content] of Object.entries(updates)) {
-        await applyPatchToDoc(doc, [{ op: 'replace', id, content }]);
-      }
-      for (const [from, blocks] of Object.entries(inserts)) {
-        let baseIndex = 0;
+      const newIds = await applyPatchToDoc(
+        doc,
+        Object.entries(updates).map(([id, content]) => ({
+          op: 'replace',
+          id,
+          content,
+        })),
+        this.moved
+      );
+      for (const [anchor, blocks] of Object.entries(inserts)) {
+        const from = newIds.get(anchor)?.at(-1) ?? anchor;
+        let index = 0;
         if (from !== 'HEAD') {
-          baseIndex = this.getBlockIndexById(doc, from) + 1;
+          index = this.getBlockIndexById(doc, from) + 1;
         }
-        for (const [offset, block] of blocks.entries()) {
-          await applyPatchToDoc(doc, [
-            { op: 'insert', index: baseIndex + offset, after: from, block },
-          ]);
+        for (const block of blocks) {
+          const ids = await applyPatchToDoc(
+            doc,
+            [{ op: 'insert', index, after: from, block }],
+            this.moved
+          );
+          index += ids.get(block.id)?.length ?? 0;
         }
       }
       for (const id of deletes) {
-        await applyPatchToDoc(doc, [{ op: 'delete', id }]);
+        await applyPatchToDoc(doc, [{ op: 'delete', id }], this.moved);
       }
       this.diffMap$.next({
         deletes: [],
@@ -282,13 +321,20 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
     const { type, payload } = accept;
     switch (type) {
       case 'delete': {
-        await applyPatchToDoc(doc, [{ op: 'delete', id: payload.id }]);
+        await applyPatchToDoc(
+          doc,
+          [{ op: 'delete', id: payload.id }],
+          this.moved
+        );
         break;
       }
       case 'update': {
-        await applyPatchToDoc(doc, [
-          { op: 'replace', id: payload.id, content: payload.content },
-        ]);
+        const newIds = await applyPatchToDoc(
+          doc,
+          [{ op: 'replace', id: payload.id, content: payload.content }],
+          this.moved
+        );
+        await this._settle(doc, newIds);
         break;
       }
       case 'insert': {
@@ -297,14 +343,19 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
         if (payload.from !== 'HEAD') {
           baseIndex = this.getBlockIndexById(doc, payload.from) + 1;
         }
-        await applyPatchToDoc(doc, [
-          {
-            op: 'insert',
-            index: baseIndex + payload.offset,
-            after: payload.from,
-            block,
-          },
-        ]);
+        const newIds = await applyPatchToDoc(
+          doc,
+          [
+            {
+              op: 'insert',
+              index: baseIndex + payload.offset,
+              after: payload.from,
+              block,
+            },
+          ],
+          this.moved
+        );
+        await this._settle(doc, newIds);
         break;
       }
     }
@@ -380,23 +431,11 @@ export class BlockDiffService extends Extension implements BlockDiffProvider {
   getMarkdownFromDoc = async (doc: Store) => {
     const job = doc.getTransformer();
     const snapshot = job.docToSnapshot(doc);
-    const spaceDoc = doc.doc.spaceDoc;
     if (!snapshot) {
       throw new Error('Failed to get snapshot');
     }
     const parsed = parsePageDoc({
-      doc: spaceDoc,
-      workspaceId: doc.workspace.id,
-      buildBlobUrl: (blobId: string) => {
-        return sourceScopedBlobUrl(doc.workspace.id, blobId, {
-          type: 'currentDoc',
-          workspaceId: doc.workspace.id,
-          docId: doc.id,
-        });
-      },
-      buildDocUrl: (docId: string) => {
-        return `/workspace/${doc.workspace.id}/${docId}`;
-      },
+      ...getMarkdownParserContext(doc),
       aiEditable: true,
     });
 

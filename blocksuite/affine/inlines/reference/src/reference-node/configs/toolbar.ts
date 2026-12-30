@@ -12,6 +12,7 @@ import {
 } from '@blocksuite/affine-shared/utils';
 import { DeleteIcon } from '@blocksuite/icons/lit';
 import { BlockSelection } from '@blocksuite/std';
+import { deleteReplacedBlocks } from '@blocksuite/store';
 import { signal } from '@preact/signals-core';
 import { html } from 'lit-html';
 import { keyed } from 'lit-html/directives/keyed.js';
@@ -75,19 +76,23 @@ export const builtinInlineReferenceToolbarConfig = {
             // Clears
             ctx.reset();
 
-            const index = parent.children.indexOf(model);
+            // The new block takes the place of a line that holds nothing else.
+            const isWholeLine =
+              inlineEditor.yTextLength === selfInlineRange.length;
+            const index =
+              parent.children.indexOf(model) + (isWholeLine ? 0 : 1);
 
             const blockId = ctx.store.addBlock(
               'affine:embed-linked-doc',
               referenceInfo,
               parent,
-              index + 1
+              index
             );
 
-            const totalTextLength = inlineEditor.yTextLength;
-            const inlineTextLength = selfInlineRange.length;
-            if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+            if (isWholeLine) {
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);
             }
@@ -149,19 +154,23 @@ export const builtinInlineReferenceToolbarConfig = {
             // Clears
             ctx.reset();
 
-            const index = parent.children.indexOf(model);
+            // The new block takes the place of a line that holds nothing else.
+            const isWholeLine =
+              inlineEditor.yTextLength === selfInlineRange.length;
+            const index =
+              parent.children.indexOf(model) + (isWholeLine ? 0 : 1);
 
             const blockId = ctx.store.addBlock(
               'affine:embed-synced-doc',
               cloneReferenceInfoWithoutAliases(referenceInfo),
               parent,
-              index + 1
+              index
             );
 
-            const totalTextLength = inlineEditor.yTextLength;
-            const inlineTextLength = selfInlineRange.length;
-            if (totalTextLength === inlineTextLength) {
-              ctx.store.deleteBlock(model);
+            if (isWholeLine) {
+              deleteReplacedBlocks(model, blockId, {
+                deleteChildren: false,
+              });
             } else {
               inlineEditor.insertText(selfInlineRange, target.docTitle);
             }

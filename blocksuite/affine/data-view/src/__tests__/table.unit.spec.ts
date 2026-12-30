@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'vitest';
+import { signal } from '@preact/signals-core';
+import { beforeAll, describe, expect, test } from 'vitest';
 
 import type { FilterGroup } from '../core/filter/types.js';
 import { numberFormats } from '../property-presets/number/utils/formats.js';
@@ -20,8 +21,11 @@ import {
 /** @vitest-environment happy-dom */
 
 describe('TableGroup', () => {
-  test('toggle collapse on pc', () => {
+  beforeAll(() => {
     pcEffects();
+    mobileEffects();
+  });
+  test('toggle collapse on pc', () => {
     const group = document.createElement(
       'affine-data-view-table-group'
     ) as TableGroup;
@@ -33,8 +37,49 @@ describe('TableGroup', () => {
     expect(group.collapsed$.value).toBe(false);
   });
 
+  test.each(['mobile-table-group', 'affine-data-view-table-group'] as const)(
+    'switching accounts while %s stays mounted reloads only the matching preference',
+    async tag => {
+      const group = document.createElement(tag) as
+        | MobileTableGroup
+        | TableGroup;
+      const user = signal('case-one');
+      const view = {
+        id: tag,
+        data$: signal({ groupBy: { columnId: 'status', name: 'select' } }),
+        manager: {
+          dataSource: {
+            get sessionScope() {
+              return [user.value, 'ws', 'doc', 'db'];
+            },
+          },
+        },
+      };
+      // Exercise the real connection, SignalWatcher and group state without a grid.
+      Object.defineProperty(group, 'render', { value: () => null });
+      Object.defineProperty(group, 'showIndicator', { value: () => {} });
+      group.tableViewLogic = { view } as unknown as typeof group.tableViewLogic;
+      group.group = { key: 'active' } as typeof group.group;
+      document.body.append(group);
+      try {
+        await group.updateComplete;
+        group.setCollapsed(true);
+        await group.updateComplete;
+        expect(group.collapsed$.value).toBe(true);
+        user.value = 'case-two';
+        await group.updateComplete;
+        expect(group.collapsed$.value).toBe(false);
+        user.value = 'case-one';
+        await group.updateComplete;
+        expect(group.collapsed$.value).toBe(true);
+        group.setCollapsed(false);
+      } finally {
+        group.remove();
+      }
+    }
+  );
+
   test('toggle collapse on mobile', () => {
-    mobileEffects();
     const group = document.createElement(
       'mobile-table-group'
     ) as MobileTableGroup;

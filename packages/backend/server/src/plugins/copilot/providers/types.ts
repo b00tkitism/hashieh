@@ -43,6 +43,8 @@ export const PromptToolsSchema = z
     'frontendReadSelection',
     'frontendReadNodes',
     'frontendSnapshotDocument',
+    'frontendListPluginTools',
+    'frontendInvokePluginTool',
     // work with exa/model internal tools
     'webSearch',
     // artifact tools
@@ -251,6 +253,9 @@ export const CopilotChatOptionsSchema = CopilotProviderOptionsSchema.merge(
   .extend({
     reasoning: z.boolean().optional(),
     webSearch: z.boolean().optional(),
+    /** The question also has the text of what its picture shows. */
+    selectionInText: z.boolean().optional(),
+    onPicturesLeftOut: z.custom<() => void>().optional(),
   })
   .optional();
 

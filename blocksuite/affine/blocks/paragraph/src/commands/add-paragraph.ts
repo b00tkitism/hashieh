@@ -27,7 +27,7 @@ export const addParagraphCommand: Command<
   if (!model) return;
 
   let id: string;
-  if (model.children.length > 0) {
+  if (model.firstChild()) {
     // before:
     // aaa|
     //   bbb

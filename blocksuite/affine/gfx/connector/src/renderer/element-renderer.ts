@@ -7,8 +7,8 @@ import {
 import {
   getFontString,
   getLineHeight,
+  getLinesRTL,
   getTextWidth,
-  isRTL,
   type TextDelta,
   wrapTextDeltas,
 } from '@blocksuite/affine-gfx-text';
@@ -274,10 +274,12 @@ function renderLabel(
     textMaxWidth = Math.min(textMaxWidth, textMaxWidth);
   }
 
+  const linesRTL = getLinesRTL(text!.toString(), lines);
+
   for (const [index, line] of lines.entries()) {
     for (const delta of line) {
       const str = delta.insert;
-      const rtl = isRTL(str);
+      const rtl = linesRTL[index];
       const shouldTemporarilyAttach = rtl && !ctx.canvas.isConnected;
       if (shouldTemporarilyAttach) {
         // to correctly render RTL text mixed with LTR, we have to append it
@@ -289,15 +291,7 @@ function renderLabel(
 
       const x =
         textMaxWidth *
-        (textAlign === 'center'
-          ? 1
-          : textAlign === 'right'
-            ? rtl
-              ? -0.5
-              : 0.5
-            : rtl
-              ? 0.5
-              : -0.5);
+        (textAlign === 'center' ? 1 : textAlign === 'right' ? 0.5 : -0.5);
       ctx.fillText(str, x + cx, index * lineHeight - textHeight + cy);
 
       if (shouldTemporarilyAttach) {

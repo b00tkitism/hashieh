@@ -44,6 +44,7 @@ import {
   useState,
 } from 'react';
 
+import type { SidebarTabOptions } from '../entities/sidebar-tab';
 import { ViewService } from '../services/view';
 import { WorkbenchService } from '../services/workbench';
 
@@ -161,12 +162,17 @@ export const ViewSidebarTab = ({
   children,
   tabId,
   icon,
+  title,
+  trailing,
   unmountOnInactive = true,
-}: React.PropsWithChildren<{
-  tabId: string;
-  icon: React.ReactNode;
-  unmountOnInactive?: boolean;
-}>) => {
+}: React.PropsWithChildren<
+  {
+    tabId: string;
+    icon: React.ReactNode;
+    title?: string;
+    unmountOnInactive?: boolean;
+  } & SidebarTabOptions
+>) => {
   const view = useService(ViewService).view;
   const workbench = useService(WorkbenchService).workbench;
   const sidebarOpened = useLiveData(workbench.sidebarOpen$);
@@ -175,11 +181,16 @@ export const ViewSidebarTab = ({
   const isActive = activeTab?.id === tabId && sidebarOpened;
 
   useEffect(() => {
-    view.addSidebarTab(tabId);
+    view.addSidebarTab(tabId, { trailing });
     return () => {
       view.removeSidebarTab(tabId);
     };
-  }, [tabId, view]);
+  }, [tabId, trailing, view]);
+
+  // Adding the tab again would mount its content again.
+  useEffect(() => {
+    view.sidebarTabs$.value.find(tab => tab.id === tabId)?.title$.next(title);
+  }, [tabId, title, trailing, view]);
 
   return (
     <>

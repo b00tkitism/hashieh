@@ -4,16 +4,26 @@ import {
 } from '@blocksuite/affine-shared/adapters';
 import { isValidUrl } from '@blocksuite/affine-shared/utils';
 
+const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s/;
+
 const codePreprocessor: MarkdownAdapterPreprocessor = {
   name: 'code',
   levels: ['slice'],
   preprocess: content => {
     let codeFence = '';
+    let inList = false;
     const lines = content
       .split('\n')
       .map(line => {
         if (line.trimStart().startsWith('-')) {
+          inList ||= !codeFence && LIST_ITEM.test(line);
           return line;
+        }
+        if (!codeFence && line.trim()) {
+          // The indentation of a nested item is not part of its text.
+          const isItem = LIST_ITEM.test(line);
+          if (isItem && inList) return line;
+          inList = isItem || (inList && /^\s/.test(line));
         }
         let trimmedLine = line.trimStart();
         if (!codeFence && trimmedLine.startsWith('```')) {

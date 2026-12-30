@@ -1,10 +1,16 @@
 import { useLiveData } from '@toeverything/infra';
 import type { Location } from 'history';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 // oxlint-disable-next-line no-restricted-imports
-import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  type BlockerFunction,
+  useBlocker,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
 
 import type { Workbench } from '../entities/workbench';
+import { blockBrowserNavigation } from './leave-guard';
 
 /**
  * This hook binds the workbench to the browser router.
@@ -31,37 +37,68 @@ export function useBindWorkbenchToBrowserRouter(
 
   const view = useLiveData(workbench.activeView$);
 
+  // Ask before the browser changes the address. The inner history takes care
+  // of workbench navigation, including the subsequent browser mirror.
+  const blocker = useBlocker(
+    useCallback<BlockerFunction>(
+      ({ nextLocation }) =>
+        nextLocation.state !== 'fromView,' + view.history.location.key &&
+        blockBrowserNavigation(view.history),
+      [view]
+    )
+  );
   useEffect(() => {
-    return view.history.listen(update => {
-      if (update.action === 'POP') {
-        // This is because the history of view and browser are two different stacks,
-        // the POP action cannot be synchronized.
-        return;
-      }
+    if (blocker.state === 'blocked') blocker.reset();
+  }, [blocker]);
 
-      const newBrowserLocation = viewLocationToBrowserLocation(
-        update.location,
+  const mirror = useCallback(
+    (location: Location, replace: boolean) => {
+      const target = viewLocationToBrowserLocation(
+        location,
         basename,
         browserLocation.search
       );
-
       Promise.resolve(
-        navigate(newBrowserLocation, {
-          state: 'fromView,' + newBrowserLocation.key,
-          replace:
-            update.action === 'REPLACE' ||
-            newBrowserLocation.state === 'fromBrowser',
+        navigate(target, {
+          state: 'fromView,' + target.key,
+          replace,
         })
       ).catch(console.error);
-    });
-  }, [basename, browserLocation, navigate, view]);
+    },
+    [basename, browserLocation.search, navigate]
+  );
 
   useEffect(() => {
+    return view.history.listen(({ action, location }) => {
+      // The pane and browser stacks are independent. Browser POPs arrive below.
+      if (action !== 'POP')
+        mirror(
+          location,
+          action === 'REPLACE' || location.state === 'fromBrowser'
+        );
+    });
+  }, [mirror, view]);
+
+  const active = useRef(view);
+  useEffect(() => {
+    const previous = active.current;
+    active.current = view;
     const newLocation = browserLocationToViewLocation(
       browserLocation,
       basename
     );
     if (newLocation === null) {
+      return;
+    }
+    // On a pane switch the URL still describes the old pane. Mirroring
+    // that stale address into a surviving pane would overwrite its route.
+    if (
+      previous !== view &&
+      newLocation.state === 'fromView,' + previous.history.location.key &&
+      (newLocation.pathname.startsWith('/plugin/') ||
+        view.history.location.pathname.startsWith('/plugin/'))
+    ) {
+      mirror(view.history.location, true);
       return;
     }
     if (
@@ -84,7 +121,26 @@ export function useBindWorkbenchToBrowserRouter(
       }
     }
     view.history.push(newLocation, 'fromBrowser');
-  }, [basename, browserLocation, view]);
+  }, [basename, browserLocation, mirror, view]);
+
+  // The mobile header has its own stack. Traverse browser history only for
+  // a mirrored push with the same previous destination in this workspace.
+  return useCallback(
+    (source: string) => {
+      const { history } = view;
+      const prior = history.entries[history.index - 1];
+      if (
+        !prior ||
+        history.createHref(prior) !== source ||
+        history.location.state === 'fromBrowser' ||
+        browserLocation.state !== 'fromView,' + history.location.key
+      )
+        return false;
+      Promise.resolve(navigate(-1)).catch(console.error);
+      return true;
+    },
+    [browserLocation.state, navigate, view]
+  );
 }
 
 function browserLocationToViewLocation(

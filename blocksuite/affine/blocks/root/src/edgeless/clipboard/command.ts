@@ -4,6 +4,7 @@ import {
   EdgelessCRUDIdentifier,
   SurfaceGroupLikeModel,
 } from '@blocksuite/affine-block-surface';
+import { ConnectorElementModel } from '@blocksuite/affine-model';
 import { Bound, type IVec, type SerializedXYWH } from '@blocksuite/global/gfx';
 import { assertType } from '@blocksuite/global/utils';
 import type { BlockStdScope, Command } from '@blocksuite/std';
@@ -16,7 +17,11 @@ import {
   type SerializedElement,
   SortOrder,
 } from '@blocksuite/std/gfx';
-import { type BlockSnapshot, BlockSnapshotSchema } from '@blocksuite/store';
+import {
+  type BlockSnapshot,
+  BlockSnapshotSchema,
+  transferHooks,
+} from '@blocksuite/store';
 
 import { createCanvasElement } from './canvas';
 import {
@@ -84,8 +89,10 @@ export const createElementsFromClipboardDataCommand: Command<Input, Output> = (
     const blockModels: GfxBlockElementModel[] = [];
     const canvasElements: GfxPrimitiveElementModel[] = [];
     const allElements: GfxModel[] = [];
+    const pending = new Set(elementsRawData.map(({ id }) => id));
 
     for (const data of elementsRawData) {
+      pending.delete(data.id);
       const { data: blockSnapshot } = BlockSnapshotSchema.safeParse(data);
       if (blockSnapshot) {
         const oldId = blockSnapshot.id;
@@ -119,6 +126,16 @@ export const createElementsFromClipboardDataCommand: Command<Input, Output> = (
         const block = std.store.getBlock(newId);
         if (!block) continue;
 
+        // Many configs copy a fixed list of props instead of importing the
+        // snapshot. An import restores metadata and renames the snapshot.
+        if (blockSnapshot.id === oldId) {
+          std.store.transact(() => {
+            transferHooks.afterRebuild.forEach(fn =>
+              fn(std.store.spaceDoc, newId, blockSnapshot)
+            );
+          });
+        }
+
         assertType<GfxBlockElementModel>(block.model);
         blockModels.push(block.model);
         allElements.push(block.model);
@@ -132,7 +149,8 @@ export const createElementsFromClipboardDataCommand: Command<Input, Output> = (
           std,
           data,
           context,
-          getNewXYWH(data.xywh)
+          getNewXYWH(data.xywh),
+          pending
         );
 
         if (!element) continue;
@@ -144,6 +162,19 @@ export const createElementsFromClipboardDataCommand: Command<Input, Output> = (
         context.originalIndexes.set(oldId, element.index);
       }
     }
+
+    // A connector inside a frame can end at the frame, which is created later.
+    canvasElements.forEach(element => {
+      if (!(element instanceof ConnectorElementModel)) return;
+      for (const key of ['source', 'target'] as const) {
+        const end = element[key];
+        const id = end.id && context.oldToNewIdMap.get(end.id);
+        if (!id) continue;
+        std
+          .get(EdgelessCRUDIdentifier)
+          .updateElement(element.id, { [key]: { ...end, id } });
+      }
+    });
 
     // remap old id to new id for the original index
     const oldIds = [...context.originalIndexes.keys()];

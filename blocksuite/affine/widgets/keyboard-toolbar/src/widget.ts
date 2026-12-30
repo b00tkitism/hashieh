@@ -22,6 +22,10 @@ export const AFFINE_KEYBOARD_TOOLBAR_WIDGET = 'affine-keyboard-toolbar-widget';
 export class AffineKeyboardToolbarWidget extends WidgetComponent<RootBlockModel> {
   private readonly _show$ = signal(false);
 
+  // The title is not in the editor, and the focus can move between both before
+  // or after the editor becomes active or inactive.
+  private readonly _isTitleFocused$ = signal(false);
+
   private _initialInputMode: string = '';
 
   get keyboard(): VirtualKeyboardProviderWithAction & { fallback?: boolean } {
@@ -63,12 +67,18 @@ export class AffineKeyboardToolbarWidget extends WidgetComponent<RootBlockModel>
 
     this.disposables.add(
       effect(() => {
-        this._show$.value = this.std.event.active$.value;
+        this._show$.value =
+          this.std.event.active$.value || this._isTitleFocused$.value;
       })
     );
 
     const rootComponent = this.block?.rootComponent;
-    if (rootComponent && this.keyboard.fallback) {
+    // The desktop page has no keyboard provider, also not on a touch device.
+    if (
+      rootComponent &&
+      this.std.getOptional(VirtualKeyboardProvider) &&
+      this.keyboard.fallback
+    ) {
       this._initialInputMode = rootComponent.inputMode;
       this.disposables.add(() => {
         rootComponent.inputMode = this._initialInputMode;
@@ -86,10 +96,10 @@ export class AffineKeyboardToolbarWidget extends WidgetComponent<RootBlockModel>
     if (this._docTitle) {
       const { inlineEditorContainer } = this._docTitle;
       this.disposables.addFromEvent(inlineEditorContainer, 'focus', () => {
-        this._show$.value = true;
+        this._isTitleFocused$.value = true;
       });
       this.disposables.addFromEvent(inlineEditorContainer, 'blur', () => {
-        this._show$.value = false;
+        this._isTitleFocused$.value = false;
       });
     }
   }
